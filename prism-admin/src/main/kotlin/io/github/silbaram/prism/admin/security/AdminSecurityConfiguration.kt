@@ -41,6 +41,7 @@ class AdminSecurityConfiguration {
                 .requestMatchers(HttpMethod.GET, "/admin/experiments/new", "/admin/experiments/*/edit").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/admin/experiments/*/funnels/new", "/admin/experiments/*/funnels/*/edit",
                     "/admin/experiments/*/funnels/*/copy").hasRole("ADMIN")
+                .requestMatchers("/admin/experiments/*/qa", "/admin/experiments/*/qa/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/**").hasAnyRole("ADMIN", "VIEWER")
                 .requestMatchers(HttpMethod.POST, "/admin/simulator/test").hasAnyRole("ADMIN", "VIEWER")
                 .requestMatchers(HttpMethod.POST, "/logout").authenticated()

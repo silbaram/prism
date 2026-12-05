@@ -79,6 +79,7 @@ class MySqlMetricIntegrityTest {
                                 "SELECT id, 'A', 24, 24, '{}', FALSE, UTC_TIMESTAMP(6) FROM experiments WHERE experiment_key = 'ended'")
                         }
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/039_sample_design.sql"))
+                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/040_qa_assignments.sql"))
                         assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM analysis_plans WHERE sample_design_json IS NULL AND control_variant = 'A'"))
                         assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM pipeline_outbox WHERE id = 'historical' AND created_at IS NULL"))
                         connection.createStatement().use { it.executeUpdate("DELETE FROM pipeline_outbox WHERE id = 'historical'") }
@@ -123,6 +124,20 @@ class MySqlMetricIntegrityTest {
                     val conversions = context.getBean(ConversionLogRepository::class.java)
                     val changes = context.getBean(ExperimentChangeRepository::class.java)
                     val definitions = context.getBean(EventDefinitionRepository::class.java)
+                    val qaAssignments = context.getBean(QaAssignmentRepository::class.java)
+                    val qaExperiment = experiments.save(ExperimentEntity(key = "native-qa", description = ""))
+                    val qaExpiry = LocalDateTime.parse("2040-01-02T03:04:05.123456")
+                    val qaUsers = listOf("Qa", "qa", "qa ", "qá", "테스트")
+                    qaAssignments.saveAllAndFlush(qaUsers.map { user ->
+                        QaAssignmentEntity(experiment = qaExperiment, userId = user, variant = "B", expiresAt = qaExpiry)
+                    })
+                    qaUsers.forEach { user ->
+                        val stored = qaAssignments.findByExperimentIdAndUserId(qaExperiment.id!!, user)!!
+                        assertEquals(user, stored.userId)
+                        assertEquals(qaExpiry, stored.expiresAt)
+                    }
+                    experiments.delete(qaExperiment)
+                    assertEquals(0L, qaAssignments.count())
                     val exactEvents = listOf("catalog-event", "Catalog-event", "catalog-event ", "catalog_%!")
                     definitions.saveAllAndFlush(exactEvents.map { EventDefinitionEntity(name = it, description = "catalog") })
                     assertEquals(exactEvents.toSet(), definitions.findAll().map { it.name }.toSet())
