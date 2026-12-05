@@ -115,7 +115,8 @@
                                 </tr>
                             </tbody>
                         </table>
-                        <div class="border rounded p-3 mb-3">
+                        <div th:replace="~{experiment/sample-design :: progress(${sampleProgress})}"></div>
+                        <div th:if="${sampleProgress == null}" class="border rounded p-3 mb-3">
                             <h6>그룹 간 전환율 검정</h6>
                             <p th:text="${stats.comparison.message}"></p>
                             <p th:if="${stats.comparison.pValue != null}"

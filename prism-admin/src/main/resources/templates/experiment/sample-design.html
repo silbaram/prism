@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<div th:fragment="estimate(design)">
+    <ul class="mb-2">
+        <li th:each="target : ${design.targets}">
+            <strong th:text="${target.key}"></strong>
+            <span th:text="${#numbers.formatInteger(target.value, 1, 'COMMA')}"></span>명 필요
+        </li>
+    </ul>
+    <p class="mb-2">예상 모집 <strong th:text="${design.recruitmentDays}"></strong>일 ·
+        노출 시작부터 예상 결과 확정까지 <strong th:text="${design.estimatedResultHours}"></strong>시간</p>
+</div>
+<section th:fragment="progress(progress)" th:if="${progress != null}" class="border rounded p-3 mb-3" id="sample-progress">
+    <h3 class="h5">표본 설계와 진행률</h3>
+    <p th:text="${progress.design.hypothesis}"></p>
+    <p class="small">기준 전환율 <span th:text="${progress.design.baselinePercent}"></span>% ·
+        MDE <span th:text="${progress.design.effectPoints}"></span>%p · 검정력 <span th:text="${progress.design.powerPercent}"></span>% ·
+        일일 신규 노출 가정 <span th:text="${progress.design.dailyUsers}"></span>명</p>
+    <div th:replace="~{experiment/sample-design :: estimate(${progress.design})}"></div>
+    <table class="table table-sm">
+        <thead><tr><th>변형</th><th>관측 완료 / 목표</th><th>관측·수집 대기</th></tr></thead>
+        <tbody><tr th:each="row : ${progress.rows}">
+            <td th:text="${row.variant}"></td>
+            <td th:text="${#numbers.formatInteger(row.completed, 1, 'COMMA') + ' / ' + #numbers.formatInteger(row.target, 1, 'COMMA')}"></td>
+            <td th:text="${#numbers.formatInteger(row.pending, 1, 'COMMA')}"></td>
+        </tr></tbody>
+    </table>
+    <p class="mb-1">변형별 목표 표본 <strong th:text="${progress.targetsReached ? '충족' : '미충족'}"></strong> ·
+        최소 운영 기간 <span th:text="${progress.design.minimumDays}"></span>일
+        <strong th:text="${progress.minimumDaysReached ? '경과' : '미경과'}"></strong></p>
+    <p class="small" th:if="${progress.firstExposure != null}">
+        첫 노출 <span th:text="${progress.firstExposure}"></span> UTC부터 경과 시간을 계산합니다.
+    </p>
+    <h4 class="h6">고정 표본 전환율 검정</h4>
+    <p th:text="${progress.comparison.message}"></p>
+    <p th:if="${progress.comparison.pValue != null}" th:text="${'양측 p = ' + progress.comparison.pValue}"></p>
+    <p class="small text-muted mb-0">양측 유의수준 5%입니다. 충족 여부를 기준으로 종료하고, 중간 전환율을 보고 종료를 앞당기지 마세요.</p>
+</section>
+</body>
+</html>

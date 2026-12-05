@@ -31,6 +31,7 @@ import java.util.concurrent.*
 class AdvancedAnalysisIntegrationTest {
     @Autowired lateinit var experiments: ExperimentRepository
     @Autowired lateinit var experimentService: ExperimentService
+    @Autowired lateinit var sampleProgress: SampleProgressService
     @Autowired lateinit var plans: AnalysisPlanRepository
     @Autowired lateinit var planService: AnalysisPlanService
     @Autowired lateinit var observations: AnalysisObservationRepository
@@ -312,6 +313,95 @@ class AdvancedAnalysisIntegrationTest {
             assertEquals(400, post(fields))
             assertEquals(200, form().statusCode())
         }
+    }
+
+    @Test fun `sample calculator preserves inputs previews without saving then locks the design`() {
+        val id = create().id!!
+        withAdmin { http, url ->
+            val path = "$url/admin/experiments/$id/analysis"
+            fun get(uri: String) = http.send(HttpRequest.newBuilder(URI.create(uri)).GET().build(), HttpResponse.BodyHandlers.ofString())
+            val token = Regex("""name="_csrf"[^>]*value="([^"]+)"""").find(get(path).body())!!.groupValues[1]
+            val fields = mapOf("_csrf" to token, "controlVariant" to "A", "outcomeHours" to "24", "latenessHours" to "12",
+                "segments" to "device=mobile", "sampleDesignEnabled" to "true", "hypothesis" to "구매 흐름 개선",
+                "baselinePercent" to "10", "effectPoints" to "1", "powerPercent" to "80",
+                "dailyUsers" to "1000", "minimumDays" to "7")
+            fun post(inputs: Map<String, String>): HttpResponse<String> {
+                val payload = inputs.entries.joinToString("&") {
+                    URLEncoder.encode(it.key, Charsets.UTF_8) + "=" + URLEncoder.encode(it.value, Charsets.UTF_8)
+                }
+                return http.send(HttpRequest.newBuilder(URI.create("$path/plan"))
+                    .header("Content-Type", "application/x-www-form-urlencoded").POST(HttpRequest.BodyPublishers.ofString(payload)).build(),
+                    HttpResponse.BodyHandlers.ofString())
+            }
+            val invalidPreview = post(fields + mapOf("preview" to "true", "effectPoints" to "0"))
+            assertEquals(400, invalidPreview.statusCode(), invalidPreview.body())
+            assertTrue(invalidPreview.body().contains("MDE는 0일 수 없습니다"))
+            assertTrue(invalidPreview.body().contains("구매 흐름 개선"))
+            val preview = post(fields + ("preview" to "true"))
+            assertEquals(200, preview.statusCode(), preview.body())
+            assertTrue(preview.body().contains("14,751"), preview.body())
+            assertTrue(preview.body().contains("device=mobile"), preview.body())
+            assertFalse(plans.existsById(id))
+            assertFalse(experimentService.isConfigurationLocked(id))
+            assertEquals(302, post(fields).statusCode())
+            assertTrue(experimentService.isConfigurationLocked(id))
+            assertEquals("구매 흐름 개선", sampleProgress.get(id)!!.design.hypothesis)
+            assertEquals(setOf(14751L), sampleProgress.get(id)!!.design.targets.values.toSet())
+            for (page in listOf(path, path.removeSuffix("/analysis"))) {
+                val response = get(page)
+                assertEquals(200, response.statusCode(), response.body())
+                assertTrue(response.body().contains("0 / 14,751"), response.body())
+            }
+        }
+    }
+
+    @Test fun `sample readiness uses each finalized cohort and the recorded termination time`() {
+        val id = create().id!!
+        val plan = planService.create(id, AnalysisPlanInput("A", 1, 0,
+            sampleDesign = SampleDesignInput("전환율이 개선된다", 35.0, 45.0, 80, 30, 2)))
+        val start = plan.createdAt.withNano(0).plusSeconds(2)
+        val target = sampleProgress.get(id)!!.design.targets.getValue("A").toInt()
+        experimentService.startExperiment(id)
+        fun expose(variant: String, count: Int) {
+            val events = List(count) { index ->
+                val exposure = ClientEvent(UUID.randomUUID().toString(), "exposure", "$variant-$index", "advanced", variant,
+                    start.toInstant(ZoneOffset.UTC).toString(), "a".repeat(64))
+                if (index % 2 == 0) listOf(exposure, exposure.copy(eventId = UUID.randomUUID().toString(), type = "conversion",
+                    eventName = "purchase", exposureEventId = exposure.eventId,
+                    timestamp = start.plusMinutes(1).toInstant(ZoneOffset.UTC).toString())) else listOf(exposure)
+            }.flatten()
+            assertTrue(ingestion.ingest(events).results.all { it.status == EventStatus.ACCEPTED })
+        }
+        expose("A", target)
+        assertEquals(target, finalizer.finalizeDue(start.plusHours(1)))
+        expose("B", target)
+        val waiting = sampleProgress.get(id, start.plusDays(2))!!
+        assertTrue(waiting.rows.first { it.variant == "A" }.reached)
+        assertEquals(target.toLong(), waiting.rows.first { it.variant == "B" }.pending)
+        assertFalse(waiting.targetsReached)
+        assertTrue(waiting.minimumDaysReached)
+        assertEquals(target, finalizer.finalizeDue(start.plusHours(1)))
+        assertTrue(sampleProgress.get(id, start.plusDays(2))!!.targetsReached)
+        assertEquals(ComparisonStatus.NOT_ENDED, sampleProgress.get(id, start.plusDays(2))!!.comparison.status)
+
+        experiments.save(experiments.findById(id).orElseThrow().apply { status = ExperimentStatus.ENDED })
+        fun end(at: LocalDateTime) = changes.save(ExperimentChangeEntity(experimentId = id, experimentKey = "advanced",
+            action = "UPDATE", beforeSnapshot = """{"status":"ACTIVE"}""", afterSnapshot = """{"status":"ENDED"}""", changedAt = at))
+        val early = end(start.plusDays(1))
+        val stopped = sampleProgress.get(id, start.plusDays(3))!!
+        assertFalse(stopped.minimumDaysReached)
+        assertNull(stopped.comparison.pValue)
+        changes.delete(early)
+        end(start.plusDays(2))
+        val ready = sampleProgress.get(id, start.plusDays(3))!!
+        assertTrue(ready.minimumDaysReached)
+        assertEquals(ComparisonStatus.AVAILABLE, ready.comparison.status, ready.comparison.message)
+        assertEquals(1.0, ready.comparison.pValue!!, 1e-9)
+
+        observations.save(observations.findAll().first().apply { invalidReason = "LATE_CONVERSION_AFTER_FINALIZATION" })
+        val invalid = sampleProgress.get(id, start.plusDays(3))!!
+        assertEquals((target * 2 - 1).toLong(), invalid.rows.sumOf { it.completed })
+        assertNull(invalid.comparison.pValue)
     }
 
     @Test fun `first exposure controls metadata and window while invalid baselines and late earlier exposures remain visible`() {

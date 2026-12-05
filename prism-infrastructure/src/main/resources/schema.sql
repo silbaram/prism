@@ -197,6 +197,7 @@ CREATE TABLE IF NOT EXISTS analysis_plans (
     cuped_enabled BOOLEAN NOT NULL,
     baseline_cutoff TIMESTAMP(6) NULL,
     baseline_metric VARCHAR(255) NULL,
+    sample_design_json TEXT NULL,
     created_at TIMESTAMP(6) NOT NULL,
     CONSTRAINT fk_analysis_plan_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id)
 );

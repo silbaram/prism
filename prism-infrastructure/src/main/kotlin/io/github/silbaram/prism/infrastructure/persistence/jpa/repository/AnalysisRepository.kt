@@ -16,6 +16,17 @@ interface AnalysisSample {
     val segmentsJson: String
 }
 
+interface SampleCohort {
+    val variant: String
+    val enrolled: Long
+    val completed: Long
+    val conversions: Long
+    val pending: Long
+    val invalid: Long
+    val firstExposure: LocalDateTime
+    val lastExposure: LocalDateTime
+}
+
 interface AnalysisObservationRepository : JpaRepository<AnalysisObservationEntity, String> {
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("SELECT o FROM AnalysisObservationEntity o WHERE o.id = :id")
     fun lock(id: String): AnalysisObservationEntity?
@@ -24,6 +35,16 @@ interface AnalysisObservationRepository : JpaRepository<AnalysisObservationEntit
     fun due(now: LocalDateTime, pageable: Pageable): List<String>
     @Query("SELECT o.variant, COUNT(o) FROM AnalysisObservationEntity o WHERE o.experimentId = :id GROUP BY o.variant")
     fun enrollment(id: Long): List<Array<Any>>
+    @Query("""
+        SELECT o.variant AS variant, COUNT(o) AS enrolled, MIN(o.exposedAt) AS firstExposure,
+               MAX(o.exposedAt) AS lastExposure,
+               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.converted IS NOT NULL THEN 1 ELSE 0 END) AS completed,
+               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.converted = true THEN 1 ELSE 0 END) AS conversions,
+               SUM(CASE WHEN o.finalizedAt IS NULL THEN 1 ELSE 0 END) AS pending,
+               SUM(CASE WHEN o.invalidReason IS NOT NULL OR (o.finalizedAt IS NOT NULL AND o.converted IS NULL) THEN 1 ELSE 0 END) AS invalid
+        FROM AnalysisObservationEntity o WHERE o.experimentId = :experimentId GROUP BY o.variant
+    """)
+    fun sampleCohorts(experimentId: Long): List<SampleCohort>
     fun countByExperimentIdAndFinalizedAtIsNull(experimentId: Long): Long
     fun countByExperimentIdAndFinalizedAtIsNotNull(experimentId: Long): Long
     fun countByExperimentIdAndInvalidReasonIsNotNull(experimentId: Long): Long

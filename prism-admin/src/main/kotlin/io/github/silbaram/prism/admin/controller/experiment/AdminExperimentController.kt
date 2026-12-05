@@ -6,6 +6,7 @@ import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentService
+import io.github.silbaram.prism.admin.service.SampleProgressService
 import io.github.silbaram.prism.admin.service.dto.ExperimentCreateDto
 import io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto
 import io.github.silbaram.prism.admin.service.dto.TargetingRuleDto
@@ -28,7 +29,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException
 @RequestMapping("/admin/experiments")
 class AdminExperimentController(
     private val experimentService: ExperimentService,
-    private val analyticsService: AnalyticsService
+    private val analyticsService: AnalyticsService,
+    private val sampleProgress: SampleProgressService
 ) {
 
     @InitBinder
@@ -185,6 +187,7 @@ class AdminExperimentController(
 
         model.addAttribute("experiment", experiment)
         model.addAttribute("stats", stats)
+        model.addAttribute("sampleProgress", sampleProgress.get(id))
         model.addAttribute("changes", experimentService.getChangeHistory(id))
         return "experiment/detail"
     }
