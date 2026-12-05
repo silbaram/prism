@@ -1,5 +1,7 @@
 package io.github.silbaram.prism.admin
 
+import com.fasterxml.jackson.databind.ObjectMapper
+
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import org.junit.jupiter.api.Assertions.*
@@ -17,11 +19,16 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.EventCatalogService
 import io.github.silbaram.prism.admin.service.FunnelAnalysisService
 import io.github.silbaram.prism.admin.service.FunnelQuery
+import io.github.silbaram.prism.admin.service.QaAssignmentInput
+import io.github.silbaram.prism.admin.service.QaAssignmentService
+import io.github.silbaram.prism.admin.service.QaAssignmentState
 import io.github.silbaram.prism.admin.service.dto.*
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -55,6 +62,8 @@ class AdminMetricsIntegrationTest {
     @Autowired lateinit var populationExposures: PopulationExposureRepository
     @Autowired lateinit var populationConversions: PopulationConversionRepository
     @Autowired lateinit var targetingAttributes: TargetingAttributeRepository
+    @Autowired lateinit var qaAssignments: QaAssignmentRepository
+    @Autowired lateinit var qaService: QaAssignmentService
     private val http = HttpClient.newBuilder().cookieHandler(java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build()
     private fun uri(path: String) = URI.create("http://localhost:${environment.getProperty("local.server.port")}$path")
     private fun get(path: String): String {
@@ -85,6 +94,155 @@ class AdminMetricsIntegrationTest {
         val login = postRaw(http, "/login", mapOf("username" to "admin", "password" to "prism-test-password", "_csrf" to csrf(loginPage.body())))
         assertEquals(302, login.statusCode(), login.body())
         assertFalse(login.headers().firstValue("Location").orElse("").contains("error"))
+    }
+
+    private fun qaExperiment(key: String) = service.createExperiment(ExperimentCreateDto(key, "", "purchase",
+        listOf(VariantDto("A", 100), VariantDto("B", 0))))
+
+    @Test
+    fun `admin registers changes and removes an exact QA user without writing experiment events`() {
+        val id = qaExperiment("qa-checkout").id!!
+        val path = "/admin/experiments/$id/qa"
+        val userId = " QA <팀> "
+        val expiry = LocalDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(0)
+        val fields = mapOf("userId" to userId, "variant" to "B", "expiresAt" to expiry.toString())
+        assertTrue(get("/admin/experiments/$id").contains("QA 배정"))
+        assertTrue(get(path).contains("QA 배정 등록"))
+        assertEquals(403, postRaw(http, path, fields).statusCode())
+
+        val invalid = post(path, fields + ("variant" to "missing"))
+        assertEquals(400, invalid.statusCode(), invalid.body())
+        assertTrue(invalid.body().contains("현재 실험의 변형을 선택하세요."))
+        assertTrue(invalid.body().contains("QA &lt;팀&gt;"))
+        assertEquals(400, post(path, fields + ("expiresAt" to expiry.minusDays(2).toString())).statusCode())
+
+        assertEquals(302, post(path, fields).statusCode())
+        val saved = qaAssignments.findByExperimentIdAndUserId(id, userId)!!
+        assertEquals("B", saved.variant)
+        assertEquals(expiry, saved.expiresAt)
+        assertNull(qaAssignments.findByExperimentIdAndUserId(id, userId.trim()))
+        assertTrue(get(path).contains("QA &lt;팀&gt;"))
+        assertEquals(400, post(path, fields).statusCode())
+
+        val editPath = "$path/${saved.id}"
+        val edit = get("$editPath/edit")
+        assertTrue(edit.contains("QA 배정 수정"))
+        assertTrue(Regex("""value="B"\s+selected="selected"""").containsMatchIn(edit), edit)
+        val updated = post(editPath, fields + mapOf("variant" to "A", "version" to saved.version.toString()))
+        assertEquals(302, updated.statusCode(), updated.body())
+        assertEquals("A", qaAssignments.findById(saved.id!!).orElseThrow().variant)
+        assertEquals(409, post("$editPath/remove", mapOf("version" to saved.version.toString())).statusCode())
+        val current = qaAssignments.findById(saved.id!!).orElseThrow()
+        assertEquals(302, post("$editPath/remove", mapOf("version" to current.version.toString())).statusCode())
+        assertFalse(qaAssignments.existsById(saved.id!!))
+        assertEquals(0L, impressions.count())
+        assertEquals(0L, conversions.count())
+    }
+
+    @Test
+    fun `QA assignment form preserves control characters through a JSON string`() {
+        val id = qaExperiment("qa-exact-line-endings").id!!
+        val path = "/admin/experiments/$id/qa"
+        val expiry = LocalDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(123_000_000)
+        val userId = "\nqa\r\nsecond\rlast"
+        val fields = mapOf("userId" to userId, "variant" to "A", "expiresAt" to expiry.toString())
+        val rejected = post(path, fields)
+        assertEquals(400, rejected.statusCode(), rejected.body())
+        assertTrue(rejected.body().contains("JSON 문자열 형식으로 입력하세요"))
+        assertEquals(0L, qaAssignments.count())
+
+        val jsonFields = fields + ("userIdFormat" to "JSON")
+        assertEquals(400, post(path, jsonFields + ("userId" to "123")).statusCode())
+        assertEquals(400, post(path, jsonFields + ("userId" to "\"qa\" \"extra\"")).statusCode())
+        val encodedId = ObjectMapper().writeValueAsString(userId)
+        assertEquals(302, post(path, jsonFields + ("userId" to encodedId)).statusCode())
+        val saved = qaAssignments.findByExperimentIdAndUserId(id, userId)!!
+        assertEquals(expiry, saved.expiresAt)
+
+        val editPath = "$path/${saved.id}"
+        val edit = get("$editPath/edit")
+        assertTrue(Regex("""value="JSON"\s+selected="selected"""").containsMatchIn(edit), edit)
+        assertTrue(edit.contains("""\nqa\r\nsecond\rlast"""), edit)
+        val newExpiry = expiry.plusDays(1).withNano(0)
+        val updated = post(editPath, jsonFields + mapOf("userId" to encodedId, "variant" to "B",
+            "version" to saved.version.toString(), "expiresAt" to newExpiry.toString()))
+        assertEquals(302, updated.statusCode(), updated.body())
+        val current = qaAssignments.findById(saved.id!!).orElseThrow()
+        assertEquals(userId, current.userId)
+        assertEquals("B", current.variant)
+        assertEquals(newExpiry, current.expiresAt)
+    }
+
+    @Test
+    fun `QA assignment rejects unpaired surrogates before creating or changing a user ID`() {
+        val id = qaExperiment("qa-valid-unicode").id!!
+        val path = "/admin/experiments/$id/qa"
+        val expiresAt = LocalDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(0)
+        val fields = mapOf("userIdFormat" to "JSON", "variant" to "A", "expiresAt" to expiresAt.toString())
+
+        for (invalidId in listOf(""""qa-\uD800"""", """"qa-\uDC00"""")) {
+            val rejected = post(path, fields + ("userId" to invalidId))
+            assertEquals(400, rejected.statusCode(), rejected.body())
+            assertTrue(rejected.body().contains("사용자 ID에 저장할 수 없는 유니코드 문자가 있습니다."))
+        }
+        assertEquals(0L, qaAssignments.count())
+
+        val userId = "qa-😀"
+        assertEquals(302, post(path, fields + ("userId" to """"qa-\uD83D\uDE00"""")).statusCode())
+        val saved = qaAssignments.findByExperimentIdAndUserId(id, userId)!!
+        val changed = post("$path/${saved.id}", fields + mapOf("userId" to """"changed-\uD800"""",
+            "variant" to "B", "version" to saved.version.toString()))
+        assertEquals(400, changed.statusCode(), changed.body())
+        assertTrue(changed.body().contains("사용자 ID에 저장할 수 없는 유니코드 문자가 있습니다."))
+        val current = qaAssignments.findById(saved.id!!).orElseThrow()
+        assertEquals(userId, current.userId)
+        assertEquals("A", current.variant)
+        assertEquals(saved.version, current.version)
+    }
+
+    @Test
+    fun `QA assignment status follows expiry and draft variant changes`() {
+        val id = qaExperiment("qa-state").id!!
+        val expiry = LocalDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(0)
+        qaService.create(id, QaAssignmentInput("Team", "B", expiry))
+        qaService.create(id, QaAssignmentInput("team", "A", expiry))
+        assertEquals(listOf(QaAssignmentState.AVAILABLE, QaAssignmentState.AVAILABLE),
+            qaService.list(id, null, expiry.minusNanos(1)).rows.map { it.state })
+        assertTrue(qaService.list(id, null, expiry).rows.all { it.state == QaAssignmentState.EXPIRED })
+
+        service.updateExperiment(id, ExperimentUpdateDto("qa-state", "", "purchase", ExperimentStatus.DRAFT,
+            listOf(VariantDto("A", 100), VariantDto("C", 0))))
+        val rows = qaService.list(id, null, expiry.minusSeconds(1)).rows
+        assertEquals(QaAssignmentState.REMOVED_VARIANT, rows.first { it.assignment.userId == "Team" }.state)
+        assertEquals(QaAssignmentState.AVAILABLE, rows.first { it.assignment.userId == "team" }.state)
+        assertTrue(get("/admin/experiments/$id/qa").contains("변형 없음"))
+        service.deleteExperiment(id)
+        assertEquals(0L, qaAssignments.count())
+    }
+
+    @Test
+    fun `viewer cannot read or mutate QA assignments and an assignment is scoped to one experiment`() {
+        val id = qaExperiment("qa-private").id!!
+        val otherId = qaExperiment("qa-other").id!!
+        val expiry = LocalDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(0)
+        qaService.create(id, QaAssignmentInput("qa-admin-only", "A", expiry))
+        val assignment = qaAssignments.findByExperimentIdAndUserId(id, "qa-admin-only")!!
+        val target = "/admin/experiments/$id/qa"
+        assertEquals(404, post("/admin/experiments/$otherId/qa/${assignment.id}/remove",
+            mapOf("version" to assignment.version.toString())).statusCode())
+        HttpClient.newBuilder().cookieHandler(java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build().use { viewer ->
+            fun read(path: String) = viewer.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(302, postRaw(viewer, "/login", mapOf("username" to "viewer", "password" to "prism-test-password",
+                "_csrf" to csrf(read("/login").body()))).statusCode())
+            val detail = read("/admin/experiments/$id").body()
+            assertFalse(detail.contains("QA 배정"))
+            assertFalse(detail.contains("qa-admin-only"))
+            assertEquals(403, read(target).statusCode())
+            assertEquals(403, read("$target/${assignment.id}/edit").statusCode())
+            assertEquals(403, postRaw(viewer, "$target/${assignment.id}/remove",
+                mapOf("version" to assignment.version.toString(), "_csrf" to csrf(detail))).statusCode())
+        }
+        assertTrue(qaAssignments.existsById(assignment.id!!))
     }
 
     @Test

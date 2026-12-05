@@ -99,6 +99,7 @@ SRM은 Pearson 카이제곱 검정으로 배정 비율을 확인하며 `p < 0.00
 | 037 | [037_saved_funnels.sql](prism-infrastructure/src/main/resources/migrations/037_saved_funnels.sql) | 실험별 저장된 퍼널과 수정 충돌 방지 버전 |
 | 038 | [038_pipeline_diagnostics_targeting.sql](prism-infrastructure/src/main/resources/migrations/038_pipeline_diagnostics_targeting.sql) | outbox 생성 시각과 타기팅 속성 카탈로그 |
 | 039 | [039_sample_design.sql](prism-infrastructure/src/main/resources/migrations/039_sample_design.sql) | 고급 분석 계획의 표본 설계와 예상 기간 |
+| 040 | [040_qa_assignments.sql](prism-infrastructure/src/main/resources/migrations/040_qa_assignments.sql) | 실험별 Admin QA 배정 설정 |
 
 DDL은 암묵적으로 커밋됩니다. 롤백은 쓰기를 중단한 상태에서 백업 복원과 이전 애플리케이션 배포를 함께 수행합니다. 027의 `log_conversion_unattributed_archive`와 기존 영수증은 자동 삭제하지 않습니다. 과거 전환의 노출 참조나 실험 목표를 임의로 채우지 않으며, 로그 정리 시 전환의 노출 외래키와 중복 제거 보존 기간을 함께 고려합니다.
 
@@ -193,6 +194,16 @@ baseline은 계획의 사전 기간에 계산한 유한 값이며 절댓값 10�
 표본 수는 양측 5% 두 비율 검정의 정규 근사와 저장된 변형 비중을 사용합니다. 모집 예상 일수는 변형별 목표 중 늦게 충족되는 쪽을 기준으로 올림합니다. 결과 확정 예상 시간에는 최소 운영 일수, 마지막 사용자 관측 기간과 수집 지연 허용 시간이 반영됩니다. 유입량이 일정하다는 가정의 추정치입니다. 계산 버튼은 입력을 보존하고 초안 잠금 없이 결과를 보여줍니다. 표본 설계를 포함해 분석 계획을 확정하면 입력값과 계산 결과를 고정합니다.
 
 실험 상세 및 고급 분석에 변형별 유효 관측 완료 인원, 대기 인원, 목표 표본과 최소 운영 기간 충족 여부가 표시됩니다. 최소 운영 기간은 첫 기록 노출부터의 달력상 경과 시간이며 일시중지 기간이 포함됩니다. 고정 표본 검정은 종료 시점에 최소 운영 기간이 지켜지고, 양쪽 표본을 충족하고, 등록자 전체 관측이 완료되고, SRM 및 무효 데이터 검사를 통과한 뒤 표시합니다. 변형별 목표를 넘어서 종료했다면 유효하게 등록된 전체 관측을 사용합니다. 중간 전환율을 기준으로 종료를 앞당기지 마세요. 기존 분석 계획은 그대로 조회할 수 있습니다.
+
+## QA 배정 관리
+
+관리자는 **실험 상세 → QA 배정**에서 서비스가 사용하는 사용자 ID, 해당 실험의 변형, UTC 만료 시각을 지정합니다. 변형 비중이 0%인 변형도 등록할 수 있습니다. 한 실험의 같은 사용자 ID에는 배정 하나를 저장하며, 대소문자와 앞뒤 공백을 그대로 구분합니다. 기존 배정은 목록에서 수정하거나 해제할 수 있습니다. 만료된 배정과 삭제된 변형을 지정한 배정은 목록에서 각각 상태를 표시합니다.
+
+줄바꿈이나 제어 문자가 들어간 사용자 ID는 입력 형식을 **JSON 문자열**로 선택해 `"qa\nuser"`처럼 입력합니다. LF(`\n`), CRLF(`\r\n`), CR(`\r`)을 서로 구분해 저장하며, 이런 ID는 수정 화면에서 JSON 문자열 형식으로 열립니다.
+
+현재 적용 범위는 Admin에서의 설정 관리입니다. SDK에서 지정 변형을 제공하고 QA 이벤트를 검증하는 흐름은 후속 단계입니다. 기존 DB는 새 버전 배포 전에 `040_qa_assignments.sql`을 적용합니다.
+
+QA 폼의 브라우저 회귀 테스트는 임시 실험을 생성하고 삭제합니다. 테스트용 Admin을 시작한 뒤 `PRISM_TEST_ADMIN_BASE_URL`, `PRISM_TEST_ADMIN_USERNAME`, `PRISM_TEST_ADMIN_PASSWORD`를 지정해 `node --test prism-admin/src/test/browser/qa-assignment-form.cjs`를 실행합니다. Playwright와 Chromium이 필요합니다.
 
 ## Spring 개발자 적용 흐름
 
