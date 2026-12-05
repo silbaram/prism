@@ -74,6 +74,12 @@ class MySqlMetricIntegrityTest {
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/037_saved_funnels.sql"))
                         connection.createStatement().use { it.executeUpdate("INSERT INTO pipeline_outbox (id, kind, payload) VALUES ('historical', 'DEAD_LETTER', '{}')") }
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/038_pipeline_diagnostics_targeting.sql"))
+                        connection.createStatement().use {
+                            it.executeUpdate("INSERT INTO analysis_plans (experiment_id, control_variant, outcome_hours, lateness_hours, segments_json, cuped_enabled, created_at) " +
+                                "SELECT id, 'A', 24, 24, '{}', FALSE, UTC_TIMESTAMP(6) FROM experiments WHERE experiment_key = 'ended'")
+                        }
+                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/039_sample_design.sql"))
+                        assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM analysis_plans WHERE sample_design_json IS NULL AND control_variant = 'A'"))
                         assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM pipeline_outbox WHERE id = 'historical' AND created_at IS NULL"))
                         connection.createStatement().use { it.executeUpdate("DELETE FROM pipeline_outbox WHERE id = 'historical'") }
                         assertEquals(1L, scalar(connection, "SELECT configuration_locked FROM experiments WHERE experiment_key = 'exposed-draft'"))
@@ -85,6 +91,7 @@ class MySqlMetricIntegrityTest {
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("schema.sql"))
                     }
                     assertExactCollations(connection)
+                    assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'analysis_plans' AND COLUMN_NAME = 'sample_design_json' AND IS_NULLABLE = 'YES'"))
                     assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pipeline_outbox' AND COLUMN_NAME = 'created_at' AND DATETIME_PRECISION = 6"))
                     assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'targeting_attributes' AND COLUMN_NAME = 'attribute_name' AND COLLATION_NAME = 'utf8mb4_0900_bin'"))
                     assertEquals(2L, scalar(connection, "SELECT COUNT(*) FROM information_schema.STATISTICS " +

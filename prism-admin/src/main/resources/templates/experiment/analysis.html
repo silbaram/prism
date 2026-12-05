@@ -8,23 +8,66 @@
         <h3>분석 계획</h3>
         <p>첫 노출부터 동일한 기간 동안 전환을 관측합니다. 계획을 고정하면 실험 정의도 잠기므로 변형·목표·기간을 먼저 설정하세요.</p>
         <p th:if="${locked}">이미 시작·예약·노출된 실험에는 소급 적용할 수 없습니다. 새 실험에서 계획을 설정하세요.</p>
-        <form th:if="${canManageExperiments and !locked}" th:action="@{/admin/experiments/{id}/analysis/plan(id=${experiment.id})}" method="post">
-            <div class="mb-3"><label class="form-label">대조군</label><select name="controlVariant" class="form-select">
+        <p th:if="${sampleError != null}" class="alert alert-danger" role="alert" th:text="${sampleError}"></p>
+        <form th:if="${canManageExperiments and !locked}" th:action="@{/admin/experiments/{id}/analysis/plan(id=${experiment.id})}" method="post" th:object="${analysisForm}">
+            <div class="mb-3"><label class="form-label">대조군</label><select th:field="*{controlVariant}" class="form-select">
                 <option th:each="variant : ${experiment.variants}" th:if="${variant.weight > 0}" th:value="${variant.name}" th:text="${variant.name}"></option></select></div>
-            <div class="row mb-3"><div class="col"><label>전환 관측 기간 (시간)</label><input class="form-control" name="outcomeHours" type="number" min="1" max="720" value="24" required></div>
-                <div class="col"><label>수집 지연 허용 (시간)</label><input class="form-control" name="latenessHours" type="number" min="0" max="168" value="24" required></div></div>
+            <div class="row mb-3"><div class="col"><label>전환 관측 기간 (시간)</label><input class="form-control" th:field="*{outcomeHours}" type="number" min="1" max="720" required></div>
+                <div class="col"><label>수집 지연 허용 (시간)</label><input class="form-control" th:field="*{latenessHours}" type="number" min="0" max="168" required></div></div>
             <div class="mb-3"><label class="form-label">세그먼트와 허용 값 (한 줄에 하나, 최대 5개)</label>
-                <textarea class="form-control" name="segments" rows="3" placeholder="user_type=new,returning&#10;device=mobile,desktop"></textarea>
+                <textarea class="form-control" th:field="*{segments}" rows="3" placeholder="user_type=new,returning&#10;device=mobile,desktop"></textarea>
                 <div class="form-text">사용자가 실험에 노출되기 전에 정해진 속성만 사용하세요. 누락·미등록 값은 별도 집단으로 표시합니다.</div></div>
-            <div class="mb-3"><label><input type="checkbox" name="cupedEnabled" value="true"> CUPED 사용</label>
+            <div class="mb-3"><label><input type="checkbox" th:field="*{cupedEnabled}"> CUPED 사용</label>
                 <div class="form-text">모든 사용자에게 동일한 사전 지표를 수집해야 합니다. 지표가 없는 사용자의 값을 임의로 0으로 채우지 마세요.</div></div>
-            <div class="mb-3"><label>사전 지표 이름과 관측 구간</label><input class="form-control" name="baselineMetric" maxlength="255" placeholder="예: 마감 전 7일간 구매 횟수"></div>
+            <div class="mb-3"><label>사전 지표 이름과 관측 구간</label><input class="form-control" th:field="*{baselineMetric}" maxlength="255" placeholder="예: 마감 전 7일간 구매 횟수"></div>
             <div class="mb-3"><label>사전 데이터 마감 시각 (UTC, CUPED 사용 시 필수)</label>
-                <input class="form-control" name="baselineCutoff" type="datetime-local" step="1"></div>
+                <input class="form-control" th:field="*{baselineCutoff}" type="datetime-local" step="1"></div>
+            <fieldset th:if="${supportsSampleDesign}" class="border rounded p-3 mb-3">
+                <legend class="float-none w-auto px-1 fs-5">표본 설계</legend>
+                <div class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" th:field="*{sampleDesignEnabled}">
+                    <label class="form-check-label" for="sampleDesignEnabled1">분석 계획에 표본 설계 포함</label>
+                </div>
+                <div class="mb-2">
+                    <label for="hypothesis" class="form-label">가설</label>
+                    <textarea class="form-control" th:field="*{hypothesis}" maxlength="1000" rows="2"></textarea>
+                </div>
+                <div class="row g-2 mb-2">
+                    <div class="col-md">
+                        <label for="baselinePercent" class="form-label">기준 전환율 (%)</label>
+                        <input class="form-control" th:field="*{baselinePercent}" type="number" min="0" max="100" step="any">
+                    </div>
+                    <div class="col-md">
+                        <label for="effectPoints" class="form-label">최소 검출 효과 (%p)</label>
+                        <input class="form-control" th:field="*{effectPoints}" type="number" step="any" placeholder="예: 1 또는 -1">
+                    </div>
+                    <div class="col-md">
+                        <label for="powerPercent" class="form-label">검정력</label>
+                        <select class="form-select" th:field="*{powerPercent}">
+                            <option value="80">80%</option><option value="90">90%</option>
+                        </select>
+                    </div>
+                    <div class="col-md">
+                        <label for="dailyUsers" class="form-label">일일 신규 고유 노출</label>
+                        <input class="form-control" th:field="*{dailyUsers}" type="number" min="1">
+                    </div>
+                    <div class="col-md">
+                        <label for="minimumDays" class="form-label">최소 운영 일수</label>
+                        <input class="form-control" th:field="*{minimumDays}" type="number" min="1" max="365">
+                    </div>
+                </div>
+                <p class="form-text">양측 유의수준 5%로 계산합니다. 일일 노출은 타기팅과 트래픽 설정을 적용한 뒤의 예상 신규 사용자 수를 입력하세요.</p>
+                <button type="submit" name="preview" value="true" class="btn btn-outline-primary">표본 수·기간 계산</button>
+                <div th:if="${samplePreview != null}" class="mt-3" role="status">
+                    <div th:replace="~{experiment/sample-design :: estimate(${samplePreview})}"></div>
+                    <p class="small mb-0">계산값을 저장하려면 표본 설계를 포함해 분석 계획을 고정하세요.</p>
+                </div>
+            </fieldset>
             <button type="submit" class="btn btn-primary">분석 계획과 실험 정의 고정</button>
         </form>
     </div>
     <th:block th:if="${report.plan != null}">
+        <div th:replace="~{experiment/sample-design :: progress(${sampleProgress})}"></div>
         <div class="card p-3 mb-3">
             <p>대조군: <strong th:text="${report.plan.controlVariant}"></strong> · 목표: <strong th:text="${experiment.goalEventName}"></strong></p>
             <p class="mb-0">첫 노출 이후 <span th:text="${report.plan.outcomeHours}"></span>시간 관측 + <span th:text="${report.plan.latenessHours}"></span>시간 수집 대기.

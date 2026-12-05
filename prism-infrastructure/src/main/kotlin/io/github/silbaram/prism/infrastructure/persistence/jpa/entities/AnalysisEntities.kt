@@ -15,7 +15,8 @@ class AnalysisPlanEntity(
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "baseline_cutoff") val baselineCutoff: LocalDateTime? = null,
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "created_at", nullable = false)
     val createdAt: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC),
-    @Column(name = "baseline_metric", length = 255) val baselineMetric: String? = null
+    @Column(name = "baseline_metric", length = 255) val baselineMetric: String? = null,
+    @Column(name = "sample_design_json", columnDefinition = "TEXT") val sampleDesignJson: String? = null
 )
 
 @Entity @Table(name = "analysis_observations")

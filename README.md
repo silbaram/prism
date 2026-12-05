@@ -98,6 +98,7 @@ SRM은 Pearson 카이제곱 검정으로 배정 비율을 확인하며 `p < 0.00
 | 036 | [036_user_journeys.sql](prism-infrastructure/src/main/resources/migrations/036_user_journeys.sql) | 사용자·변형·시각별 여정 조회 인덱스 |
 | 037 | [037_saved_funnels.sql](prism-infrastructure/src/main/resources/migrations/037_saved_funnels.sql) | 실험별 저장된 퍼널과 수정 충돌 방지 버전 |
 | 038 | [038_pipeline_diagnostics_targeting.sql](prism-infrastructure/src/main/resources/migrations/038_pipeline_diagnostics_targeting.sql) | outbox 생성 시각과 타기팅 속성 카탈로그 |
+| 039 | [039_sample_design.sql](prism-infrastructure/src/main/resources/migrations/039_sample_design.sql) | 고급 분석 계획의 표본 설계와 예상 기간 |
 
 DDL은 암묵적으로 커밋됩니다. 롤백은 쓰기를 중단한 상태에서 백업 복원과 이전 애플리케이션 배포를 함께 수행합니다. 027의 `log_conversion_unattributed_archive`와 기존 영수증은 자동 삭제하지 않습니다. 과거 전환의 노출 참조나 실험 목표를 임의로 채우지 않으며, 로그 정리 시 전환의 노출 외래키와 중복 제거 보존 기간을 함께 고려합니다.
 
@@ -184,6 +185,14 @@ baseline은 계획의 사전 기간에 계산한 유한 값이며 절댓값 10�
 - 세그먼트: 사전 등록 집단의 기술 통계이며 사후 탐색 검정이나 인과 효과 판정을 제공하지 않습니다.
 
 적어도 하나의 Admin에서 `prism.analysis.finalization-enabled=true`가 필요합니다. 확정 작업은 기본 30초 간격이며 `prism.analysis.finalization-interval-ms`로 조정합니다. 미확정·무효 사용자 수와 처리 backlog를 확인합니다. 일반 CVR과 고급 분석은 분모가 다를 수 있습니다.
+
+### A/B 표본 설계
+
+양수 가중치의 변형이 두 개인 DRAFT 실험은 고급 분석 계획에 표본 설계를 포함할 수 있습니다. 가설, 기준 전환율, 최소 검출 효과(MDE), 검정력(80% 또는 90%), 일일 예상 신규 고유 노출 수, 최소 운영 일수를 입력합니다. MDE는 부호가 있는 절대 %p입니다. 예를 들어 10%에서 11%는 `+1%p`입니다. 일일 노출에는 타기팅·참여율·홀드아웃이 적용된 이후의 유입을 사용합니다.
+
+표본 수는 양측 5% 두 비율 검정의 정규 근사와 저장된 변형 비중을 사용합니다. 모집 예상 일수는 변형별 목표 중 늦게 충족되는 쪽을 기준으로 올림합니다. 결과 확정 예상 시간에는 최소 운영 일수, 마지막 사용자 관측 기간과 수집 지연 허용 시간이 반영됩니다. 유입량이 일정하다는 가정의 추정치입니다. 계산 버튼은 입력을 보존하고 초안 잠금 없이 결과를 보여줍니다. 표본 설계를 포함해 분석 계획을 확정하면 입력값과 계산 결과를 고정합니다.
+
+실험 상세 및 고급 분석에 변형별 유효 관측 완료 인원, 대기 인원, 목표 표본과 최소 운영 기간 충족 여부가 표시됩니다. 최소 운영 기간은 첫 기록 노출부터의 달력상 경과 시간이며 일시중지 기간이 포함됩니다. 고정 표본 검정은 종료 시점에 최소 운영 기간이 지켜지고, 양쪽 표본을 충족하고, 등록자 전체 관측이 완료되고, SRM 및 무효 데이터 검사를 통과한 뒤 표시합니다. 변형별 목표를 넘어서 종료했다면 유효하게 등록된 전체 관측을 사용합니다. 중간 전환율을 기준으로 종료를 앞당기지 마세요. 기존 분석 계획은 그대로 조회할 수 있습니다.
 
 ## Spring 개발자 적용 흐름
 
