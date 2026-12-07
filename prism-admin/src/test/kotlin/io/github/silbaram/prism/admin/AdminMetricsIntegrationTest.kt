@@ -72,15 +72,15 @@ class AdminMetricsIntegrationTest {
         return response.body()
     }
     private fun csrf(html: String): String = Regex("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").find(html)!!.groupValues[1]
-    private fun post(path: String, values: Map<String, String>): HttpResponse<String> =
-        postRaw(http, path, values + ("_csrf" to csrf(get("/admin/experiments/new"))))
-    private fun postRaw(client: HttpClient, path: String, values: Map<String, String>): HttpResponse<String> {
+    private fun post(path: String, values: Map<String, String>, accept: String = "text/html"): HttpResponse<String> =
+        postRaw(http, path, values + ("_csrf" to csrf(get("/admin/experiments/new"))), accept)
+    private fun postRaw(client: HttpClient, path: String, values: Map<String, String>, accept: String = "text/html"): HttpResponse<String> {
         val form = values.entries.joinToString("&") { (k, v) ->
             URLEncoder.encode(k, StandardCharsets.UTF_8) + "=" + URLEncoder.encode(v, StandardCharsets.UTF_8)
         }
         return client.send(HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(10))
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .header("Accept", "text/html")
+            .header("Accept", accept)
             .POST(HttpRequest.BodyPublishers.ofString(form)).build(), HttpResponse.BodyHandlers.ofString())
     }
     @BeforeEach
@@ -258,6 +258,53 @@ class AdminMetricsIntegrationTest {
         assertTrue(populated.contains("preview-render-check"))
         assertTrue(populated.contains("상세/통계"))
         assertFalse(populated.contains("생성된 실험이 없습니다."))
+    }
+
+    @Test
+    fun `experiment overview counts all statuses while the table honors its filter`() {
+        experiments.saveAll(listOf(
+            ExperimentEntity(key = "overview-active", description = "", status = ExperimentStatus.ACTIVE),
+            ExperimentEntity(key = "overview-active-two", description = "", status = ExperimentStatus.ACTIVE),
+            ExperimentEntity(key = "overview-ended", description = "", status = ExperimentStatus.ENDED),
+            ExperimentEntity(key = "overview-draft", description = "", status = ExperimentStatus.DRAFT)
+        ))
+        val page = get("/admin/experiments?status=ACTIVE&size=1")
+        for ((status, count) in mapOf("total" to 4, "active" to 2, "draft" to 1, "ended" to 1)) {
+            assertTrue(Regex("""prism-metric-$status\b[\s\S]*?<strong>$count</strong>""").containsMatchIn(page))
+        }
+        assertFalse(page.contains("overview-ended"))
+        assertFalse(page.contains("overview-draft"))
+        assertTrue(page.contains("status=ACTIVE"))
+        assertTrue(page.contains("page=1"))
+        assertTrue(get("/admin/experiments?status=PAUSED").contains("조건에 맞는 실험이 없습니다."))
+    }
+
+    @Test
+    fun `experiment detail and edit preserve the filtered list location`() {
+        val matching = experiments.saveAll(listOf(
+            ExperimentEntity(key = "review+&-first", description = "", status = ExperimentStatus.ACTIVE),
+            ExperimentEntity(key = "review+&-second", description = "", status = ExperimentStatus.ACTIVE)
+        ))
+        val list = "/admin/experiments?page=1&size=1&keyword=review%2B%26&status=ACTIVE"
+        val html = get(list)
+        val link = Regex("""href="(/admin/experiments/[0-9]+\?listPage=[^"]+)"""").find(html)!!.groupValues[1]
+        val detail = link.replace("&amp;", "&")
+        assertTrue(matching.any { detail.startsWith("/admin/experiments/${it.id}?") })
+        assertTrue(detail.endsWith("listPage=1&listSize=1&listKeyword=review%2B%26&listStatus=ACTIVE"))
+        val edit = detail.substringBefore('?') + "/edit?" + detail.substringAfter('?')
+        val returnLink = "href=\"${list.replace("&", "&amp;")}\""
+        assertTrue(get(detail).contains(returnLink))
+        assertTrue(get(edit).contains(returnLink))
+        val invalid = post(detail, mapOf("trafficAllocation" to "text"))
+        assertEquals(400, invalid.statusCode())
+        assertTrue(invalid.body().contains(returnLink))
+
+        val ended = post(detail.substringBefore('?') + "/end", mapOf("confirmed" to "true"))
+        assertEquals(302, ended.statusCode())
+        val outdatedPage = http.send(HttpRequest.newBuilder(uri(list)).GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(302, outdatedPage.statusCode())
+        assertEquals("size=1&keyword=review%2B%26&status=ACTIVE",
+            URI.create(outdatedPage.headers().firstValue("Location").orElseThrow()).rawQuery)
     }
 
     @Test
@@ -799,18 +846,29 @@ class AdminMetricsIntegrationTest {
         assertEquals(400, post("/admin/experiments/$id", fields).statusCode())
         assertEquals(400, post("/admin/experiments/$id", active + mapOf("status" to "PAUSED", "variants[0].name" to "C")).statusCode())
         val ended = active + mapOf("status" to "ENDED", "description" to "<script>changed</script>")
-        assertEquals(302, post("/admin/experiments/$id", ended).statusCode())
+        assertEquals(400, post("/admin/experiments/$id", ended).statusCode())
+        val endPath = "/admin/experiments/$id/end"
+        assertTrue(get(endPath).contains("종료한 실험은 다시 시작할 수 없습니다."))
+        assertEquals(403, postRaw(http, endPath, mapOf("confirmed" to "true")).statusCode())
+        assertEquals(400, post(endPath, emptyMap()).statusCode())
+        assertEquals(ExperimentStatus.PAUSED, experiments.findById(id).orElseThrow().status)
+        assertEquals(302, post(endPath, mapOf("confirmed" to "true")).statusCode())
         assertEquals(400, post("/admin/experiments/$id", active).statusCode())
         assertEquals(400, post("/admin/experiments/$id/delete", emptyMap()).statusCode())
         val history = changes.findTop50ByExperimentIdOrderByIdDesc(id)
         assertEquals(4, history.size)
+        assertEquals("END", history.first().action)
         assertTrue(history.first().beforeSnapshot!!.contains("PAUSED"))
         assertTrue(history.first().afterSnapshot!!.contains("ENDED"))
+        assertEquals(history.first().changedAt, changes.firstEndAt(id))
+        assertEquals(302, post(endPath, mapOf("confirmed" to "true")).statusCode())
+        assertEquals(4, changes.findTop50ByExperimentIdOrderByIdDesc(id).size)
+        assertEquals(302, post("/admin/experiments/$id", ended).statusCode())
         val html = get("/admin/experiments/$id")
         assertTrue(html.contains("설정 변경 이력"))
+        assertTrue(html.contains("&lt;script&gt;changed&lt;/script&gt;"))
         assertFalse(html.contains("<script>changed</script>"))
-        assertEquals(302, post("/admin/experiments/$id", ended).statusCode())
-        assertEquals(4, changes.findTop50ByExperimentIdOrderByIdDesc(id).size)
+        assertEquals(5, changes.findTop50ByExperimentIdOrderByIdDesc(id).size)
 
         val draft = service.createExperiment(ExperimentCreateDto("draft", "", "purchase", listOf(VariantDto("A", 100))))
         service.deleteExperiment(draft.id!!)
@@ -869,7 +927,7 @@ class AdminMetricsIntegrationTest {
         assertTrue(edit.contains("value=\"checkout\""))
         assertTrue(edit.contains("name=\"stickyBucketing\" value=\"true\""))
         assertEquals(400, post("/admin/experiments/$id", fields + mapOf("status" to "ACTIVE", "layerEnd" to "6000")).statusCode())
-        assertEquals(302, post("/admin/experiments/$id", fields + ("status" to "ENDED")).statusCode())
+        assertEquals(302, post("/admin/experiments/$id/end", mapOf("confirmed" to "true")).statusCode())
         assertEquals(400, post("/admin/experiments", fields + ("key" to "reuse-ended")).statusCode())
         assertEquals(2, changes.findTop50ByExperimentIdOrderByIdDesc(0).size)
         assertTrue(changes.findTop50ByExperimentIdOrderByIdDesc(0).all { it.actor == "admin" })
@@ -1161,7 +1219,79 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `result explanation preserves the experiment return link and shows local judgement on request`() {
+        val experiment = experiments.save(ExperimentEntity(key = "explanation", description = "", goalEventName = "purchase",
+            status = ExperimentStatus.ACTIVE).apply {
+            addVariant(VariantEntity(name = "A", weight = 50)); addVariant(VariantEntity(name = "B", weight = 50))
+        })
+        impressions.saveAll((1..22).map { ImpressionLogEntity(experimentKey = experiment.key,
+            variant = if (it <= 20) "A" else "B", userId = "explanation-$it") })
+        val detail = "/admin/experiments/${experiment.id}"
+        val postPath = "$detail/explanation?listKeyword=explanation&listStatus=ACTIVE"
+        assertFalse(get(detail).contains("Prism 기본 해설"))
+        assertEquals(403, postRaw(http, postPath, emptyMap()).statusCode())
+        val response = post(postPath, emptyMap())
+        assertEquals(302, response.statusCode(), response.body())
+        val next = URI.create(response.headers().firstValue("Location").orElseThrow())
+        assertEquals("experiment-explanation", next.fragment)
+        assertEquals("listKeyword=explanation&listStatus=ACTIVE", next.rawQuery)
+        val html = get("${next.rawPath}?${next.rawQuery}")
+        assertTrue(html.contains("Prism 기본 해설"))
+        assertTrue(html.contains("href=\"#experiment-test\""))
+        assertTrue(html.contains("판단 보류"))
+        assertTrue(html.contains("설정한 변형 가중치와 실제 변형별 노출 인원"))
+        assertEquals(ExperimentStatus.ACTIVE, experiments.findById(experiment.id!!).orElseThrow().status)
+    }
+
+    @Test
+    fun `design draft is a read only preview and sample design opens with the saved hypothesis`() {
+        catalog.register("checkout_completed", "결제 완료")
+        catalog.register("checkout_failed", "결제 실패")
+        val idea = "결제 단계를 줄이면 구매 완료율이 올라간다."
+        assertTrue(get("/admin/experiments/new").contains("카탈로그 모드"))
+        val previewPath = "/admin/experiments/design-draft"
+        val fields = mapOf("idea" to idea, "keyword" to "checkout")
+        assertEquals(403, postRaw(http, previewPath, fields).statusCode())
+        assertEquals(400, post(previewPath, fields + ("idea" to " "), "application/json").statusCode())
+        val response = post(previewPath, fields, "application/json")
+        assertEquals(200, response.statusCode(), response.body())
+        val draft = ObjectMapper().readTree(response.body())
+        assertEquals("LOCAL", draft.path("source").asText())
+        assertEquals(idea, draft.path("hypothesis").asText())
+        assertTrue(draft.path("goal").isNull)
+        val candidates = draft.path("candidates").associateBy { it.path("name").asText() }
+        assertEquals(setOf("checkout_completed", "checkout_failed"), candidates.keys)
+        assertTrue(candidates.getValue("checkout_completed").path("registered").asBoolean())
+        assertFalse(candidates.getValue("checkout_completed").path("collected").asBoolean())
+        assertEquals(0L, experiments.count())
+
+        val saved = post("/admin/experiments", mapOf("key" to "checkout-design", "description" to idea,
+            "goalEventName" to "checkout_completed", "guardrailEvents" to "checkout_failed",
+            "variants[0].name" to "A", "variants[0].weight" to "50", "variants[1].name" to "B", "variants[1].weight" to "50",
+            "next" to "sample-design"))
+        assertEquals(302, saved.statusCode(), saved.body())
+        val location = URI.create(saved.headers().firstValue("Location").orElseThrow())
+        assertEquals("sample-design-inputs", location.fragment)
+        val samplePage = get(location.rawPath)
+        assertTrue(samplePage.contains(idea))
+        assertTrue(samplePage.contains("실험을 초안으로 저장하고 가설을 가져왔습니다."))
+        assertTrue(samplePage.contains("formaction=\"${location.rawPath}/plan#sample-design-inputs\""))
+        val sampleFields = mapOf("controlVariant" to "A", "hypothesis" to idea, "preview" to "true", "outcomeHours" to "24",
+            "latenessHours" to "24", "powerPercent" to "80", "minimumDays" to "7")
+        assertEquals(400, post(location.rawPath + "/plan", sampleFields).statusCode())
+        val estimate = post(location.rawPath + "/plan", sampleFields + mapOf("baselinePercent" to "10",
+            "effectPoints" to "2", "dailyUsers" to "1000"))
+        assertEquals(200, estimate.statusCode(), estimate.body())
+        assertTrue(estimate.body().contains("예상 모집"))
+        val experiment = experiments.findByKey("checkout-design")!!
+        assertEquals(ExperimentStatus.DRAFT, experiment.status)
+        assertFalse(experiment.configurationLocked)
+    }
+
+    @Test
     fun `login CSRF viewer authorization and logout are enforced over HTTP`() {
+        val detail = "/admin/experiments/${qaExperiment("viewer-end").id}"
+        val endPath = "$detail/end"
         val anonymous = HttpClient.newBuilder().cookieHandler(java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build()
         fun request(path: String) = anonymous.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString())
         assertEquals(302, request("/admin/experiments").statusCode())
@@ -1175,6 +1305,12 @@ class AdminMetricsIntegrationTest {
         assertEquals(200, list.statusCode())
         assertFalse(list.body().contains("새 실험 만들기"))
         assertEquals(403, request("/admin/experiments/new").statusCode())
+        assertEquals(403, request(endPath).statusCode())
+        assertEquals(403, postRaw(anonymous, endPath, mapOf("confirmed" to "true", "_csrf" to csrf(list.body()))).statusCode())
+        assertFalse(request(detail).body().contains("해설 보기"))
+        assertEquals(403, postRaw(anonymous, "$detail/explanation", mapOf("_csrf" to csrf(list.body()))).statusCode())
+        assertEquals(403, postRaw(anonymous, "/admin/experiments/design-draft",
+            mapOf("idea" to "권한 검사", "_csrf" to csrf(list.body()))).statusCode())
         assertEquals(200, request("/admin/population").statusCode())
         assertEquals(200, request("/admin/pipeline").statusCode())
         assertEquals(200, request("/admin/targeting").statusCode())
@@ -1193,14 +1329,15 @@ class AdminMetricsIntegrationTest {
             addVariant(VariantEntity(name = "A", weight = 40)); addVariant(VariantEntity(name = "B", weight = 40))
             addTargetingRule(TargetingRuleEntity(expression = ""))
         })
-        val form = mapOf("key" to "old", "description" to "stopped", "goalEventName" to "", "status" to "ENDED",
-            "variants[0].name" to "A", "variants[0].weight" to "40", "variants[1].name" to "B", "variants[1].weight" to "40",
-            "targetingRules[0].expression" to "")
-        assertEquals(302, post("/admin/experiments/${experiment.id}", form).statusCode())
+        assertEquals(302, post("/admin/experiments/${experiment.id}/end", mapOf("confirmed" to "true")).statusCode())
         val stopped = experiments.findById(experiment.id!!).orElseThrow()
         assertEquals(ExperimentStatus.ENDED, stopped.status)
         assertTrue(stopped.configurationLocked)
         assertNull(stopped.goalEventName)
+        val weights = TransactionTemplate(transactions).execute {
+            experiments.findById(experiment.id!!).orElseThrow().variants.map { it.weight }
+        }
+        assertEquals(listOf(40, 40), weights)
         assertTrue(get("/admin/experiments/${experiment.id}").contains("INVALID_DATA"))
         assertEquals(1, changes.findTop50ByExperimentIdOrderByIdDesc(experiment.id!!).size)
     }
@@ -1215,6 +1352,8 @@ class AdminMetricsIntegrationTest {
         fun expose(variant: String, count: Int) = impressions.saveAll((0 until count).map {
             ImpressionLogEntity(experimentKey = "srm", variant = variant, userId = "$variant-$it")
         })
+        val insufficient = get("/admin/experiments/${experiment.id}")
+        assertTrue(insufficient.contains("배정 검정에 필요한 표본 부족"))
         expose("A", 100); expose("B", 100)
         conversions.saveAll((0 until 10).map { ConversionLogEntity(experimentKey = "srm", variant = "A", userId = "A-$it", eventName = "purchase") } +
             (0 until 30).map { ConversionLogEntity(experimentKey = "srm", variant = "B", userId = "B-$it", eventName = "purchase") })
@@ -1222,10 +1361,12 @@ class AdminMetricsIntegrationTest {
         expose("A", 100)
         val balanced = get("/admin/experiments/${experiment.id}")
         assertTrue(balanced.contains("SRM · PASS"))
+        assertFalse(balanced.contains("id=\"experiment-srm-notice\""))
         assertTrue(balanced.contains("카이제곱 = 12.5000"))
         expose("A", 300)
         val mismatch = get("/admin/experiments/${experiment.id}")
         assertTrue(mismatch.contains("SRM 경고"))
+        assertTrue(mismatch.indexOf("배정 비율 이상") in 0 until mismatch.indexOf("변형별 전환 성과"))
         assertFalse(mismatch.contains("카이제곱 ="))
         impressions.save(ImpressionLogEntity(experimentKey = "srm", variant = "B", userId = "A-0"))
         val crossover = get("/admin/experiments/${experiment.id}")

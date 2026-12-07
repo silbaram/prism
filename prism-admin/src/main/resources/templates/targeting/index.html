@@ -12,10 +12,10 @@
             <div class="col-md-2 d-flex align-items-end"><button class="btn btn-primary w-100">등록</button></div>
         </div>
     </form>
-    <table class="table table-striped"><thead><tr><th>속성</th><th>자료형</th><th>설명</th></tr></thead><tbody>
+    <div class="table-responsive"><table class="table table-striped"><thead><tr><th>속성</th><th>자료형</th><th>설명</th></tr></thead><tbody>
         <tr th:each="a : ${attributes}"><td th:text="${a.name}"></td><td th:text="${a.type}"></td><td th:text="${a.description}"></td></tr>
         <tr th:if="${#lists.isEmpty(attributes)}"><td colspan="3">등록된 속성이 없습니다. 예: age(숫자), country(문자열), premium(불리언).</td></tr>
-    </tbody></table>
+    </tbody></table></div>
     <a th:href="@{/admin/experiments}" class="btn btn-outline-secondary">실험 목록</a>
 </div>
 </th:block>

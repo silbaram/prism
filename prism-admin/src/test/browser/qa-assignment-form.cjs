@@ -62,12 +62,15 @@ async function withDraft(t, run) {
     await open(page, base + '/admin/experiments?keyword=' + encodeURIComponent(key));
     const draft = page.locator('tr').filter({has: page.getByText(key, {exact: true})});
     const detail = new URL(await draft.getByRole('link', {name: '상세/통계'}).getAttribute('href'), base).href;
+    const deleteUrl = new URL(await draft.locator('form').getAttribute('action'), base).href;
 
     try {
-        await run(page, detail + '/qa');
+        await open(page, detail);
+        const qaUrl = new URL(await page.getByRole('link', {name: 'QA 배정', exact: true}).getAttribute('href'), detail).href;
+        await run(page, qaUrl);
     } finally {
         await open(page, detail);
-        const removed = await page.request.post(detail + '/delete', {maxRedirects: 0, form: {_csrf: await csrf(page)}});
+        const removed = await page.request.post(deleteUrl, {maxRedirects: 0, form: {_csrf: await csrf(page)}});
         assert.equal(removed.status(), 302, 'temporary QA draft cleanup');
     }
 }

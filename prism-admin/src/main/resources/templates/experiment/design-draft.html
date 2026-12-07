@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+<th:block th:fragment="panel">
+    <details class="prism-draft-disclosure">
+        <summary>
+            <h3 class="prism-draft-summary">
+                <span class="prism-assist-icon" aria-hidden="true">✧</span>
+                <span class="prism-assist-intro">
+                    <strong id="design-draft-heading">AI 실험 설계 초안</strong>
+                    <span>아이디어에서 가설과 측정 이벤트를 정리합니다.</span>
+                </span>
+                <span th:if="${!#strings.isEmpty(aiProvider)}" class="prism-assist-tag prism-assist-tag-ai"
+                      th:text="${aiProvider + ' 설정됨'}">OpenAI 설정됨</span>
+                <span th:if="${#strings.isEmpty(aiProvider)}" class="prism-assist-tag">카탈로그 모드</span>
+                <span class="prism-draft-toggle" aria-hidden="true">
+                    <span class="prism-draft-open">초안 작성</span><span class="prism-draft-close">접기</span>
+                    <span class="prism-draft-chevron"></span>
+                </span>
+            </h3>
+        </summary>
+        <div class="prism-draft-body">
+            <form id="designDraftForm" th:action="@{/admin/experiments/design-draft}" method="post">
+                <div class="prism-draft-compose">
+                    <div>
+                        <div class="prism-draft-label">
+                            <label class="form-label" for="design-draft-idea">실험 아이디어</label>
+                            <span class="prism-draft-counter" id="design-draft-count">0 / 255</span>
+                        </div>
+                        <textarea class="form-control" id="design-draft-idea" name="idea" rows="3" maxlength="255" required
+                                  aria-describedby="design-draft-input-help" placeholder="예: 결제 단계를 줄이면 구매 완료율이 올라갈까?"></textarea>
+                        <p id="design-draft-input-help" class="form-text mb-0" th:text="${#strings.isEmpty(aiProvider) ?
+                           '서버에서 AI 제공자를 설정하면 가설과 이벤트를 추천합니다. 현재는 아이디어와 이벤트 후보를 직접 검토할 수 있습니다.' :
+                           '아이디어와 이벤트 후보 이름이 AI 제공자에게 전달됩니다. 개인정보와 비밀 정보는 입력하지 마세요.'}"></p>
+                    </div>
+                    <div>
+                        <label class="form-label" for="design-draft-keyword">이벤트 검색어 <span class="text-muted">(선택)</span></label>
+                        <input class="form-control" id="design-draft-keyword" name="keyword" type="search" maxlength="255"
+                               placeholder="예: checkout" aria-describedby="design-draft-search-help">
+                        <p id="design-draft-search-help" class="form-text mb-0">이벤트 이름으로 카탈로그 후보를 좁힙니다.</p>
+                    </div>
+                </div>
+                <div class="prism-draft-actions">
+                    <button class="btn btn-primary" type="submit" data-idle-label="초안 만들기" data-busy-label="초안 불러오는 중">초안 만들기</button>
+                    <a href="#experiment-basics">직접 작성하기 <span aria-hidden="true">↓</span></a>
+                </div>
+            </form>
+            <p id="design-draft-status" class="prism-assist-notice" role="status"></p>
+
+            <div id="design-draft-result" class="prism-design-draft-result" aria-labelledby="design-draft-result-title" hidden>
+                <header class="prism-draft-review-head">
+                    <h4 id="design-draft-result-title" tabindex="-1">초안 검토</h4>
+                    <p>내용을 수정하거나 반영할 항목을 선택하세요.</p>
+                </header>
+                <div class="prism-draft-review-grid">
+                    <div class="prism-draft-card">
+                        <label class="form-label" for="design-draft-hypothesis">실험 가설</label>
+                        <textarea class="form-control" id="design-draft-hypothesis" rows="3" maxlength="255"></textarea>
+                        <label class="prism-draft-choice" for="design-draft-use-hypothesis">
+                            <input class="form-check-input" id="design-draft-use-hypothesis" type="checkbox"
+                                   aria-describedby="design-draft-hypothesis-help">
+                            <span>이 가설을 실험 설명에 반영</span>
+                        </label>
+                        <p id="design-draft-hypothesis-help" class="form-text mb-0"></p>
+                    </div>
+
+                    <div class="prism-draft-card">
+                        <label class="form-label" for="design-draft-goal">목표 이벤트 후보</label>
+                        <select class="form-select" id="design-draft-goal" aria-describedby="design-draft-goal-help"></select>
+                        <p id="design-draft-goal-help" class="form-text mb-0"></p>
+                        <div id="design-draft-event-status" class="prism-draft-event-status" hidden></div>
+
+                        <fieldset class="prism-draft-guardrails">
+                            <legend>가드레일 이벤트</legend>
+                            <div id="design-draft-guardrails"></div>
+                            <p id="design-draft-guardrail-help" class="form-text mb-0"></p>
+                        </fieldset>
+                    </div>
+                </div>
+                <footer class="prism-draft-review-footer">
+                    <div>
+                        <p id="design-draft-selection" role="status">반영할 항목을 선택하세요.</p>
+                        <p id="design-draft-apply-error" class="prism-draft-error" role="alert"></p>
+                    </div>
+                    <button id="design-draft-apply" class="btn btn-primary" type="button"
+                            aria-describedby="design-draft-selection" disabled>선택 항목 반영</button>
+                </footer>
+            </div>
+        </div>
+    </details>
+</th:block>
+</body>
+</html>

@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.admin.controller
 
 import io.github.silbaram.prism.admin.exception.ExperimentNotFoundException
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.PessimisticLockingFailureException
 import org.springframework.http.HttpStatus
@@ -17,6 +18,10 @@ class AdminControllerAdvice {
     @ModelAttribute("canManageExperiments") fun canManage(): Boolean =
         SecurityContextHolder.getContext().authentication?.authorities?.any { it.authority == "ROLE_ADMIN" } == true
     @ModelAttribute("currentUser") fun currentUser(): String = SecurityContextHolder.getContext().authentication?.name.orEmpty()
+
+    @ModelAttribute("adminSection")
+    fun adminSection(request: HttpServletRequest): String =
+        request.requestURI.removePrefix(request.contextPath).removePrefix("/admin/").substringBefore('/')
 
     @ExceptionHandler(ExperimentNotFoundException::class)
     fun missing(error: ExperimentNotFoundException) = message(404, error.message.orEmpty())

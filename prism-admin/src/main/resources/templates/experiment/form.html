@@ -1,28 +1,43 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
 <th:block th:replace="~{layout/default :: layout(~{::div})}">
-    <div class="row justify-content-center">
-        <div class="col-md-8">
-            <h3 class="mb-3" th:text="${experiment.id == null ? '새 실험 생성' : '실험 수정'}">새 실험 생성</h3>
+    <div class="prism-form-page">
+        <div>
+            <a class="prism-back" th:href="@{${listContext.listUrl()}}"><span aria-hidden="true">←</span> 실험 목록</a>
+            <header class="prism-page-head">
+                <div>
+                    <h2 th:text="${experiment.id == null ? '새 실험 생성' : '실험 수정'}">새 실험 생성</h2>
+                    <p th:if="${experiment.id != null}" th:text="${experiment.key}"></p>
+                </div>
+            </header>
+
+            <section th:if="${experiment.id == null}" th:insert="~{experiment/design-draft :: panel}"
+                     class="prism-panel prism-design-draft mb-3" aria-labelledby="design-draft-heading"></section>
 
             <div th:if="${formErrors != null}" class="alert alert-danger" role="alert">
                 <strong>입력 내용을 확인하세요.</strong>
                 <ul class="mb-0"><li th:each="error : ${formErrors}" th:text="${error}"></li></ul>
             </div>
 
-            <form th:action="${experiment.id == null} ? @{/admin/experiments} : @{/admin/experiments/{id}(id=${experiment.id})}"
-                  method="post" class="card p-4 shadow-sm" id="experimentForm"
+            <form th:action="${experiment.id == null} ? @{/admin/experiments} : @{${listContext.keepList('/admin/experiments/' + experiment.id)}}"
+                  method="post" class="prism-editor" id="experimentForm"
                   th:with="locked=${experiment.configurationLocked or experiment.status.name() != 'DRAFT'}"
                   th:attr="data-locked=${locked}">
 
                 <div th:if="${locked}" class="alert alert-info">
                     실험 설정은 잠겨 있습니다. 설명·진행 상태 변경과 참여 비율 확대가 가능하며, 다른 설정은 새 실험으로 만드세요.
-                    <a th:if="${formErrors != null}" th:href="@{/admin/experiments/{id}/edit(id=${experiment.id})}">저장된 최신 설정 다시 불러오기</a>
+                    <a th:if="${formErrors != null}" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit')}}">저장된 최신 설정 다시 불러오기</a>
                 </div>
 
+                <section class="prism-panel prism-editor-section" aria-labelledby="experiment-basics">
+                <h3 id="experiment-basics" tabindex="-1">기본 정보</h3>
+                <div th:if="${experiment.id == null}" class="prism-draft-receipt" id="design-draft-applied" tabindex="-1" hidden>
+                    <div><strong>실험 폼에 반영했습니다</strong><p id="design-draft-applied-items"></p></div>
+                    <a href="#experiment-save-heading">저장 단계로 이동 <span aria-hidden="true">↓</span></a>
+                </div>
                 <div class="mb-3">
-                    <label class="form-label">실험 Key (영문)</label>
-                    <input type="text" name="key" class="form-control"
+                    <label class="form-label" for="experiment-key">실험 Key (영문)</label>
+                    <input id="experiment-key" type="text" name="key" class="form-control"
                            th:value="${experiment.key}" th:readonly="${locked}"
                            placeholder="ex) main_banner_test" required>
                     <div class="form-text">코드에서 사용할 고유 식별자입니다.</div>
@@ -39,30 +54,7 @@
                 </div>
 
                 <div class="mb-3">
-                    <label class="form-label">실험 참여 비율 (%)</label>
-                    <input type="number" name="trafficAllocation" class="form-control" th:value="${experiment.trafficAllocation}"
-                           th:min="${experiment.minimumAllocation}" max="100" required
-                           th:readonly="${experiment.status.name() == 'ENDED'}">
-                    <div class="form-text">전체 사용자 중 참여 비율입니다. 변형 간 가중치와 별개이며 시작 후에는 확대만 가능합니다.</div>
-                </div>
-                <div class="row mb-3">
-                    <div class="col">
-                        <label class="form-label">시작 시각 (UTC)</label>
-                        <input th:type="${experiment.startsAtInputType}" step="0.001" name="startsAt" class="form-control"
-                               maxlength="32" placeholder="2030-01-01T00:00:00.123456"
-                               th:value="${experiment.startsAt}" th:readonly="${locked}">
-                    </div>
-                    <div class="col">
-                        <label class="form-label">종료 시각 (UTC)</label>
-                        <input th:type="${experiment.endsAtInputType}" step="0.001" name="endsAt" class="form-control"
-                               maxlength="32" placeholder="2030-01-02T00:00:00.123456"
-                               th:value="${experiment.endsAt}" th:readonly="${locked}">
-                    </div>
-                    <div class="form-text">생성 후 수정 화면에서 SCHEDULED를 선택하면 예약됩니다. 시작·예약 후 기간은 고정됩니다.</div>
-                    <div class="form-text">마이크로초가 포함된 시각은 정밀도를 유지하도록 UTC 날짜·시간 문자열로 표시합니다.</div>
-                </div>
-                <div class="mb-3">
-                    <label class="form-label">가드레일 이벤트</label>
+                    <label class="form-label" for="guardrailEvents">가드레일 이벤트</label>
                     <textarea id="guardrailEvents" name="guardrailEvents" class="form-control" rows="3" th:readonly="${locked}"
                               th:text="${experiment.guardrailEvents}"></textarea>
                     <div class="input-group mt-2" th:if="${!locked}">
@@ -72,24 +64,59 @@
                     <div class="form-text">오류·실패 등 함께 확인할 이벤트 이름을 줄마다 하나씩 지정하세요. 목표 이벤트와 구분하며 최대 20개입니다.</div>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">설명</label>
-                    <textarea name="description" class="form-control" rows="3"
+                    <label class="form-label" for="experiment-description">설명</label>
+                    <textarea id="experiment-description" name="description" class="form-control" rows="3" maxlength="255"
                               th:text="${experiment.description}"></textarea>
                 </div>
 
+                </section>
+
+                <section class="prism-panel prism-editor-section" aria-labelledby="experiment-participation">
+                <h3 id="experiment-participation">참여와 일정</h3>
                 <div class="mb-3">
-                    <label class="form-label">상호배타 레이어</label>
-                    <input name="layerKey" class="form-control" th:value="${experiment.layerKey}" th:readonly="${locked}" maxlength="255">
-                    <div class="form-text"><a href="/admin/population">실험 참여 관리</a>에서 생성한 레이어 키입니다. 비우면 독립 실험입니다.</div>
+                    <label class="form-label" for="experiment-traffic">실험 참여 비율 (%)</label>
+                    <input id="experiment-traffic" type="number" name="trafficAllocation" class="form-control" th:value="${experiment.trafficAllocation}"
+                           th:min="${experiment.minimumAllocation}" max="100" required
+                           th:readonly="${experiment.status.name() == 'ENDED'}">
+                    <div class="form-text">전체 사용자 중 참여 비율입니다. 변형 간 가중치와 별개이며 시작 후에는 확대만 가능합니다.</div>
+                </div>
+                <div class="row mb-3">
+                    <div class="col">
+                        <label class="form-label" for="experiment-starts-at">시작 시각 (UTC)</label>
+                        <input id="experiment-starts-at" th:type="${experiment.startsAtInputType}" step="0.001" name="startsAt" class="form-control"
+                               maxlength="32" placeholder="2030-01-01T00:00:00.123456"
+                               th:value="${experiment.startsAt}" th:readonly="${locked}">
+                    </div>
+                    <div class="col">
+                        <label class="form-label" for="experiment-ends-at">종료 시각 (UTC)</label>
+                        <input id="experiment-ends-at" th:type="${experiment.endsAtInputType}" step="0.001" name="endsAt" class="form-control"
+                               maxlength="32" placeholder="2030-01-02T00:00:00.123456"
+                               th:value="${experiment.endsAt}" th:readonly="${locked}">
+                    </div>
+                    <div class="form-text">생성 후 수정 화면에서 SCHEDULED를 선택하면 예약됩니다. 시작·예약 후 기간은 고정됩니다.</div>
+                    <div class="form-text">마이크로초가 포함된 시각은 정밀도를 유지하도록 UTC 날짜·시간 문자열로 표시합니다.</div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="experiment-layer">상호배타 레이어</label>
+                    <input id="experiment-layer" name="layerKey" class="form-control" th:value="${experiment.layerKey}" th:readonly="${locked}" maxlength="255">
+                    <div class="form-text"><a th:href="@{/admin/population}">실험 참여 관리</a>에서 생성한 레이어 키입니다. 비우면 독립 실험입니다.</div>
                     <div class="row mt-2">
-                        <div class="col"><label>시작 버킷 (포함)</label><input name="layerStart" type="number" min="0" max="9999" class="form-control" th:value="${experiment.layerStart}" th:readonly="${locked}"></div>
-                        <div class="col"><label>종료 버킷 (제외)</label><input name="layerEnd" type="number" min="1" max="10000" class="form-control" th:value="${experiment.layerEnd}" th:readonly="${locked}"></div>
+                        <div class="col">
+                            <label class="form-label" for="experiment-layer-start">시작 버킷 (포함)</label>
+                            <input id="experiment-layer-start" name="layerStart" type="number" min="0" max="9999"
+                                   class="form-control" th:value="${experiment.layerStart}" th:readonly="${locked}">
+                        </div>
+                        <div class="col">
+                            <label class="form-label" for="experiment-layer-end">종료 버킷 (제외)</label>
+                            <input id="experiment-layer-end" name="layerEnd" type="number" min="1" max="10000"
+                                   class="form-control" th:value="${experiment.layerEnd}" th:readonly="${locked}">
+                        </div>
                     </div>
                     <div class="form-text">예: 두 실험을 0–5000과 5000–10000으로 나누면 같은 사용자가 둘 다 참여하지 않습니다.</div>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label">배정 유지 (Sticky bucketing)</label>
-                    <select name="stickyBucketing" class="form-select" th:disabled="${locked}">
+                    <label class="form-label" for="experiment-sticky">배정 유지 (Sticky bucketing)</label>
+                    <select id="experiment-sticky" name="stickyBucketing" class="form-select" th:disabled="${locked}">
                         <option value="false" th:selected="${!experiment.stickyBucketing}">사용 안 함</option>
                         <option value="true" th:selected="${experiment.stickyBucketing}">최초 배정 유지</option>
                     </select>
@@ -98,27 +125,33 @@
                 </div>
 
                 <div class="mb-3">
-                    <label class="form-label">상태</label>
-                    <select name="status" class="form-select" th:if="${experiment.id != null}">
+                    <label th:if="${experiment.id != null}" class="form-label" for="experiment-state">상태</label>
+                    <select id="experiment-state" name="status" class="form-select" th:if="${experiment.id != null}">
                         <option th:if="${!#lists.contains({'DRAFT', 'SCHEDULED', 'ACTIVE', 'PAUSED', 'ENDED'}, experiment.selectedStatus)}"
                                 th:value="${experiment.selectedStatus}" th:text="${experiment.selectedStatus + ' (잘못된 상태)'}" selected></option>
                         <option value="DRAFT" th:disabled="${locked and experiment.status.name() != 'DRAFT'}" th:selected="${experiment.selectedStatus == 'DRAFT'}">DRAFT (작성중)</option>
                         <option value="SCHEDULED" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'SCHEDULED'}">SCHEDULED (예약)</option>
                         <option value="ACTIVE" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'ACTIVE'}">ACTIVE (진행중)</option>
                         <option value="PAUSED" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'PAUSED'}">PAUSED (일시중지)</option>
-                        <option value="ENDED" th:selected="${experiment.selectedStatus == 'ENDED'}">ENDED (종료)</option>
+                        <option th:if="${experiment.status.name() == 'ENDED'}" value="ENDED" selected>ENDED (종료)</option>
                     </select>
+                    <div th:if="${experiment.id != null and experiment.status.name() != 'ENDED'}" class="form-text">
+                        <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">실험 상세</a>에서 종료할 수 있습니다.
+                    </div>
                     <div th:if="${experiment.id == null}">
+                        <p class="form-label">상태</p>
                         <input type="hidden" name="status" value="DRAFT">
                         <span class="badge bg-secondary">DRAFT (작성중)</span>
                         <div class="form-text">초안으로 저장한 뒤 수정 화면에서 시작하거나 예약하세요.</div>
                     </div>
                 </div>
 
-                <!-- Variants 섹션 -->
+                </section>
+
+                <section class="prism-panel prism-editor-section" aria-labelledby="experiment-variants">
                 <div class="mb-3">
-                    <div class="d-flex justify-content-between align-items-center mb-2">
-                        <label class="form-label mb-0">Variants (변형 그룹)</label>
+                    <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+                        <h3 id="experiment-variants" class="mb-0">변형 그룹</h3>
                         <button type="button" class="btn btn-sm btn-outline-primary" onclick="addVariant()" th:disabled="${locked}">
                             + Variant 추가
                         </button>
@@ -129,17 +162,17 @@
                         <!-- 입력한 Variants -->
                         <div class="variant-item card p-3 mb-2" th:each="variant : ${experiment.variants}">
                             <div class="row g-2">
-                                <div class="col-md-5">
-                                    <label class="form-label small">Variant 이름</label>
+                                <label class="col-md-5">
+                                    <span class="form-label small d-block">Variant 이름</span>
                                     <input type="text" name="variants[].name" class="form-control"
                                            th:value="${variant.name}" th:readonly="${locked}" required>
-                                </div>
-                                <div class="col-md-5">
-                                    <label class="form-label small">가중치 (%)</label>
+                                </label>
+                                <label class="col-md-5">
+                                    <span class="form-label small d-block">가중치 (%)</span>
                                     <input type="number" name="variants[].weight" class="form-control variant-weight"
                                            th:value="${variant.weight}" th:readonly="${locked}" min="0" max="100" required
-                                           oninput="updateWeightSum()">
-                                </div>
+                                           aria-describedby="weightSumAlert" oninput="updateWeightSum()">
+                                </label>
                                 <div class="col-md-2 d-flex align-items-end">
                                     <button type="button" class="btn btn-sm btn-outline-danger w-100"
                                             th:disabled="${locked}" onclick="removeVariant(this)">삭제</button>
@@ -149,18 +182,20 @@
                     </div>
 
                     <!-- 가중치 합계 표시 -->
-                    <div class="alert mt-3" id="weightSumAlert" role="alert">
+                    <div class="alert mt-3" id="weightSumAlert" role="status" tabindex="-1">
                         가중치 합계: <strong id="weightSum">100</strong>%
-                        <span id="weightWarning" class="text-danger ms-2" style="display: none;">
-                            ⚠️ 합계가 100%가 아닙니다!
+                        <span id="weightWarning" class="ms-2" hidden>
+                            가중치 합계가 100%가 되어야 합니다.
                         </span>
                     </div>
                 </div>
 
-                <!-- Targeting Rules 섹션 -->
+                </section>
+
+                <section class="prism-panel prism-editor-section" aria-labelledby="experiment-targeting">
                 <div class="mb-3">
-                    <div class="d-flex justify-content-between align-items-center mb-2">
-                        <label class="form-label mb-0">타겟팅 규칙 (Targeting Rules)</label>
+                    <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-2">
+                        <h3 id="experiment-targeting" class="mb-0">타기팅 규칙</h3>
                         <button type="button" class="btn btn-sm btn-outline-success" onclick="addTargetingRule()" th:disabled="${locked}">
                             + 규칙 추가
                         </button>
@@ -191,9 +226,9 @@
                     </div>
 
                     <!-- 규칙 예시 -->
-                    <div class="card bg-light mt-3">
-                        <div class="card-body p-3">
-                            <h6 class="card-title mb-2">💡 규칙 작성 예시</h6>
+                    <details class="card bg-light mt-3 p-3">
+                        <summary>규칙 작성 예시</summary>
+                        <div class="pt-2">
                             <ul class="mb-0 small">
                                 <li><code>age >= 20</code> - 나이가 20세 이상</li>
                                 <li><code>country == 'KR'</code> - 국가가 한국</li>
@@ -202,7 +237,7 @@
                                 <li><code>premium == true</code> - 프리미엄 사용자</li>
                             </ul>
                         </div>
-                    </div>
+                    </details>
                 </div>
 
                 <section class="card card-body mb-3" th:if="${!locked}">
@@ -214,9 +249,20 @@
                     <p class="form-text mb-0">입력 중인 규칙만 평가합니다. 저장된 실험의 상태·기간·참여율·레이어·홀드아웃과 예상 변형은 시뮬레이터에서 확인하세요. 노출·전환은 기록하지 않습니다.</p>
                 </section>
 
-                <div class="d-grid gap-2">
-                    <button type="submit" class="btn btn-primary btn-lg" id="submitBtn">저장하기</button>
-                    <a href="/admin/experiments" class="btn btn-outline-secondary">취소</a>
+                </section>
+
+                <div class="prism-editor-actions" th:classappend="${experiment.id == null ? 'prism-editor-save' : ''}">
+                    <div th:if="${experiment.id == null}" class="prism-editor-save-copy">
+                        <h3 id="experiment-save-heading" tabindex="-1">실험 저장</h3>
+                        <p id="design-draft-save-help">초안으로 저장한 뒤 실험을 시작하거나 예약할 수 있습니다.</p>
+                    </div>
+                    <div class="prism-action-group">
+                        <a th:href="@{${listContext.listUrl()}}" class="btn btn-outline-secondary">취소</a>
+                        <button type="submit" class="btn btn-primary" id="submitBtn" th:text="${experiment.id == null ? '실험 초안 저장' : '저장하기'}">저장하기</button>
+                        <button th:if="${experiment.id == null}" class="btn btn-outline-primary" type="submit"
+                                name="next" value="sample-design" data-save-sample-design
+                                th:hidden="${sampleDesignRequested != true}" aria-describedby="design-draft-save-help">저장하고 표본 설계</button>
+                    </div>
                 </div>
             </form>
         </div>
@@ -232,17 +278,17 @@
             newVariant.className = 'variant-item card p-3 mb-2';
             newVariant.innerHTML = `
                 <div class="row g-2">
-                    <div class="col-md-5">
-                        <label class="form-label small">Variant 이름</label>
+                    <label class="col-md-5">
+                        <span class="form-label small d-block">Variant 이름</span>
                         <input type="text" name="variants[].name" class="form-control"
                                placeholder="ex) variant_${String.fromCharCode(97 + variantCount)}" required>
-                    </div>
-                    <div class="col-md-5">
-                        <label class="form-label small">가중치 (%)</label>
+                    </label>
+                    <label class="col-md-5">
+                        <span class="form-label small d-block">가중치 (%)</span>
                         <input type="number" name="variants[].weight" class="form-control variant-weight"
                                placeholder="0" value="0" min="0" max="100" required
-                               oninput="updateWeightSum()">
-                    </div>
+                               aria-describedby="weightSumAlert" oninput="updateWeightSum()">
+                    </label>
                     <div class="col-md-2 d-flex align-items-end">
                         <button type="button" class="btn btn-sm btn-outline-danger w-100"
                                 onclick="removeVariant(this)">삭제</button>
@@ -266,32 +312,18 @@
         };
 
         window.updateWeightSum = function() {
-            console.log('updateWeightSum 호출됨');
-            const weights = document.querySelectorAll('.variant-weight');
-            let sum = 0;
-            weights.forEach(input => {
-                const val = parseInt(input.value) || 0;
-                console.log('가중치:', val);
-                sum += val;
-            });
-
-            console.log('총 합계:', sum);
-            const sumElement = document.getElementById('weightSum');
+            const form = document.getElementById('experimentForm');
+            const weights = Array.from(form.querySelectorAll('.variant-weight'));
+            const sum = weights.reduce((total, input) => total + (input.valueAsNumber || 0), 0);
+            const invalid = form.dataset.locked !== 'true' && sum !== 100;
             const alertElement = document.getElementById('weightSumAlert');
             const warning = document.getElementById('weightWarning');
-            const submitBtn = document.getElementById('submitBtn');
-
-            if (sumElement) sumElement.textContent = sum;
-
-            if (sum === 100 || document.getElementById('experimentForm').dataset.locked === 'true') {
-                if (alertElement) alertElement.className = 'alert alert-success mt-3';
-                if (warning) warning.style.display = 'none';
-                if (submitBtn) submitBtn.disabled = false;
-            } else {
-                if (alertElement) alertElement.className = 'alert alert-warning mt-3';
-                if (warning) warning.style.display = 'inline';
-                if (submitBtn) submitBtn.disabled = true;
-            }
+            document.getElementById('weightSum').textContent = sum;
+            alertElement.classList.toggle('alert-warning', invalid);
+            alertElement.classList.toggle('alert-success', !invalid);
+            warning.hidden = !invalid;
+            weights[0]?.setCustomValidity(invalid ? warning.textContent.trim() : '');
+            return !invalid;
         };
 
         // Targeting Rules 관련 함수
@@ -327,26 +359,15 @@
         document.addEventListener('DOMContentLoaded', function() {
             console.log('DOMContentLoaded - 초기화 시작');
 
-            // 가중치 합계 계산
-            setTimeout(function() {
-                updateWeightSum();
-            }, 100);
-
             // 폼 제출 전 최종 검증 및 인덱스 재할당
             const form = document.getElementById('experimentForm');
             if (form) {
+                updateWeightSum();
                 form.addEventListener('submit', function(e) {
-                    // 가중치 검증
-                    const weights = document.querySelectorAll('.variant-weight');
-                    let sum = 0;
-                    weights.forEach(input => {
-                        sum += parseInt(input.value) || 0;
-                    });
-
-                    if (sum !== 100 && form.dataset.locked !== 'true') {
+                    if (!updateWeightSum()) {
                         e.preventDefault();
-                        alert('가중치 합계가 100%가 되어야 합니다. 현재: ' + sum + '%');
-                        return false;
+                        if (form.reportValidity()) document.getElementById('weightSumAlert').focus();
+                        return;
                     }
 
                     // variants의 name 속성에 인덱스 추가
@@ -370,6 +391,7 @@
         });
         </script>
         <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
+        <script th:if="${experiment.id == null}" th:src="@{/js/design-draft.js}" defer></script>
         <script th:if="${!experiment.configurationLocked and experiment.status.name() == 'DRAFT'}" th:src="@{/js/targeting-editor.js}" th:data-targeting-attributes-url="@{/admin/targeting/attributes}" th:data-targeting-preview-url="@{/admin/targeting/preview}" defer></script>
     </div>
 </th:block>

@@ -1,30 +1,64 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org" th:fragment="layout(content)">
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:fragment="layout(content)">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Prism Admin</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link th:href="@{/css/admin.css}" rel="stylesheet">
+    <script th:src="@{/js/admin-nav.js}" defer></script>
 </head>
-<body class="bg-light">
-
-    <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
-        <div class="container">
-            <a class="navbar-brand" th:href="@{/admin/experiments}">🌈 Prism Admin</a>
-            <div class="navbar-nav ms-auto">
-                <span class="navbar-text me-3" th:text="${currentUser}"></span>
-                <form th:action="@{/logout}" method="post"><button class="btn btn-outline-light btn-sm" type="submit">로그아웃</button></form>
-                <a class="nav-link" th:href="@{/admin/experiments}">실험 목록</a>
-                <a class="nav-link" th:href="@{/admin/events}">이벤트 카탈로그</a>
-                <a class="nav-link" th:href="@{/admin/simulator}">시뮬레이터</a>
-                <a class="nav-link" th:href="@{/admin/targeting}">타기팅 속성</a>
-                <a class="nav-link" th:href="@{/admin/pipeline}">수집 상태</a>
-                <a class="nav-link" th:href="@{/admin/population}">실험 참여 관리</a>
-            </div>
+<body class="prism-shell" th:with="section=${adminSection ?: 'experiments'}">
+    <a class="prism-skip" href="#main-content">본문으로 이동</a>
+    <aside class="prism-sidebar">
+        <div class="prism-sidebar-head">
+            <a class="prism-brand" th:href="@{/admin/experiments}">
+                <span class="prism-mark" aria-hidden="true"></span>
+                <span>Prism <small>Admin</small></span>
+            </a>
+            <button type="button" class="prism-menu-toggle" aria-controls="prism-navigation" aria-expanded="false"
+                    data-admin-menu><span aria-hidden="true">☰</span> 메뉴</button>
         </div>
-    </nav>
-
-    <div class="container" th:replace="${content}"></div>
-
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+        <nav id="prism-navigation" class="prism-nav" aria-label="관리 메뉴">
+            <div class="prism-nav-group">
+                <p>실험</p>
+                <a th:href="@{/admin/experiments}" th:attr="aria-current=${section == 'experiments' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">⊞</span> 실험 목록</a>
+                <a th:href="@{/admin/events}" th:attr="aria-current=${section == 'events' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">≡</span> 이벤트 카탈로그</a>
+                <a th:href="@{/admin/simulator}" th:attr="aria-current=${section == 'simulator' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">▷</span> 시뮬레이터</a>
+                <a th:href="@{/admin/targeting}" th:attr="aria-current=${section == 'targeting' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">◎</span> 타기팅 속성</a>
+            </div>
+            <div class="prism-nav-group">
+                <p>운영</p>
+                <a th:href="@{/admin/pipeline}" th:attr="aria-current=${section == 'pipeline' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">⌁</span> 수집 상태</a>
+                <a th:href="@{/admin/population}" th:attr="aria-current=${section == 'population' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">⊕</span> 실험 참여 관리</a>
+            </div>
+        </nav>
+    </aside>
+    <div class="prism-workspace">
+        <header class="prism-topbar">
+            <div class="prism-location" th:switch="${section}">
+                <span th:case="'events'">이벤트 카탈로그</span>
+                <span th:case="'simulator'">시뮬레이터</span>
+                <span th:case="'targeting'">타기팅 속성</span>
+                <span th:case="'pipeline'">수집 상태</span>
+                <span th:case="'population'">실험 참여 관리</span>
+                <span th:case="*">실험 관리</span>
+            </div>
+            <div class="prism-account" th:if="${!#strings.isEmpty(currentUser)}">
+                <span class="prism-avatar" aria-hidden="true"></span>
+                <span class="prism-account-name" th:text="${currentUser}"></span>
+                <form th:action="@{/logout}" method="post"><button class="btn btn-outline-secondary btn-sm" type="submit">로그아웃</button></form>
+            </div>
+        </header>
+        <main id="main-content" class="prism-content" tabindex="-1">
+            <th:block th:replace="${content}"></th:block>
+        </main>
+    </div>
 </body>
 </html>

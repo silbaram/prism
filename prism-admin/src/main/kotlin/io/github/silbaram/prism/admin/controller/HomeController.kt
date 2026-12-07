@@ -15,4 +15,6 @@ class HomeController {
     fun admin(): String {
         return "redirect:/admin/experiments"
     }
+    @GetMapping("/login")
+    fun login(): String = "login"
 }

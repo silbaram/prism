@@ -55,7 +55,7 @@
         <section th:each="group : ${report.groups}" class="card p-3 mb-3">
             <h4 th:text="${group.variant}">A</h4>
             <p>관측 중 사용자: <a th:text="${group.pendingUsers}" th:href="@{/admin/experiments/{id}/funnel/users(id=${experiment.id},steps=${steps},from=${from},until=${until},windowHours=${windowHours},variant=${group.variant},stage=1,selection='PENDING')}">0</a>명</p>
-            <table class="table">
+            <div class="table-responsive"><table class="table">
                 <thead><tr><th>단계</th><th>이벤트</th><th>고유 사용자</th><th>이전 단계 대비</th><th>첫 단계 대비</th><th>다음 단계 미도달</th></tr></thead>
                 <tbody><tr th:each="stage, state : ${group.stages}">
                     <td th:text="${state.count}">1</td><td th:text="${stage.eventName}">purchase</td>
@@ -64,7 +64,7 @@
                     <td th:text="${stage.fromFirstPercent == null ? '—' : #numbers.formatDecimal(stage.fromFirstPercent, 1, 2) + '%'}">—</td>
                     <td><a th:if="${!state.last}" th:text="${stage.users - group.stages[state.index + 1].users}" th:href="@{/admin/experiments/{id}/funnel/users(id=${experiment.id},steps=${steps},from=${from},until=${until},windowHours=${windowHours},variant=${group.variant},stage=${state.count + 1},selection='MISSING')}"></a><span th:if="${state.last}">—</span></td>
                 </tr></tbody>
-            </table>
+            </table></div>
         </section>
         <p th:if="${report.groups.empty}" class="text-muted">집계할 변형이 없습니다.</p>
     </div>

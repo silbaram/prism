@@ -68,6 +68,9 @@ class ExperimentService(
     fun updateExperiment(id: Long, dto: ExperimentUpdateDto): ExperimentEntity {
         population.lock()
         val experiment = findForUpdate(id)
+        require(dto.status != ExperimentStatus.ENDED || experiment.status == ExperimentStatus.ENDED) {
+            "실험 상세의 ‘실험 종료’에서 종료를 확인하세요."
+        }
         val before = snapshot(experiment)
         val locked = isLocked(experiment)
         validateOperations(dto.description, dto.trafficAllocation, dto.startsAt, dto.endsAt, dto.guardrailEventNames, dto.goalEventName)
@@ -151,6 +154,10 @@ class ExperimentService(
     fun getAllExperiments(): List<ExperimentEntity> = experimentRepository.findAll()
 
     @Transactional(readOnly = true)
+    fun countByStatus(): Map<ExperimentStatus, Long> =
+        experimentRepository.countByStatus().associate { it.status to it.total }
+
+    @Transactional(readOnly = true)
     fun searchExperiments(
         keyword: String?,
         status: ExperimentStatus?,
@@ -193,6 +200,16 @@ class ExperimentService(
         experiment.status = ExperimentStatus.PAUSED
         experiment.configurationLocked = true
         return saveWithHistory(experiment, "PAUSE", before)
+    }
+
+    fun endExperiment(id: Long): ExperimentEntity {
+        population.lock() // Audit IDs must follow commit order for SSE revisions.
+        val experiment = findForUpdate(id)
+        if (experiment.status == ExperimentStatus.ENDED) return experiment
+        val before = snapshot(experiment)
+        experiment.status = ExperimentStatus.ENDED
+        experiment.configurationLocked = true
+        return saveWithHistory(experiment, "END", before)
     }
 
     @Transactional(readOnly = true)

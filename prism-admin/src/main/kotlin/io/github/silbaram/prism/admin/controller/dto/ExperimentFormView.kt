@@ -24,9 +24,10 @@ data class ExperimentFormView(
             fun indices(collection: String, limit: Int) = input.orEmpty().keys.mapNotNull {
                 Regex("$collection\\[([0-9]+)]\\..+").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()
             }.filter { it in 0 until limit }.toSortedSet()
+            val selectedStatus = input?.get("status")?.takeUnless { it == "ENDED" && entity.status != ExperimentStatus.ENDED }
+                ?: entity.status.name
             return ExperimentFormView(entity.id, value("key", entity.key), value("description", entity.description),
-                value("goalEventName", entity.goalEventName.orEmpty()), entity.status,
-                if (input == null) entity.status.name else input["status"] ?: "DRAFT", locked,
+                value("goalEventName", entity.goalEventName.orEmpty()), entity.status, selectedStatus, locked,
                 if (input == null) entity.trafficAllocation.toString() else input["trafficAllocation"] ?: "100",
                 if (locked) entity.trafficAllocation else 0,
                 value("startsAt", entity.startsAt?.toString().orEmpty()), value("endsAt", entity.endsAt?.toString().orEmpty()),

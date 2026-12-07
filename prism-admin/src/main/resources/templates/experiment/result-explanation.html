@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+<th:block th:fragment="panel">
+    <header class="prism-explanation-head" th:classappend="${explanation == null ? 'prism-explanation-initial' : ''}">
+        <span class="prism-assist-icon" aria-hidden="true">✧</span>
+        <div class="prism-assist-intro">
+            <h3 id="result-explanation-title">결과 해설</h3>
+            <p th:if="${explanation == null}">현재 집계에서 판단할 수 있는 범위와 다음 확인 항목을 살펴보세요.</p>
+            <div th:if="${explanation != null}" class="prism-explanation-meta" th:switch="${explanation.source.name()}">
+                <span th:case="'AI_ASSISTED'" class="prism-assist-tag prism-assist-tag-ai"
+                      th:text="${explanation.provider + ' · AI 보조 해설'}">AI 보조 해설</span>
+                <span th:case="*" class="prism-assist-tag">Prism 기본 해설</span>
+                <time th:datetime="${explanation.observedAt + 'Z'}"
+                      th:text="${#temporals.format(explanation.observedAt, 'yyyy-MM-dd HH:mm') + ' UTC 기준'}"></time>
+            </div>
+        </div>
+        <form method="post" data-result-explanation
+              th:action="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/explanation')}}">
+            <button type="submit" class="btn btn-outline-primary"
+                    th:text="${explanation == null ? '해설 보기' : '해설 갱신'}">해설 보기</button>
+        </form>
+    </header>
+    <p class="prism-explanation-loading" id="explanation-loading" role="status"></p>
+    <div th:if="${explanation != null}" class="prism-explanation-body" data-explanation-ready>
+        <p th:if="${explanation.source.name() == 'MODEL_UNAVAILABLE'}" class="prism-assist-notice" data-tone="caution">
+            AI 해설을 불러오지 못해 Prism 기본 해설을 표시합니다.
+        </p>
+
+        <div class="prism-explanation-decision">
+            <p>판단 상태</p>
+            <h4 th:text="${explanation.decision}"></h4>
+            <p th:text="${explanation.reason}"></p>
+        </div>
+
+        <div th:if="${!explanation.observations.empty}" class="prism-explanation-observations">
+            <h4>주요 변형 지표</h4>
+            <p th:if="${explanation.usesSamplePlan}" class="form-text">기본 노출 기준입니다. 고정 표본 검정에서 관측 완료 인원을 확인할 수 있습니다.</p>
+            <ul class="prism-explanation-metrics">
+                <li th:each="row : ${explanation.observations}">
+                    <strong class="prism-explanation-variant" th:text="${row.variant}"></strong>
+                    <dl>
+                        <div class="prism-explanation-rate" th:if="${row.cvr != null}">
+                            <dt>전환율</dt><dd th:text="${#numbers.formatDecimal(row.cvr, 1, 2) + '%'}"></dd>
+                        </div>
+                        <div><dt>노출</dt><dd th:text="${#numbers.formatInteger(row.impressions, 0, 'COMMA') + '명'}"></dd></div>
+                        <div th:if="${row.conversions != null}">
+                            <dt>전환</dt><dd th:text="${#numbers.formatInteger(row.conversions, 0, 'COMMA') + '명'}"></dd>
+                        </div>
+                        <div class="prism-explanation-interval" th:if="${row.confidenceInterval != null}">
+                            <dt>95% 신뢰구간</dt><dd th:text="${#numbers.formatDecimal(row.confidenceInterval.lower, 1, 2) + '% – ' + #numbers.formatDecimal(row.confidenceInterval.upper, 1, 2) + '%'}"></dd>
+                        </div>
+                    </dl>
+                </li>
+            </ul>
+        </div>
+        <p th:if="${explanation.observations.empty}" class="form-text">표시할 노출 집계가 없습니다.</p>
+
+        <div class="prism-explanation-next">
+            <div>
+                <h4>다음 확인 항목</h4>
+                <ul><li th:each="check : ${explanation.checks}" th:text="${check}"></li></ul>
+            </div>
+            <a href="#experiment-test">실험 검정 보기 <span aria-hidden="true">↓</span></a>
+        </div>
+    </div>
+</th:block>
+</body>
+</html>

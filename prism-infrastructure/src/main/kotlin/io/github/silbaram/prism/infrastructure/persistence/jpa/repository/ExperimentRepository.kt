@@ -10,6 +10,11 @@ import org.springframework.data.jpa.repository.Query
 import jakarta.persistence.LockModeType
 import org.springframework.stereotype.Repository
 
+interface ExperimentStatusCount {
+    val status: ExperimentStatus
+    val total: Long
+}
+
 @Repository
 interface ExperimentRepository : JpaRepository<ExperimentEntity, Long> {
     @Query("SELECT DISTINCT e.goalEventName FROM ExperimentEntity e WHERE e.goalEventName LIKE :pattern ESCAPE '!' ORDER BY e.goalEventName")
@@ -27,6 +32,9 @@ interface ExperimentRepository : JpaRepository<ExperimentEntity, Long> {
     fun findForUpdate(id: Long): ExperimentEntity?
     fun findByKey(key: String): ExperimentEntity?
     fun findAllByStatus(status: ExperimentStatus): List<ExperimentEntity>
+
+    @Query("SELECT e.status AS status, COUNT(e) AS total FROM ExperimentEntity e GROUP BY e.status")
+    fun countByStatus(): List<ExperimentStatusCount>
 
     // 페이지네이션 및 검색을 위한 메서드
     fun findByKeyContaining(key: String, pageable: Pageable): Page<ExperimentEntity>
