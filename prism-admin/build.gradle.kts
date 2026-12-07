@@ -20,6 +20,9 @@ dependencies {
     implementation("org.apache.commons:commons-math3:3.6.1")
     implementation("com.github.ben-manes.caffeine:caffeine")
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin")
+    implementation(platform("org.springframework.ai:spring-ai-bom:2.0.3"))
+    implementation("org.springframework.ai:spring-ai-anthropic")
+    implementation("org.springframework.ai:spring-ai-google-genai")
 
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-security")

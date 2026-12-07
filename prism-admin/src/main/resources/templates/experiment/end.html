@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::section})}">
+<section class="prism-form-page">
+    <header class="prism-page-head"><h2>실험 종료 확인</h2></header>
+    <div class="prism-panel prism-panel-body">
+        <p>실험 <strong th:text="${experiment.key}"></strong>을 종료합니다.</p>
+        <p>종료하면 신규 배정이 중단됩니다. 종료한 실험은 다시 시작할 수 없습니다.</p>
+        <form class="prism-action-group" method="post"
+              th:action="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/end')}}">
+            <a class="btn btn-outline-secondary"
+               th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">취소</a>
+            <button class="btn btn-danger" type="submit" name="confirmed" value="true">실험 종료</button>
+        </form>
+    </div>
+</section>
+</html>

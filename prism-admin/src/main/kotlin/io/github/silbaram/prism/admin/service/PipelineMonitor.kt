@@ -17,8 +17,6 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.*
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 
 enum class PipelineObservationState { NOT_CONFIGURED, AVAILABLE, UNAVAILABLE }
 data class PipelineObservation(val state: PipelineObservationState, val snapshot: PipelineDiagnostics?, val lastSuccessAt: Instant?)
@@ -44,7 +42,7 @@ class PipelineMonitor(
             require(base.scheme in setOf("http", "https") && base.host != null && base.userInfo == null && base.query == null && base.fragment == null)
             val request = HttpRequest.newBuilder(URI.create("${base.toASCIIString()}/api/internal/pipeline/diagnostics"))
                 .timeout(Duration.ofSeconds(3)).header("X-Prism-Api-Key", apiKey).GET().build()
-            val pending = client.sendAsync(request) { LimitedBody() }
+            val pending = client.sendAsync(request) { BoundedResponseBody(65_536) }
             val response = try { pending.get(3, TimeUnit.SECONDS) } finally { if (!pending.isDone) pending.cancel(true) }
             val body = response.body()
             require(response.statusCode() == 200 && body.size <= 65_536)
@@ -59,21 +57,4 @@ class PipelineMonitor(
 
     @PreDestroy fun close() { client.shutdownNow() }
 
-    private class LimitedBody : HttpResponse.BodySubscriber<ByteArray> {
-        private val result = CompletableFuture<ByteArray>()
-        private val bytes = ByteArrayOutputStream()
-        private lateinit var subscription: Flow.Subscription
-        override fun getBody(): CompletionStage<ByteArray> = result
-        override fun onSubscribe(value: Flow.Subscription) { subscription = value; value.request(Long.MAX_VALUE) }
-        override fun onNext(items: List<ByteBuffer>) {
-            for (item in items) {
-                if (item.remaining() > 65_536 - bytes.size()) {
-                    subscription.cancel(); result.completeExceptionally(IllegalArgumentException("Invalid diagnostics response")); return
-                }
-                val chunk = ByteArray(item.remaining()); item.get(chunk); bytes.write(chunk)
-            }
-        }
-        override fun onError(error: Throwable) { result.completeExceptionally(error) }
-        override fun onComplete() { result.complete(bytes.toByteArray()) }
-    }
 }

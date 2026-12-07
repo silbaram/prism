@@ -38,7 +38,9 @@ class AdminSecurityConfiguration {
     @Bean fun adminSecurity(http: HttpSecurity): SecurityFilterChain {
         http.authorizeHttpRequests {
             it.requestMatchers("/login", "/error").permitAll()
-                .requestMatchers(HttpMethod.GET, "/admin/experiments/new", "/admin/experiments/*/edit").hasRole("ADMIN")
+                .requestMatchers(HttpMethod.GET, "/css/admin.css").permitAll()
+                .requestMatchers(HttpMethod.GET, "/admin/experiments/new", "/admin/experiments/*/edit",
+                    "/admin/experiments/*/end").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/admin/experiments/*/funnels/new", "/admin/experiments/*/funnels/*/edit",
                     "/admin/experiments/*/funnels/*/copy").hasRole("ADMIN")
                 .requestMatchers("/admin/experiments/*/qa", "/admin/experiments/*/qa/**").hasRole("ADMIN")
@@ -46,7 +48,10 @@ class AdminSecurityConfiguration {
                 .requestMatchers(HttpMethod.POST, "/admin/simulator/test").hasAnyRole("ADMIN", "VIEWER")
                 .requestMatchers(HttpMethod.POST, "/logout").authenticated()
                 .anyRequest().hasRole("ADMIN")
-        }.formLogin { it.defaultSuccessUrl("/admin/experiments", true).permitAll() }
+        }.formLogin {
+            it.loginPage("/login").loginProcessingUrl("/login")
+                .defaultSuccessUrl("/admin/experiments", true).permitAll()
+        }
             .logout { it.logoutSuccessUrl("/login?logout") }
         // Session authentication retains CSRF protection, including form writes and logout.
         return http.build()

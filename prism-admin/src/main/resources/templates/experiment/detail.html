@@ -1,155 +1,177 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-    <div>
-        <a class="btn btn-outline-primary mb-3" th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">고급 분석</a>
-        <a th:if="${canManageExperiments}" class="btn btn-outline-secondary mb-3"
-           th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}">QA 배정</a>
-        <div class="d-flex justify-content-between align-items-center mb-3">
-            <h2>실험 상세 정보</h2>
-            <a href="/admin/experiments" class="btn btn-outline-secondary">목록으로</a>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#experiment-overview})}">
+<div id="experiment-overview">
+    <a class="prism-back" th:href="@{${listContext.listUrl()}}"><span aria-hidden="true">←</span> 실험 목록</a>
+    <header class="prism-page-head">
+        <div>
+            <div class="prism-detail-title">
+                <h2 th:text="${experiment.key}">실험 상세</h2>
+                <span th:replace="~{layout/status :: badge(${experiment.status})}"></span>
+            </div>
+            <p th:if="${!#strings.isEmpty(experiment.description)}" th:text="${experiment.description}"></p>
         </div>
+        <div class="prism-action-group">
+            <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}"
+               class="btn btn-outline-secondary">QA 배정</a>
+            <a th:if="${canManageExperiments}" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit')}}"
+               class="btn btn-primary">실험 수정</a>
+            <a th:if="${canManageExperiments and experiment.status.name() != 'ENDED'}"
+               th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/end')}}"
+               class="btn btn-outline-danger">실험 종료</a>
+        </div>
+    </header>
+    <p th:if="${experimentNotice != null}" class="alert alert-success" role="status" th:text="${experimentNotice}"></p>
+    <div id="experiment-srm-notice" class="alert" th:with="srmState=${stats.srm.status.name()}"
+         th:unless="${stats.srm.status.name() == 'PASS'}" th:classappend="${srmState == 'INSUFFICIENT_DATA' ? 'alert-info' : 'alert-warning'}">
+        <strong th:switch="${srmState}">
+            <span th:case="'MISMATCH'">배정 비율 이상</span>
+            <span th:case="'INSUFFICIENT_DATA'">배정 검정에 필요한 표본 부족</span>
+            <span th:case="'INVALID_DATA'">배정 데이터 확인 필요</span>
+        </strong>
+        <span class="small ms-1" th:text="${'SRM · ' + srmState}"></span>
+        <p class="mb-0" th:text="${stats.srm.message}"></p>
+        <small th:if="${stats.srm.pValue != null}"
+               th:text="${'p = ' + stats.srm.pValue + ' · 경고 기준 p &lt; ' + stats.srm.threshold}"></small>
+    </div>
+    <nav class="prism-detail-nav" aria-label="실험 분석 및 적용">
+        <a th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">고급 분석</a>
+        <a th:if="${canManageExperiments}" href="#experiment-explanation">결과 해설</a>
+        <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계 보기</a>
+        <a th:href="@{/admin/experiments/{id}/funnel(id=${experiment.id})}">순서형 퍼널 보기</a>
+        <a th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}">저장된 퍼널</a>
+        <a th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id})}">사용자 여정 보기</a>
+        <a th:href="@{/admin/experiments/{id}/journeys/patterns(id=${experiment.id})}">경로 패턴 보기</a>
+        <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">SDK 적용 가이드</a>
+    </nav>
 
-        <div class="row">
-            <!-- 좌측: 실험 기본 정보 -->
-            <div class="col-md-5">
-                <div class="card shadow-sm">
-                    <div class="card-header bg-primary text-white">
-                        <h5 class="mb-0">기본 정보</h5>
-                    </div>
-                    <div class="card-body">
-                        <div class="mb-3">
-                            <label class="fw-bold text-secondary">ID</label>
-                            <p class="mb-0" th:text="${experiment.id}">1</p>
-                        </div>
-                        <div class="mb-3">
-                            <label class="fw-bold text-secondary">Experiment Key</label>
-                            <p class="mb-0"><code th:text="${experiment.key}">main_btn_color</code></p>
-                        </div>
-                        <div class="mb-3">
-                            <label class="fw-bold text-secondary">설명</label>
-                            <p class="mb-0" th:text="${experiment.description}">메인 버튼 색상 실험</p>
-                        </div>
-                        <div class="mb-3">
-                            <label class="fw-bold text-secondary">상태</label>
-                            <p class="mb-0">
-                                <span th:switch="${experiment.status?.name()}">
-                                    <span th:case="'DRAFT'" class="badge bg-secondary">작성중</span>
-                                    <span th:case="'SCHEDULED'" class="badge bg-info">예약</span>
-                                    <span th:case="'ACTIVE'" class="badge bg-success">진행중</span>
-                                    <span th:case="'PAUSED'" class="badge bg-warning">일시중지</span>
-                                    <span th:case="'ENDED'" class="badge bg-dark">종료</span>
-                                </span>
-                            </p>
-                        </div>
-                        <div class="mb-3">
-                            <p th:if="${experiment.layerKey != null}">레이어: <strong th:text="${experiment.layerKey}"></strong>
-                                (<span th:text="${experiment.layerStart}"></span> 이상, <span th:text="${experiment.layerEnd}"></span> 미만)</p>
-                            <p>최초 배정 유지: <strong th:text="${experiment.stickyBucketing ? '사용' : '미사용'}"></strong></p>
-                            <p>참여 비율: <strong th:text="${experiment.trafficAllocation + '%'}"></strong></p>
-                            <p>시작 (UTC): <span th:text="${experiment.startsAt ?: '미지정'}"></span></p>
-                            <p>종료 (UTC): <span th:text="${experiment.endsAt ?: '미지정'}"></span></p>
-                            <p>가드레일: <span th:text="${#strings.listJoin(experiment.guardrailEventNames, ', ')}"></span></p>
-                            <label class="fw-bold text-secondary">Variants</label>
-                            <ul class="list-group">
-                                <li class="list-group-item d-flex justify-content-between align-items-center"
-                                    th:each="variant : ${experiment.variants}">
-                                    <span th:text="${variant.name}">control</span>
-                                    <span class="badge bg-info rounded-pill" th:text="${variant.weight + '%'}">50%</span>
-                                </li>
-                            </ul>
-                        </div>
-                        <div class="mb-3">
-                            <label class="fw-bold text-secondary">생성일</label>
-                            <p class="mb-0" th:text="${#temporals.format(experiment.createdAt, 'yyyy-MM-dd HH:mm:ss')}">2024-01-01 10:00:00</p>
-                        </div>
-                        <div class="mb-0">
-                            <label class="fw-bold text-secondary">수정일</label>
-                            <p class="mb-0" th:text="${#temporals.format(experiment.updatedAt, 'yyyy-MM-dd HH:mm:ss')}">2024-01-01 10:00:00</p>
-                        </div>
+    <div class="prism-detail-grid">
+        <div>
+            <section class="prism-panel">
+                <header class="prism-panel-head"><h3>변형별 전환 성과</h3></header>
+                <div class="prism-panel-body">
+                    <p class="mb-1"><span class="text-muted me-1">목표 이벤트</span>
+                        <strong th:if="${stats.goalEventName == null}">미설정</strong>
+                        <code th:if="${stats.goalEventName != null}" th:text="${stats.goalEventName}"></code>
+                    </p>
+                    <p class="small text-muted mb-0">전환율은 노출 사용자 중 목표 이벤트를 기록한 사용자의 비율입니다. 사용자는 변형마다 한 번씩 집계하며, 신뢰구간은 95% Wilson 구간입니다.</p>
+                    <div th:if="${stats.goalEventName == null}" class="alert alert-warning mt-3 mb-0">
+                        목표 이벤트가 없어 CVR을 표시하지 않습니다. 미시작 실험은 목표를 지정하고, 이미 시작한 실험은 새 실험을 생성하세요.
                     </div>
                 </div>
-            </div>
-
-            <!-- 우측: 통계 정보 -->
-            <div class="col-md-7">
-                <div class="card shadow-sm">
-                    <div class="card-header bg-success text-white">
-                        <h5 class="mb-0">실험 통계</h5>
+                <div class="table-responsive" tabindex="0" role="region" aria-label="변형별 전환 성과 표">
+                    <table class="table table-hover prism-results-table" role="table" aria-label="변형별 전환 성과">
+                        <thead role="rowgroup"><tr role="row">
+                            <th scope="col" role="columnheader">변형</th>
+                            <th scope="col" role="columnheader" class="text-end">노출 사용자</th>
+                            <th scope="col" role="columnheader" class="text-end">전환 사용자</th>
+                            <th scope="col" role="columnheader" class="text-end">CVR</th>
+                            <th scope="col" role="columnheader" class="text-end">95% 신뢰구간</th>
+                        </tr></thead>
+                        <tbody role="rowgroup">
+                        <tr role="row" th:each="stat : ${stats.stats}">
+                            <th scope="row" role="rowheader" th:text="${stat.variant}"></th>
+                            <td class="text-end" role="cell">
+                                <span class="prism-mobile-label" aria-hidden="true">노출 사용자</span>
+                                <span th:text="${#numbers.formatInteger(stat.impressions, 0, 'COMMA')}"></span>
+                            </td>
+                            <td class="text-end" role="cell">
+                                <span class="prism-mobile-label" aria-hidden="true">전환 사용자</span>
+                                <span th:text="${stat.conversions == null ? '—' : #numbers.formatInteger(stat.conversions, 0, 'COMMA')}"></span>
+                            </td>
+                            <td class="text-end prism-rate" role="cell">
+                                <span class="prism-mobile-label" aria-hidden="true">전환율</span>
+                                <span th:text="${stat.cvr == null ? '—' : #numbers.formatDecimal(stat.cvr, 1, 2) + '%'}"></span>
+                            </td>
+                            <td class="text-end prism-confidence" role="cell">
+                                <span class="prism-mobile-label" aria-hidden="true">95% 신뢰구간</span>
+                                <span th:if="${stat.confidenceInterval == null}">—</span>
+                                <span th:if="${stat.confidenceInterval != null}"
+                                      th:text="${#numbers.formatDecimal(stat.confidenceInterval.lower, 1, 2) + '% – ' + #numbers.formatDecimal(stat.confidenceInterval.upper, 1, 2) + '%'}"></span>
+                            </td>
+                        </tr>
+                        <tr th:if="${stats.stats.empty}" role="row"><td colspan="5" class="text-center text-muted" role="cell">통계 데이터가 없습니다.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+            <section th:if="${canManageExperiments}" th:insert="~{experiment/result-explanation :: panel}"
+                     class="prism-panel prism-explanation" id="experiment-explanation" aria-labelledby="result-explanation-title" tabindex="-1"></section>
+            <section class="prism-panel" aria-labelledby="experiment-test">
+                <header class="prism-panel-head"><h3 id="experiment-test" tabindex="-1">실험 검정</h3></header>
+                <div class="prism-panel-body">
+                    <div class="alert alert-success" th:if="${stats.srm.status.name() == 'PASS'}">
+                        <strong th:text="${'SRM · ' + stats.srm.status}">SRM</strong>
+                        <p class="mb-0" th:text="${stats.srm.message}"></p>
+                        <small th:if="${stats.srm.pValue != null}"
+                               th:text="${'p = ' + stats.srm.pValue + ' · 경고 기준 p &lt; ' + stats.srm.threshold}"></small>
                     </div>
-                    <div class="card-body">
-                        <p class="mb-2">목표 이벤트: <strong th:text="${stats.goalEventName ?: '미설정'}">purchase</strong></p>
-                        <div th:if="${stats.goalEventName == null}" class="alert alert-warning">
-                            목표 이벤트가 없어 CVR을 표시하지 않습니다. 미시작 실험은 목표를 지정하고, 이미 시작한 실험은 새 실험을 생성하세요.
-                        </div>
-                        <p class="text-muted small">CVR = 목표 이벤트 발생 사용자 / 노출 사용자. 사용자별로 각 변형에서 한 번씩 집계합니다.
-                            95% 신뢰구간은 각 변형의 Wilson 구간입니다. 자동 승자 판정은 제공하지 않습니다.</p>
-                        <div class="alert" th:classappend="${stats.srm.status.name() == 'PASS' ? 'alert-success' : 'alert-warning'}">
-                            <strong th:text="${'SRM · ' + stats.srm.status}">SRM</strong>
-                            <p class="mb-1" th:text="${stats.srm.message}"></p>
-                            <small th:if="${stats.srm.pValue != null}"
-                                   th:text="${'p = ' + stats.srm.pValue + ' · 경고 기준 p &lt; ' + stats.srm.threshold}"></small>
-                        </div>
-                        <table class="table table-hover mb-4">
-                            <thead class="table-light">
-                                <tr>
-                                    <th>Variant</th>
-                                    <th class="text-end">노출 사용자</th>
-                                    <th class="text-end">전환 사용자</th>
-                                    <th class="text-end">CVR</th>
-                                    <th class="text-end">95% 신뢰구간</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr th:each="stat : ${stats.stats}">
-                                    <td><strong th:text="${stat.variant}">control</strong></td>
-                                    <td class="text-end" th:text="${#numbers.formatInteger(stat.impressions, 0, 'COMMA')}">100</td>
-                                    <td class="text-end" th:text="${stat.conversions == null ? '—' : #numbers.formatInteger(stat.conversions, 0, 'COMMA')}">10</td>
-                                    <td class="text-end" th:text="${stat.cvr == null ? '—' : #numbers.formatDecimal(stat.cvr, 1, 2) + '%'}">10%</td>
-                                    <td class="text-end">
-                                        <span th:if="${stat.confidenceInterval == null}">—</span>
-                                        <span th:if="${stat.confidenceInterval != null}"
-                                              th:text="${#numbers.formatDecimal(stat.confidenceInterval.lower, 1, 2) + '% – ' + #numbers.formatDecimal(stat.confidenceInterval.upper, 1, 2) + '%'}">5.52% – 17.44%</span>
-                                    </td>
-                                </tr>
-                                <tr th:if="${stats.stats.empty}">
-                                    <td colspan="5" class="text-center text-muted">통계 데이터가 없습니다.</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                        <div th:replace="~{experiment/sample-design :: progress(${sampleProgress})}"></div>
-                        <div th:if="${sampleProgress == null}" class="border rounded p-3 mb-3">
-                            <h6>그룹 간 전환율 검정</h6>
-                            <p th:text="${stats.comparison.message}"></p>
-                            <p th:if="${stats.comparison.pValue != null}"
-                               th:text="${'카이제곱 = ' + #numbers.formatDecimal(stats.comparison.statistic, 1, 4) +
-                               ' · 자유도 = ' + stats.comparison.degreesOfFreedom + ' · p = ' + stats.comparison.pValue}"></p>
-                            <p class="small text-muted mb-0">유의수준 0.05의 단일 전체 검정입니다. 사전에 정한 종료 시점과 전환 관측 기간을 지켜야 합니다.
-                                결과를 보며 조기 종료하면 오류율이 보장되지 않습니다. 반복 관측·다중 비교 보정과 개별 승자 판정은 제공하지 않습니다.</p>
-                        </div>
-                        <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}" class="btn btn-outline-secondary">이벤트별 집계 보기</a>
-                        <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}" class="btn btn-outline-secondary">SDK 적용 가이드</a>
-                        <a th:href="@{/admin/experiments/{id}/funnel(id=${experiment.id})}" class="btn btn-outline-secondary">순서형 퍼널 보기</a>
-                        <a th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}" class="btn btn-outline-secondary">저장된 퍼널</a>
-                        <a th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id})}" class="btn btn-outline-secondary">사용자 여정 보기</a>
-                        <a th:href="@{/admin/experiments/{id}/journeys/patterns(id=${experiment.id})}" class="btn btn-outline-secondary">경로 패턴 보기</a>
+                    <div th:replace="~{experiment/sample-design :: progress(${sampleProgress})}"></div>
+                    <div th:if="${sampleProgress == null}">
+                        <h4>그룹 간 전환율 검정</h4>
+                        <p th:text="${stats.comparison.message}"></p>
+                        <p th:if="${stats.comparison.pValue != null}"
+                           th:text="${'카이제곱 = ' + #numbers.formatDecimal(stats.comparison.statistic, 1, 4) +
+                           ' · 자유도 = ' + stats.comparison.degreesOfFreedom + ' · p = ' + stats.comparison.pValue}"></p>
+                        <p class="small text-muted mb-0">유의수준 0.05의 단일 전체 검정입니다. 사전에 정한 종료 시점과 전환 관측 기간을 지키세요. 결과를 보며 조기 종료하면 검정의 오류율이 달라집니다. 반복 관측·다중 비교 보정과 개별 승자 판정은 제공하지 않습니다.</p>
                     </div>
                 </div>
-            </div>
+            </section>
         </div>
-        <div class="card mt-4">
-            <div class="card-header">설정 변경 이력 · 최근 50건 (UTC)</div>
-            <div class="card-body">
-                <p class="small text-muted">최초 시작 이후 실험 키, 목표 이벤트, 변형과 타겟팅은 잠깁니다.
-                    인증된 변경자와 자동 스케줄러를 구분해 기록합니다. 기능 도입 전 변경은 이력에 포함되지 않습니다.</p>
-                <p th:if="${changes.empty}" class="text-muted">기록된 변경 이력이 없습니다.</p>
-                <details th:each="change : ${changes}" class="mb-2">
-                    <summary th:text="${#temporals.format(change.changedAt, 'yyyy-MM-dd HH:mm:ss') + ' UTC · ' + change.action + ' · ' + (change.actor ?: '이전 기록')}"></summary>
-                    <p class="mb-1">변경 전</p><pre class="text-wrap" th:text="${change.beforeSnapshot ?: '—'}"></pre>
-                    <p class="mb-1">변경 후</p><pre class="text-wrap" th:text="${change.afterSnapshot ?: '—'}"></pre>
-                </details>
-            </div>
+
+        <div>
+            <section class="prism-panel">
+                <header class="prism-panel-head"><h3>배정 설정</h3></header>
+                <div class="prism-panel-body">
+                    <dl class="prism-detail-meta">
+                        <div><dt>참여 비율</dt><dd th:text="${experiment.trafficAllocation + '%'}"></dd></div>
+                        <div><dt>최초 배정 유지</dt><dd th:text="${experiment.stickyBucketing ? '사용' : '미사용'}"></dd></div>
+                        <div th:if="${experiment.layerKey != null}" class="prism-wide">
+                            <dt>레이어</dt>
+                            <dd><span th:text="${experiment.layerKey}"></span>
+                                <span th:text="${'(' + experiment.layerStart + ' 이상, ' + experiment.layerEnd + ' 미만)'}"></span>
+                            </dd>
+                        </div>
+                    </dl>
+                    <h4 class="mt-3">변형 가중치</h4>
+                    <ul class="prism-weight-list">
+                        <li th:each="variant : ${experiment.variants}">
+                            <div class="prism-weight-caption">
+                                <span th:text="${variant.name}"></span>
+                                <span th:text="${variant.weight + '%'}"></span>
+                            </div>
+                            <progress aria-hidden="true" max="100" th:value="${variant.weight}"></progress>
+                        </li>
+                    </ul>
+                </div>
+            </section>
+            <section class="prism-panel">
+                <header class="prism-panel-head"><h3>실험 정보</h3></header>
+                <div class="prism-panel-body">
+                    <dl class="prism-detail-meta">
+                        <div><dt>실험 ID</dt><dd th:text="${experiment.id}"></dd></div>
+                        <div><dt>가드레일</dt><dd th:text="${experiment.guardrailEventNames.empty ? '미설정' : #strings.listJoin(experiment.guardrailEventNames, ', ')}"></dd></div>
+                        <div class="prism-wide"><dt>시작 (UTC)</dt><dd th:text="${experiment.startsAt ?: '미지정'}"></dd></div>
+                        <div class="prism-wide"><dt>종료 (UTC)</dt><dd th:text="${experiment.endsAt ?: '미지정'}"></dd></div>
+                        <div class="prism-wide"><dt>생성일</dt><dd th:text="${#temporals.format(experiment.createdAt, 'yyyy-MM-dd HH:mm:ss')}"></dd></div>
+                        <div class="prism-wide"><dt>수정일</dt><dd th:text="${experiment.updatedAt == null ? '—' : #temporals.format(experiment.updatedAt, 'yyyy-MM-dd HH:mm:ss')}"></dd></div>
+                    </dl>
+                </div>
+            </section>
         </div>
     </div>
-</th:block>
+
+    <section class="prism-panel prism-audit">
+        <header class="prism-panel-head"><h3>설정 변경 이력 · 최근 50건 (UTC)</h3></header>
+        <div class="prism-panel-body">
+            <p class="small text-muted">최초 시작 이후 실험 키, 목표 이벤트, 변형과 타기팅은 잠깁니다. 사용자 변경과 자동 스케줄러 변경을 구분해 기록하며, 기능 도입 후 이력을 제공합니다.</p>
+            <p th:if="${changes.empty}" class="text-muted">기록된 변경 이력이 없습니다.</p>
+            <details th:each="change : ${changes}">
+                <summary th:text="${#temporals.format(change.changedAt, 'yyyy-MM-dd HH:mm:ss') + ' UTC · ' + change.action + ' · ' + (change.actor ?: '이전 기록')}"></summary>
+                <p class="mt-2 mb-1">변경 전</p><pre class="text-wrap" th:text="${change.beforeSnapshot ?: '—'}"></pre>
+                <p class="mb-1">변경 후</p><pre class="text-wrap" th:text="${change.afterSnapshot ?: '—'}"></pre>
+            </details>
+        </div>
+    </section>
+    <script th:if="${canManageExperiments}" th:src="@{/js/result-explanation.js}" defer></script>
+</div>
 </html>

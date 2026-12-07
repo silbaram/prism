@@ -1,133 +1,129 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-    <div>
-        <div class="d-flex justify-content-between align-items-center mb-3">
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::section})}">
+<section class="prism-list-page">
+    <header class="prism-page-head">
+        <div>
             <h2>실험 목록</h2>
-            <a th:if="${canManageExperiments}" href="/admin/experiments/new" class="btn btn-primary">새 실험 만들기</a>
         </div>
+        <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/new}" class="btn btn-primary prism-create">
+            <span aria-hidden="true">＋</span> 새 실험 만들기
+        </a>
+    </header>
 
-        <!-- 검색 및 필터 -->
-        <div class="card shadow-sm mb-3">
-            <div class="card-body">
-                <form method="get" action="/admin/experiments" class="row g-3">
-                    <div class="col-md-5">
-                        <label class="form-label">실험 Key 검색</label>
-                        <input type="text" name="keyword" class="form-control"
-                               th:value="${keyword}"
-                               placeholder="검색어를 입력하세요">
-                    </div>
-                    <div class="col-md-3">
-                        <label class="form-label">상태 필터</label>
-                        <select name="status" class="form-select">
-                            <option value="">전체</option>
-                            <option value="DRAFT" th:selected="${status != null && status.name() == 'DRAFT'}">DRAFT (작성중)</option>
-                            <option value="SCHEDULED" th:selected="${status != null and status.name() == 'SCHEDULED'}">SCHEDULED (예약)</option>
-                            <option value="ACTIVE" th:selected="${status != null && status.name() == 'ACTIVE'}">ACTIVE (진행중)</option>
-                            <option value="PAUSED" th:selected="${status != null && status.name() == 'PAUSED'}">PAUSED (일시중지)</option>
-                            <option value="ENDED" th:selected="${status != null && status.name() == 'ENDED'}">ENDED (종료)</option>
-                        </select>
-                    </div>
-                    <div class="col-md-4 d-flex align-items-end">
-                        <button type="submit" class="btn btn-primary me-2">검색</button>
-                        <a href="/admin/experiments" class="btn btn-outline-secondary">초기화</a>
-                    </div>
-                </form>
+    <p th:if="${experimentNotice != null}" class="alert alert-success" role="status" th:text="${experimentNotice}"></p>
+
+    <nav class="prism-overview" aria-label="실험 상태별 현황"
+         th:with="selected=${#strings.isEmpty(keyword) ? (status?.name() ?: 'ALL') : null}">
+        <a class="prism-metric prism-metric-total" th:href="@{/admin/experiments(size=${experiments.size})}"
+           th:attr="aria-current=${selected == 'ALL' ? 'page' : null}">
+            <span class="prism-metric-label"><span class="prism-metric-icon" aria-hidden="true">⊞</span> 전체 실험</span>
+            <strong th:text="${#numbers.formatInteger(totalExperiments, 1, 'COMMA')}">0</strong>
+        </a>
+        <a class="prism-metric prism-metric-active" th:href="@{/admin/experiments(status='ACTIVE',size=${experiments.size})}"
+           th:attr="aria-current=${selected == 'ACTIVE' ? 'page' : null}">
+            <span class="prism-metric-label"><span class="prism-metric-icon" aria-hidden="true">▷</span> 진행 중</span>
+            <strong th:text="${#numbers.formatInteger(activeExperiments, 1, 'COMMA')}">0</strong>
+        </a>
+        <a class="prism-metric prism-metric-draft" th:href="@{/admin/experiments(status='DRAFT',size=${experiments.size})}"
+           th:attr="aria-current=${selected == 'DRAFT' ? 'page' : null}">
+            <span class="prism-metric-label"><span class="prism-metric-icon" aria-hidden="true">✎</span> 작성 중</span>
+            <strong th:text="${#numbers.formatInteger(draftExperiments, 1, 'COMMA')}">0</strong>
+        </a>
+        <a class="prism-metric prism-metric-ended" th:href="@{/admin/experiments(status='ENDED',size=${experiments.size})}"
+           th:attr="aria-current=${selected == 'ENDED' ? 'page' : null}">
+            <span class="prism-metric-label"><span class="prism-metric-icon" aria-hidden="true">✓</span> 종료</span>
+            <strong th:text="${#numbers.formatInteger(endedExperiments, 1, 'COMMA')}">0</strong>
+        </a>
+    </nav>
+
+    <div class="prism-panel">
+        <div class="prism-panel-head">
+            <h3>실험</h3>
+            <span class="prism-result-count" th:text="${#numbers.formatInteger(experiments.totalElements, 1, 'COMMA') + '개'}"></span>
+        </div>
+        <form method="get" th:action="@{/admin/experiments}" class="prism-filter">
+            <input type="hidden" name="size" th:value="${experiments.size}">
+            <div>
+                <label for="experiment-keyword" class="form-label">실험 Key 검색</label>
+                <input id="experiment-keyword" type="search" name="keyword" class="form-control"
+                       th:value="${keyword}" placeholder="실험 키를 입력하세요">
             </div>
-        </div>
-
-        <!-- 실험 목록 테이블 -->
-        <div class="card shadow-sm">
-            <div class="card-body p-0">
-                <table class="table table-hover mb-0">
-                    <thead class="table-light">
-                        <tr>
-                            <th style="width: 80px;">ID</th>
-                            <th>Key</th>
-                            <th style="width: 150px;">설명</th>
-                            <th style="width: 120px;">상태</th>
-                            <th style="width: 160px;">생성일</th>
-                            <th style="width: 260px;">작업</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr th:each="exp : ${experiments.content}">
-                            <td th:text="${exp.id}">1</td>
-                            <td>
-                                <a th:href="@{/admin/experiments/{id}(id=${exp.id})}"
-                                   class="text-decoration-none">
-                                    <strong th:text="${exp.key}">main_btn_color</strong>
-                                </a>
-                            </td>
-                            <td th:text="${exp.description}">설명</td>
-                            <td>
-                                <span th:switch="${exp.status?.name()}">
-                                    <span th:case="'DRAFT'" class="badge bg-secondary">작성중</span>
-                                    <span th:case="'SCHEDULED'" class="badge bg-info">예약</span>
-                                    <span th:case="'ACTIVE'" class="badge bg-success">진행중</span>
-                                    <span th:case="'PAUSED'" class="badge bg-warning">일시중지</span>
-                                    <span th:case="'ENDED'" class="badge bg-dark">종료</span>
-                                </span>
-                            </td>
-                            <td th:text="${#temporals.format(exp.createdAt, 'yyyy-MM-dd HH:mm')}">2024-01-01 10:00</td>
-                            <td>
-                                <a th:href="@{/admin/experiments/{id}(id=${exp.id})}"
-                                   class="btn btn-sm btn-success">상세/통계</a>
-                                <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/edit(id=${exp.id})}"
-                                   class="btn btn-sm btn-outline-primary">수정</a>
-                                <form th:action="@{/admin/experiments/{id}/delete(id=${exp.id})}"
-                                      th:if="${canManageExperiments and !exp.configurationLocked and exp.status.name() == 'DRAFT'}"
-                                      method="post" style="display: inline;"
-                                      onsubmit="return confirm('정말 삭제하시겠습니까?');">
-                                    <button type="submit" class="btn btn-sm btn-outline-danger">삭제</button>
-                                </form>
-                            </td>
-                        </tr>
-                        <tr th:if="${experiments.empty}">
-                            <td colspan="6" class="text-center py-4 text-muted">생성된 실험이 없습니다.</td>
-                        </tr>
-                    </tbody>
-                </table>
+            <div>
+                <label for="experiment-status" class="form-label">상태</label>
+                <select id="experiment-status" name="status" class="form-select" th:with="selected=${status?.name()}">
+                    <option value="">전체 상태</option>
+                    <option value="DRAFT" th:selected="${selected == 'DRAFT'}">작성 중</option>
+                    <option value="SCHEDULED" th:selected="${selected == 'SCHEDULED'}">예약</option>
+                    <option value="ACTIVE" th:selected="${selected == 'ACTIVE'}">진행 중</option>
+                    <option value="PAUSED" th:selected="${selected == 'PAUSED'}">일시중지</option>
+                    <option value="ENDED" th:selected="${selected == 'ENDED'}">종료</option>
+                </select>
             </div>
+            <div class="prism-filter-actions">
+                <button type="submit" class="btn btn-primary">검색</button>
+                <a th:if="${!#strings.isEmpty(keyword) or status != null}"
+                   th:href="@{/admin/experiments(size=${experiments.size})}" class="btn btn-outline-secondary">초기화</a>
+            </div>
+        </form>
+
+        <div class="prism-empty" th:if="${experiments.empty}">
+            <span class="prism-empty-icon" aria-hidden="true">⊞</span>
+            <strong th:text="${totalExperiments == 0 ? '생성된 실험이 없습니다.' : '조건에 맞는 실험이 없습니다.'}"></strong>
+            <p th:if="${totalExperiments != 0}">검색어나 상태 필터를 확인하세요.</p>
         </div>
 
-        <!-- 페이지네이션 -->
-        <nav th:if="${experiments.totalPages > 1}" class="mt-3">
-            <ul class="pagination justify-content-center">
-                <!-- 이전 페이지 -->
-                <li class="page-item" th:classappend="${experiments.first} ? 'disabled'">
-                    <a class="page-link"
-                       th:href="@{/admin/experiments(page=${experiments.number - 1}, size=${experiments.size}, keyword=${keyword}, status=${status})}">
-                        이전
-                    </a>
-                </li>
-
-                <!-- 페이지 번호 -->
-                <li class="page-item"
-                    th:each="i : ${#numbers.sequence(0, experiments.totalPages - 1)}"
-                    th:classappend="${i == experiments.number} ? 'active'">
-                    <a class="page-link"
-                       th:href="@{/admin/experiments(page=${i}, size=${experiments.size}, keyword=${keyword}, status=${status})}"
-                       th:text="${i + 1}">1</a>
-                </li>
-
-                <!-- 다음 페이지 -->
-                <li class="page-item" th:classappend="${experiments.last} ? 'disabled'">
-                    <a class="page-link"
-                       th:href="@{/admin/experiments(page=${experiments.number + 1}, size=${experiments.size}, keyword=${keyword}, status=${status})}">
-                        다음
-                    </a>
-                </li>
-            </ul>
-        </nav>
-
-        <!-- 페이지 정보 -->
-        <div class="text-center text-muted mt-2" th:if="${!experiments.empty}">
-            전체 <strong th:text="${experiments.totalElements}">0</strong>개 중
-            <strong th:text="${experiments.number * experiments.size + 1}">1</strong>-<strong
-                th:text="${(experiments.number + 1) * experiments.size > experiments.totalElements ? experiments.totalElements : (experiments.number + 1) * experiments.size}">10</strong>개 표시
-        </div>
+        <table class="table prism-list-table" th:unless="${experiments.empty}" role="table" aria-label="실험 검색 결과">
+            <thead role="rowgroup"><tr role="row">
+                <th scope="col" role="columnheader">실험 키</th><th scope="col" role="columnheader">목표 이벤트</th>
+                <th scope="col" role="columnheader">상태</th><th scope="col" role="columnheader">생성일</th>
+                <th scope="col" role="columnheader">작업</th>
+            </tr></thead>
+            <tbody role="rowgroup">
+            <tr role="row" th:each="exp : ${experiments.content}">
+                <td class="prism-list-name" role="cell">
+                    <a th:href="@{${listContext.keepList('/admin/experiments/' + exp.id)}}" th:text="${exp.key}"></a>
+                    <small th:if="${!#strings.isEmpty(exp.description)}" th:text="${exp.description}"></small>
+                </td>
+                <td class="prism-list-goal" role="cell">
+                    <span class="prism-mobile-label" aria-hidden="true">목표 이벤트</span>
+                    <code th:if="${!#strings.isEmpty(exp.goalEventName)}" th:text="${exp.goalEventName}"></code>
+                    <span th:if="${#strings.isEmpty(exp.goalEventName)}" class="text-muted">미설정</span>
+                </td>
+                <td class="prism-list-status" role="cell"><span th:replace="~{layout/status :: badge(${exp.status})}"></span></td>
+                <td class="prism-list-date" role="cell">
+                    <span class="prism-mobile-label" aria-hidden="true">생성일</span>
+                    <time th:datetime="${exp.createdAt}" th:text="${#temporals.format(exp.createdAt, 'yyyy-MM-dd HH:mm')}"></time>
+                </td>
+                <td class="prism-list-actions" role="cell">
+                    <div class="prism-row-actions">
+                        <a th:href="@{${listContext.keepList('/admin/experiments/' + exp.id)}}" class="btn btn-sm btn-outline-primary">상세/통계</a>
+                        <a th:if="${canManageExperiments}" th:href="@{${listContext.keepList('/admin/experiments/' + exp.id + '/edit')}}"
+                           class="btn btn-sm btn-outline-secondary">수정</a>
+                        <form th:if="${canManageExperiments and !exp.configurationLocked and exp.status.name() == 'DRAFT'}"
+                              th:action="@{/admin/experiments/{id}/delete(id=${exp.id})}"
+                              method="post" onsubmit="return confirm('정말 삭제하시겠습니까?');">
+                            <button type="submit" class="btn btn-sm btn-outline-danger">삭제</button>
+                        </form>
+                    </div>
+                </td>
+            </tr>
+            </tbody>
+        </table>
+        <footer class="prism-list-footer" th:if="${!experiments.empty or experiments.hasPrevious() or experiments.hasNext()}">
+            <span th:if="${!experiments.empty}">
+                <strong th:text="${#numbers.formatInteger(experiments.number * 1L * experiments.size + 1, 1, 'COMMA')}"></strong>–
+                <strong th:text="${#numbers.formatInteger(experiments.number * 1L * experiments.size + experiments.numberOfElements, 1, 'COMMA')}"></strong>개 표시
+            </span>
+            <nav class="prism-pagination" th:if="${experiments.totalPages > 1 or experiments.hasPrevious()}" aria-label="실험 목록 페이지">
+                <a th:if="${experiments.hasPrevious()}" class="btn btn-sm btn-outline-secondary"
+                   th:href="@{/admin/experiments(page=${experiments.number - 1},size=${experiments.size},keyword=${keyword},status=${status})}">이전</a>
+                <span th:if="${!experiments.hasPrevious()}" class="btn btn-sm btn-outline-secondary disabled" aria-disabled="true">이전</span>
+                <span th:text="${(experiments.number + 1L) + ' / ' + experiments.totalPages}"></span>
+                <a th:if="${experiments.hasNext()}" class="btn btn-sm btn-outline-secondary"
+                   th:href="@{/admin/experiments(page=${experiments.number + 1},size=${experiments.size},keyword=${keyword},status=${status})}">다음</a>
+                <span th:if="${!experiments.hasNext()}" class="btn btn-sm btn-outline-secondary disabled" aria-disabled="true">다음</span>
+            </nav>
+        </footer>
     </div>
-</th:block>
-
+</section>
 </html>

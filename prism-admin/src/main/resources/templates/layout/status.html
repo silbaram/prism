@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+<span th:fragment="badge(status)" th:switch="${status.name()}"
+      class="prism-status" th:classappend="${'prism-status-' + #strings.toLowerCase(status.name())}">
+    <span th:case="'ACTIVE'">진행 중</span>
+    <span th:case="'DRAFT'">작성 중</span>
+    <span th:case="'SCHEDULED'">예약</span>
+    <span th:case="'PAUSED'">일시중지</span>
+    <span th:case="'ENDED'">종료</span>
+</span>
+</body>
+</html>

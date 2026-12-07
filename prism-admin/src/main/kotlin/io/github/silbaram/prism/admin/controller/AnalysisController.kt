@@ -36,8 +36,11 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
     private fun render(id: Long, model: Model): String {
         val experiment = experiments.getExperimentById(id)
         val positive = experiment.variants.filter { it.weight > 0 }
-        if (!model.containsAttribute("analysisForm"))
-            model.addAttribute("analysisForm", AnalysisPlanForm(controlVariant = positive.firstOrNull()?.name.orEmpty()))
+        if (!model.containsAttribute("analysisForm")) {
+            val draftHypothesis = model.getAttribute("draftHypothesis") as? String
+            model.addAttribute("analysisForm", AnalysisPlanForm(controlVariant = positive.firstOrNull()?.name.orEmpty(),
+                sampleDesignEnabled = draftHypothesis != null, hypothesis = draftHypothesis.orEmpty()))
+        }
         model.addAttribute("experiment", experiment)
         model.addAttribute("supportsSampleDesign", positive.size == 2 && !experiment.goalEventName.isNullOrBlank())
         model.addAttribute("sampleProgress", samples.get(id))

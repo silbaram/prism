@@ -2,10 +2,13 @@ package io.github.silbaram.prism.admin.controller.experiment
 
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormDto
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormView
+import io.github.silbaram.prism.admin.controller.dto.ExperimentListContext
 import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
 import io.github.silbaram.prism.admin.service.AnalyticsService
+import io.github.silbaram.prism.admin.service.ExperimentAiClient
 import io.github.silbaram.prism.admin.service.ExperimentService
+import io.github.silbaram.prism.admin.service.ResultExplanationService
 import io.github.silbaram.prism.admin.service.SampleProgressService
 import io.github.silbaram.prism.admin.service.dto.ExperimentCreateDto
 import io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto
@@ -23,6 +26,7 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.validation.Valid
 import org.springframework.validation.BindingResult
 import org.springframework.web.servlet.ModelAndView
+import org.springframework.web.servlet.mvc.support.RedirectAttributes
 import org.springframework.web.bind.MethodArgumentNotValidException
 
 @Controller
@@ -30,8 +34,21 @@ import org.springframework.web.bind.MethodArgumentNotValidException
 class AdminExperimentController(
     private val experimentService: ExperimentService,
     private val analyticsService: AnalyticsService,
-    private val sampleProgress: SampleProgressService
+    private val sampleProgress: SampleProgressService,
+    private val resultExplanation: ResultExplanationService,
+    private val ai: ExperimentAiClient
 ) {
+
+    @ModelAttribute("aiProvider")
+    fun aiProvider(): String = ai.providerLabel.orEmpty().takeIf { ai.configured }.orEmpty()
+
+    @ModelAttribute("listContext")
+    fun listContext(request: HttpServletRequest): ExperimentListContext = ExperimentListContext(
+        page = request.getParameter("listPage")?.toIntOrNull(),
+        size = request.getParameter("listSize")?.toIntOrNull(),
+        keyword = request.getParameter("listKeyword"),
+        status = ExperimentStatus.entries.firstOrNull { it.name == request.getParameter("listStatus") }
+    )
 
     @InitBinder
     fun validateCollectionFields(request: org.springframework.web.context.request.WebRequest) {
@@ -70,7 +87,9 @@ class AdminExperimentController(
             return ModelAndView("error/status", mapOf("errorStatus" to 404, "errorMessage" to "실험을 찾을 수 없습니다."), HttpStatus.NOT_FOUND)
         }
         val input = request.parameterMap.mapValues { it.value.firstOrNull().orEmpty() }
-        return ModelAndView("experiment/form", mapOf("experiment" to formView(entity, input), "formErrors" to messages), HttpStatus.BAD_REQUEST)
+        return ModelAndView("experiment/form", mapOf("experiment" to formView(entity, input), "formErrors" to messages,
+            "listContext" to listContext(request), "aiProvider" to aiProvider(),
+            "sampleDesignRequested" to (input["next"] == "sample-design")), HttpStatus.BAD_REQUEST)
     }
 
     private fun formView(entity: ExperimentEntity, input: Map<String, String>? = null) = ExperimentFormView.from(
@@ -92,16 +111,27 @@ class AdminExperimentController(
         @RequestParam(defaultValue = "10") size: Int,
         @RequestParam(required = false) keyword: String?,
         @RequestParam(required = false) status: ExperimentStatus?,
-        model: Model
+        model: Model,
+        redirect: RedirectAttributes
     ): String {
         require(page >= 0 && size in 1..100) { "페이지 번호는 0 이상, 페이지 크기는 1–100이어야 합니다." }
-        val pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"))
+        val pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt", "id"))
         val experiments = experimentService.searchExperiments(keyword, status, pageable)
+        val context = ExperimentListContext(page, size, keyword, status)
+        if (page > 0 && page >= experiments.totalPages) {
+            model.getAttribute("experimentNotice")?.let { redirect.addFlashAttribute("experimentNotice", it) }
+            return "redirect:${context.copy(page = (experiments.totalPages - 1).coerceAtLeast(0)).listUrl()}"
+        }
 
         model.addAttribute("experiments", experiments)
         model.addAttribute("keyword", keyword ?: "")
         model.addAttribute("status", status)
-        model.addAttribute("statuses", ExperimentStatus.entries)
+        model.addAttribute("listContext", context)
+        val statusCounts = experimentService.countByStatus()
+        model.addAttribute("totalExperiments", statusCounts.values.sum())
+        model.addAttribute("activeExperiments", statusCounts[ExperimentStatus.ACTIVE] ?: 0)
+        model.addAttribute("draftExperiments", statusCounts[ExperimentStatus.DRAFT] ?: 0)
+        model.addAttribute("endedExperiments", statusCounts[ExperimentStatus.ENDED] ?: 0)
         return "experiment/list"
     }
 
@@ -114,9 +144,14 @@ class AdminExperimentController(
 
     // 3. 실험 저장 처리
     @PostMapping
-    fun save(@Valid @ModelAttribute form: ExperimentFormDto, binding: BindingResult, request: HttpServletRequest): ModelAndView {
+    fun save(@Valid @ModelAttribute form: ExperimentFormDto, binding: BindingResult, request: HttpServletRequest,
+             redirect: RedirectAttributes): ModelAndView {
         if (binding.hasErrors()) return formError(request, bindingErrors(binding))
         require(form.status == ExperimentStatus.DRAFT) { "새 실험은 DRAFT로 생성한 뒤 수정 화면에서 시작·예약하세요." }
+        val designNext = request.getParameter("next") == "sample-design"
+        if (designNext && (form.description.isBlank() || form.variants.count { it.weight > 0 } != 2)) {
+            return formError(request, listOf("표본 설계로 이동하려면 가설을 설명에 반영하고 비중이 0%보다 큰 변형을 두 개 지정하세요."))
+        }
         val createDto = ExperimentCreateDto(
             key = form.key,
             description = form.description,
@@ -129,7 +164,11 @@ class AdminExperimentController(
             layerKey = form.layerKey.takeIf { it.isNotBlank() }, layerStart = form.layerStart, layerEnd = form.layerEnd,
             stickyBucketing = form.stickyBucketing
         )
-        experimentService.createExperiment(createDto)
+        val experiment = experimentService.createExperiment(createDto)
+        if (designNext) {
+            redirect.addFlashAttribute("draftHypothesis", form.description)
+            return ModelAndView("redirect:/admin/experiments/${experiment.id}/analysis#sample-design-inputs")
+        }
         return ModelAndView("redirect:/admin/experiments")
     }
 
@@ -144,7 +183,7 @@ class AdminExperimentController(
     // 5. 실험 수정 처리
     @PostMapping("/{id}")
     fun update(@PathVariable id: Long, @Valid @ModelAttribute form: ExperimentFormDto,
-               binding: BindingResult, request: HttpServletRequest): ModelAndView {
+               binding: BindingResult, request: HttpServletRequest, redirect: RedirectAttributes): ModelAndView {
         if (binding.hasErrors()) return formError(request, bindingErrors(binding))
         val updateDto = ExperimentUpdateDto(
             key = form.key,
@@ -160,7 +199,28 @@ class AdminExperimentController(
             stickyBucketing = form.stickyBucketing
         )
         experimentService.updateExperiment(id, updateDto)
-        return ModelAndView("redirect:/admin/experiments")
+        redirect.addFlashAttribute("experimentNotice", "실험 설정을 저장했습니다.")
+        return ModelAndView("redirect:${listContext(request).listUrl()}")
+    }
+
+    @GetMapping("/{id}/end")
+    fun confirmEnd(@PathVariable id: Long, request: HttpServletRequest, model: Model, redirect: RedirectAttributes): String {
+        val experiment = experimentService.getExperimentById(id)
+        if (experiment.status == ExperimentStatus.ENDED) {
+            redirect.addFlashAttribute("experimentNotice", "이미 종료된 실험입니다.")
+            return "redirect:${listContext(request).keepList("/admin/experiments/$id")}"
+        }
+        model.addAttribute("experiment", experiment)
+        return "experiment/end"
+    }
+
+    @PostMapping("/{id}/end")
+    fun end(@PathVariable id: Long, @RequestParam(defaultValue = "false") confirmed: Boolean,
+            request: HttpServletRequest, redirect: RedirectAttributes): String {
+        require(confirmed) { "실험 종료 확인 화면에서 다시 시도하세요." }
+        experimentService.endExperiment(id)
+        redirect.addFlashAttribute("experimentNotice", "실험을 종료했습니다.")
+        return "redirect:${listContext(request).keepList("/admin/experiments/$id")}"
     }
 
     // 6. 실험 삭제 처리
@@ -177,6 +237,15 @@ class AdminExperimentController(
         model.addAttribute("selectedEvent", eventName.orEmpty())
         model.addAttribute("events", analyticsService.getEventStats(experiment.key, eventName?.takeUnless { it.isEmpty() }))
         return "experiment/events"
+    }
+
+    @PostMapping("/{id}/explanation")
+    fun explainResults(@PathVariable id: Long, request: HttpServletRequest, redirect: RedirectAttributes): String {
+        val experiment = experimentService.getExperimentById(id)
+        val stats = analyticsService.getExperimentStats(experiment.key)
+        redirect.addFlashAttribute("explanation", resultExplanation.explain(stats, sampleProgress.get(id),
+            experiment.guardrailEventNames.isNotEmpty()))
+        return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#experiment-explanation"
     }
 
     // 7. 실험 상세 페이지

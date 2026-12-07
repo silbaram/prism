@@ -18,14 +18,14 @@
         MDE <span th:text="${progress.design.effectPoints}"></span>%p · 검정력 <span th:text="${progress.design.powerPercent}"></span>% ·
         일일 신규 노출 가정 <span th:text="${progress.design.dailyUsers}"></span>명</p>
     <div th:replace="~{experiment/sample-design :: estimate(${progress.design})}"></div>
-    <table class="table table-sm">
+    <div class="table-responsive"><table class="table table-sm">
         <thead><tr><th>변형</th><th>관측 완료 / 목표</th><th>관측·수집 대기</th></tr></thead>
         <tbody><tr th:each="row : ${progress.rows}">
             <td th:text="${row.variant}"></td>
             <td th:text="${#numbers.formatInteger(row.completed, 1, 'COMMA') + ' / ' + #numbers.formatInteger(row.target, 1, 'COMMA')}"></td>
             <td th:text="${#numbers.formatInteger(row.pending, 1, 'COMMA')}"></td>
         </tr></tbody>
-    </table>
+    </table></div>
     <p class="mb-1">변형별 목표 표본 <strong th:text="${progress.targetsReached ? '충족' : '미충족'}"></strong> ·
         최소 운영 기간 <span th:text="${progress.design.minimumDays}"></span>일
         <strong th:text="${progress.minimumDaysReached ? '경과' : '미경과'}"></strong></p>

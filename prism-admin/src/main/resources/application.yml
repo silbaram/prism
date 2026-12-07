@@ -18,3 +18,18 @@ spring:
     encoding: UTF-8
     mode: HTML
     cache: false
+
+prism:
+  results-ai:
+    provider: ${PRISM_RESULTS_AI_PROVIDER:openai}
+    api-key: ${PRISM_RESULTS_AI_API_KEY:}
+    model: ${PRISM_RESULTS_AI_MODEL:}
+    endpoint: ${PRISM_RESULTS_AI_ENDPOINT:}
+    anthropic:
+      api-key: ${PRISM_RESULTS_AI_ANTHROPIC_API_KEY:}
+      model: ${PRISM_RESULTS_AI_ANTHROPIC_MODEL:}
+      endpoint: ${PRISM_RESULTS_AI_ANTHROPIC_ENDPOINT:}
+    gemini:
+      api-key: ${PRISM_RESULTS_AI_GEMINI_API_KEY:}
+      model: ${PRISM_RESULTS_AI_GEMINI_MODEL:}
+      endpoint: ${PRISM_RESULTS_AI_GEMINI_ENDPOINT:}
