@@ -17,5 +17,8 @@ class VariantEntity(
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "experiment_id")
-    var experiment: ExperimentEntity? = null
+    var experiment: ExperimentEntity? = null,
+
+    @Column(name = "settings_json", columnDefinition = "TEXT")
+    var settingsJson: String? = null
 )

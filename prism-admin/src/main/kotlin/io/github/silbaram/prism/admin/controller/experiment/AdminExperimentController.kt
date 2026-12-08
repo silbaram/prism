@@ -7,6 +7,7 @@ import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentAiClient
+import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.ResultExplanationService
 import io.github.silbaram.prism.admin.service.SampleProgressService
@@ -36,7 +37,8 @@ class AdminExperimentController(
     private val analyticsService: AnalyticsService,
     private val sampleProgress: SampleProgressService,
     private val resultExplanation: ResultExplanationService,
-    private val ai: ExperimentAiClient
+    private val ai: ExperimentAiClient,
+    private val features: FeatureDefinitionService
 ) {
 
     @ModelAttribute("aiProvider")
@@ -55,7 +57,7 @@ class AdminExperimentController(
         // Validate before constructor binding: sparse/out-of-range list indices can throw
         // framework indexing exceptions before a BindingResult can be produced.
         for ((collection, fields, limit) in listOf(
-            Triple("variants", "name|weight", 256), Triple("targetingRules", "expression", 100)
+            Triple("variants", "name|weight|settingsJson", 256), Triple("targetingRules", "expression", 100)
         )) {
             val pattern = Regex("$collection\\[(0|[1-9][0-9]*)]\\.($fields)")
             val indices = request.parameterMap.keys.filter { it.startsWith("$collection[") }.map { name ->
@@ -89,7 +91,7 @@ class AdminExperimentController(
         val input = request.parameterMap.mapValues { it.value.firstOrNull().orEmpty() }
         return ModelAndView("experiment/form", mapOf("experiment" to formView(entity, input), "formErrors" to messages,
             "listContext" to listContext(request), "aiProvider" to aiProvider(),
-            "sampleDesignRequested" to (input["next"] == "sample-design")), HttpStatus.BAD_REQUEST)
+            "featureDefinitions" to features.list(), "sampleDesignRequested" to (input["next"] == "sample-design")), HttpStatus.BAD_REQUEST)
     }
 
     private fun formView(entity: ExperimentEntity, input: Map<String, String>? = null) = ExperimentFormView.from(
@@ -139,6 +141,7 @@ class AdminExperimentController(
     @GetMapping("/new")
     fun createForm(model: Model): String {
         model.addAttribute("experiment", formView(ExperimentEntity(key = "", description = "")))
+        model.addAttribute("featureDefinitions", features.list())
         return "experiment/form"
     }
 
@@ -156,13 +159,13 @@ class AdminExperimentController(
             key = form.key,
             description = form.description,
             goalEventName = form.goalEventName,
-            variants = form.variants.map { VariantDto(it.name, it.weight) },
+            variants = form.variants.map { VariantDto(it.name, it.weight, it.settingsJson) },
             targetingRules = form.targetingRules.map { TargetingRuleDto(it.expression) },
             trafficAllocation = form.trafficAllocation,
             startsAt = parseTime(form.startsAt), endsAt = parseTime(form.endsAt),
             guardrailEventNames = form.guardrailEvents.lines().filter(String::isNotBlank).toSet(),
             layerKey = form.layerKey.takeIf { it.isNotBlank() }, layerStart = form.layerStart, layerEnd = form.layerEnd,
-            stickyBucketing = form.stickyBucketing
+            stickyBucketing = form.stickyBucketing, featureKey = form.featureKey.takeIf { it.isNotEmpty() }
         )
         val experiment = experimentService.createExperiment(createDto)
         if (designNext) {
@@ -177,6 +180,7 @@ class AdminExperimentController(
     fun editForm(@PathVariable id: Long, model: Model): String {
         val experiment = experimentService.getExperimentById(id)
         model.addAttribute("experiment", formView(experiment))
+        model.addAttribute("featureDefinitions", features.list())
         return "experiment/form"
     }
 
@@ -190,13 +194,13 @@ class AdminExperimentController(
             description = form.description,
             goalEventName = form.goalEventName,
             status = form.status,
-            variants = form.variants.map { VariantDto(it.name, it.weight) },
+            variants = form.variants.map { VariantDto(it.name, it.weight, it.settingsJson) },
             targetingRules = form.targetingRules.map { TargetingRuleDto(it.expression) },
             trafficAllocation = form.trafficAllocation,
             startsAt = parseTime(form.startsAt), endsAt = parseTime(form.endsAt),
             guardrailEventNames = form.guardrailEvents.lines().filter(String::isNotBlank).toSet(),
             layerKey = form.layerKey.takeIf { it.isNotBlank() }, layerStart = form.layerStart, layerEnd = form.layerEnd,
-            stickyBucketing = form.stickyBucketing
+            stickyBucketing = form.stickyBucketing, featureKey = form.featureKey.takeIf { it.isNotEmpty() }
         )
         experimentService.updateExperiment(id, updateDto)
         redirect.addFlashAttribute("experimentNotice", "실험 설정을 저장했습니다.")

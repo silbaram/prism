@@ -2,6 +2,7 @@ package io.github.silbaram.prism.admin.controller
 
 import io.github.silbaram.prism.admin.exception.requireValidInput as require
 import io.github.silbaram.prism.admin.service.ExperimentService
+import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.SdkGuideService
 import org.springframework.boot.info.BuildProperties
 import org.springframework.stereotype.Controller
@@ -11,7 +12,7 @@ import org.springframework.web.bind.annotation.*
 @Controller
 @RequestMapping("/admin/experiments/{id}/integration")
 class SdkGuideController(private val experiments: ExperimentService, private val guide: SdkGuideService,
-                         private val build: BuildProperties) {
+                         private val build: BuildProperties, private val features: FeatureDefinitionService) {
     @GetMapping
     fun index(@PathVariable id: Long, @RequestParam(required = false) eventName: String?, model: Model): String {
         val experiment = experiments.getExperimentById(id)
@@ -20,7 +21,12 @@ class SdkGuideController(private val experiments: ExperimentService, private val
         model.addAttribute("experiment", experiment)
         model.addAttribute("eventName", selected)
         model.addAttribute("sdkVersion", build.version)
-        model.addAttribute("examples", selected.takeIf(String::isNotEmpty)?.let { guide.examples(experiment.key, it) })
+        val examples = selected.takeIf(String::isNotEmpty)?.let { event ->
+            val feature = experiment.featureKey
+            if (feature == null) guide.examples(experiment.key, event)
+            else guide.featureExamples(feature, event, features.fields(feature).mapValues { it.value.defaultValue })
+        }
+        model.addAttribute("examples", examples)
         return "experiment/integration"
     }
 }

@@ -107,6 +107,17 @@ class PrismClient @JvmOverloads constructor(
         }
         return evaluation.recordExposure(assignment, analysis)
     }
+    /** Evaluate a stable feature key in LOCAL mode. Supply the service's default values for each field. */
+    @JvmOverloads
+    fun evaluateFeature(userId: String, featureKey: String, defaults: Map<String, Any>,
+                        attributes: Map<String, Any> = emptyMap()): FeatureEvaluation =
+        local?.evaluateFeature(userId, featureKey, defaults, attributes) ?: FeatureEvaluation(defaults, null)
+
+    /** Call after rendering. Keep the returned reference for trackConversion. */
+    @JvmOverloads
+    fun recordFeatureExposure(evaluation: FeatureEvaluation, analysis: ExposureAnalysisContext? = null): AssignmentResponse? =
+        local?.recordFeatureExposure(evaluation, analysis)
+
     fun refreshConfig(): Boolean = local?.refreshConfig() ?: false
     fun isInHoldout(userId: String): Boolean? = local?.isInHoldout(userId)
     fun recordPopulationExposure(userId: String): Boolean = local?.recordPopulationExposure(userId) ?: false

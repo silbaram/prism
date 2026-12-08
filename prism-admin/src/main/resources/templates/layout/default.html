@@ -24,6 +24,8 @@
                 <p>실험</p>
                 <a th:href="@{/admin/experiments}" th:attr="aria-current=${section == 'experiments' ? 'location' : null}">
                     <span class="prism-nav-icon" aria-hidden="true">⊞</span> 실험 목록</a>
+                <a th:href="@{/admin/features}" th:attr="aria-current=${section == 'features' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">≡</span> 기능 설정</a>
                 <a th:href="@{/admin/events}" th:attr="aria-current=${section == 'events' ? 'location' : null}">
                     <span class="prism-nav-icon" aria-hidden="true">≡</span> 이벤트 카탈로그</a>
                 <a th:href="@{/admin/simulator}" th:attr="aria-current=${section == 'simulator' ? 'location' : null}">
@@ -43,6 +45,7 @@
     <div class="prism-workspace">
         <header class="prism-topbar">
             <div class="prism-location" th:switch="${section}">
+                <span th:case="'features'">기능 설정</span>
                 <span th:case="'events'">이벤트 카탈로그</span>
                 <span th:case="'simulator'">시뮬레이터</span>
                 <span th:case="'targeting'">타기팅 속성</span>

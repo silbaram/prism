@@ -3,6 +3,12 @@ CREATE TABLE IF NOT EXISTS experiment_layers (
     description VARCHAR(255) NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS feature_definitions (
+    feature_key VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
+    description VARCHAR(255) NOT NULL,
+    parameters_json TEXT NOT NULL
+);
+
 -- MySQL 8.0.17+. Identity strings use exact, case-sensitive, NO PAD comparisons.
 -- 1. 실험 테이블
 CREATE TABLE IF NOT EXISTS experiments (
@@ -16,6 +22,12 @@ CREATE TABLE IF NOT EXISTS experiments (
     layer_start INT NULL,
     layer_end INT NULL,
     sticky_bucketing BOOLEAN NOT NULL DEFAULT FALSE,
+    feature_key VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+    reserved_feature_key VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin
+        GENERATED ALWAYS AS (CASE WHEN status IN ('ACTIVE', 'SCHEDULED') THEN feature_key ELSE NULL END) STORED,
+    CONSTRAINT fk_experiment_feature FOREIGN KEY (feature_key) REFERENCES feature_definitions(feature_key),
+    CONSTRAINT uq_reserved_feature UNIQUE (reserved_feature_key),
+    INDEX idx_experiment_feature_status (feature_key, status),
     INDEX idx_experiment_layer (layer_key, layer_start, layer_end),
     CONSTRAINT fk_experiment_layer FOREIGN KEY (layer_key) REFERENCES experiment_layers(layer_key),
     traffic_allocation INT NOT NULL DEFAULT 100,
@@ -47,6 +59,7 @@ CREATE TABLE IF NOT EXISTS variants (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     weight INT NOT NULL,
+    settings_json TEXT NULL,
     experiment_id BIGINT NOT NULL,
     FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE,
     INDEX idx_experiment_id (experiment_id)

@@ -10,12 +10,12 @@ data class ExperimentFormView(
     val trafficAllocation: String, val minimumAllocation: Int,
     val startsAt: String, val endsAt: String, val guardrailEvents: String,
     val variants: List<VariantInput>, val targetingRules: List<RuleInput>,
-    val layerKey: String, val layerStart: String, val layerEnd: String, val stickyBucketing: Boolean
+    val layerKey: String, val layerStart: String, val layerEnd: String, val stickyBucketing: Boolean, val featureKey: String
 ) {
     val startsAtInputType: String get() = utcDateTimeInputType(startsAt)
     val endsAtInputType: String get() = utcDateTimeInputType(endsAt)
 
-    data class VariantInput(val name: String, val weight: String)
+    data class VariantInput(val name: String, val weight: String, val settingsJson: String = "")
     data class RuleInput(val expression: String)
 
     companion object {
@@ -32,14 +32,15 @@ data class ExperimentFormView(
                 if (locked) entity.trafficAllocation else 0,
                 value("startsAt", entity.startsAt?.toString().orEmpty()), value("endsAt", entity.endsAt?.toString().orEmpty()),
                 value("guardrailEvents", entity.guardrailEventNames.sorted().joinToString("\n")),
-                if (input != null) indices("variants", 256).map { VariantInput(value("variants[$it].name", ""), value("variants[$it].weight", "")) }
+                if (input != null) indices("variants", 256).map { VariantInput(value("variants[$it].name", ""), value("variants[$it].weight", ""), value("variants[$it].settingsJson", "")) }
                 else if (entity.id == null) listOf(VariantInput("", "50"), VariantInput("", "50"))
-                else entity.variants.map { VariantInput(it.name, it.weight.toString()) },
+                else entity.variants.map { VariantInput(it.name, it.weight.toString(), it.settingsJson.orEmpty()) },
                 if (input != null) indices("targetingRules", 100).map { RuleInput(value("targetingRules[$it].expression", "")) }
                 else entity.targetingRules.map { RuleInput(it.expression) },
                 value("layerKey", entity.layerKey.orEmpty()), value("layerStart", entity.layerStart?.toString().orEmpty()),
                 value("layerEnd", entity.layerEnd?.toString().orEmpty()),
-                if (input == null) entity.stickyBucketing else input["stickyBucketing"] == "true")
+                if (input == null) entity.stickyBucketing else input["stickyBucketing"] == "true",
+                value("featureKey", entity.featureKey.orEmpty()))
         }
     }
 }

@@ -100,6 +100,7 @@ SRM은 Pearson 카이제곱 검정으로 배정 비율을 확인하며 `p < 0.00
 | 038 | [038_pipeline_diagnostics_targeting.sql](prism-infrastructure/src/main/resources/migrations/038_pipeline_diagnostics_targeting.sql) | outbox 생성 시각과 타기팅 속성 카탈로그 |
 | 039 | [039_sample_design.sql](prism-infrastructure/src/main/resources/migrations/039_sample_design.sql) | 고급 분석 계획의 표본 설계와 예상 기간 |
 | 040 | [040_qa_assignments.sql](prism-infrastructure/src/main/resources/migrations/040_qa_assignments.sql) | 실험별 Admin QA 배정 설정 |
+| 041 | [041_feature_settings.sql](prism-infrastructure/src/main/resources/migrations/041_feature_settings.sql) | 재사용할 기능 키, 변형별 설정값과 동시 활성화 제약 |
 
 DDL은 암묵적으로 커밋됩니다. 롤백은 쓰기를 중단한 상태에서 백업 복원과 이전 애플리케이션 배포를 함께 수행합니다. 027의 `log_conversion_unattributed_archive`와 기존 영수증은 자동 삭제하지 않습니다. 과거 전환의 노출 참조나 실험 목표를 임의로 채우지 않으며, 로그 정리 시 전환의 노출 외래키와 중복 제거 보존 기간을 함께 고려합니다.
 
@@ -204,11 +205,29 @@ Admin 프로세스에 `PRISM_RESULTS_AI_PROVIDER`와 선택한 제공자의 키�
 
 키가 비어 있거나 모델 요청이 실패하면 같은 집계로 Prism 기본 해설을 표시합니다. 해설은 버튼을 눌렀을 때만 갱신되며, 동일한 집계에 대한 유효한 AI 응답은 메모리에서 최대 10분 재사용합니다.
 
+### 기능 설정으로 반복 실험하기
+
+Admin의 **기능 설정**에서 서비스가 한 번 연결할 키와 설정 항목을 등록합니다. 예를 들어 `checkout.summary`의 `buttonText` 기본값을 `결제하기`로, `layout` 기본값을 `standard`로 등록하고 `options`에 `standard`와 `compact`를 지정할 수 있습니다. 설정 항목은 문자열, 불리언, 32비트 정수를 지원합니다. 키와 항목 정의는 등록 후 고정되므로 서비스가 지원하는 계약이 바뀌면 새 키를 등록하세요.
+
+실험의 **변형 그룹**에서 해당 기능 키를 연결하고 각 변형의 값을 설정합니다. **전달값 미리보기**에서는 등록된 기본값을 포함해 SDK가 받는 결과를 확인합니다. 기능 키마다 진행 중이거나 예약된 실험을 하나만 유지합니다. 일시중지하거나 종료하면 다른 실험에 같은 키를 연결해 시작할 수 있습니다. 활성화 후 기능 키와 변형별 설정값은 실험 정의와 함께 고정됩니다.
+
+서비스는 LOCAL SDK의 `evaluateFeature`에 고정 기능 키와 서비스 기본값을 넘깁니다. 활성 실험이 없거나, 사용자가 배정되지 않거나, 설정 구조가 맞지 않으면 서비스 기본값을 받습니다. 화면을 제공한 뒤에만 `recordFeatureExposure`를 호출하고, 성공 이벤트는 반환된 노출 참조에 연결합니다. 이 참조에는 실제 실험 키가 들어 있어 후속 실험으로 바뀐 뒤에도 원래 실험에 전환을 귀속할 수 있습니다. 기존 MySQL에 041을 적용한 뒤 새 API와 Admin을 배포하고, 운영 서비스에 기능 설정용 SDK를 연결하세요.
+
+```kotlin
+val view = prism.evaluateFeature(userId, "checkout.summary",
+    mapOf("buttonText" to "결제하기", "layout" to "standard"))
+renderCheckoutSummary(view.values)
+val exposure = prism.recordFeatureExposure(view)
+
+// 결제 성공 후 같은 참조를 사용합니다.
+exposure?.let { prism.trackConversion(it, "checkout_completed") }
+```
+
 ### AI 실험 설계 초안
 
 **새 실험 만들기 → AI 실험 설계 초안**을 펼쳐 아이디어를 입력하면 가설, 목표 이벤트 후보와 가드레일을 제안합니다. 이벤트 검색어로 후보를 좁히고 각 후보의 등록·수집 상태를 확인할 수 있습니다. 가설을 직접 수정한 뒤 반영할 항목을 선택하고, 기본 정보에서 반영 내용을 확인한 후 저장합니다.
 
-기존 결과 해설과 같은 제공자 설정을 사용합니다. 초안 화면에서는 서버에 설정된 제공자 이름이나 카탈로그 모드를 표시합니다. 초안 요청에는 입력한 아이디어와 후보 이벤트 이름·등록 상태·수집 상태가 포함됩니다. Prism이 후보 번호를 확인한 뒤 실제 이벤트 이름을 연결합니다. 제공자 연결을 사용할 수 없으면 입력한 아이디어와 카탈로그 후보로 직접 초안을 작성할 수 있습니다.
+기존 결과 해설과 같은 제공자 설정을 사용합니다. 초안 화면에서는 서버에 설정된 제공자 이름이나 카탈로그 모드를 표시합니다. 등록된 기능을 선택하면 설정 항목의 기본값과 허용값도 제공자에게 보내며, 검증을 통과한 설정 제안은 지정한 변형에 반영할 수 있습니다. 초안 요청에는 입력한 아이디어와 후보 이벤트 이름·등록 상태·수집 상태가 포함됩니다. Prism이 후보 번호를 확인한 뒤 실제 이벤트 이름을 연결합니다. 제공자 연결을 사용할 수 없으면 입력한 아이디어와 카탈로그 후보로 직접 초안을 작성할 수 있습니다.
 
 가설을 설명에 반영하고 양수 가중치의 변형을 두 개 지정하면 **저장하고 표본 설계**로 이어갈 수 있습니다. 기준 전환율, 최소 검출 효과, 일일 예상 노출을 입력하고 기존 계산기로 표본 수와 기간을 확인합니다. 분석 계획은 별도의 고정 버튼으로 확정합니다.
 

@@ -34,7 +34,10 @@ class ExperimentDesignDraftServiceTest {
         val ai = ExperimentAiClient(ResultAiProperties(apiKey = "test-key", model = "test-model",
             endpoint = "http://127.0.0.1:${server.address.port}/chat/completions"))
         try {
-            val drafts = ExperimentDesignDraftService(catalog, ai)
+            val features = mockk<FeatureDefinitionService>()
+            every { features.fields("checkout.summary") } returns mapOf(
+                "layout" to io.github.silbaram.prism.core.model.FeatureField("standard", listOf("standard", "compact")))
+            val drafts = ExperimentDesignDraftService(catalog, ai, features)
             val idea = "결제 단계 축소"
             val draft = drafts.preview(idea, "checkout")
             assertEquals(ExplanationSource.AI_ASSISTED, draft.source)
@@ -45,6 +48,14 @@ class ExperimentDesignDraftServiceTest {
             assertEquals(600, payload.path("max_completion_tokens").asInt())
             assertFalse(request.get().contains("internal catalog description"))
             assertFalse(request.get().contains("test-key"))
+
+            selection.set("""{"hypothesis":"결제 완료율을 높인다.","goalEventId":1,"guardrailEventIds":[],"variantSettings":{"layout":"compact"}}""")
+            assertEquals(DesignVariantSettings("checkout.summary", mapOf("layout" to "compact")),
+                drafts.preview(idea, "checkout", "checkout.summary").variantSettings)
+            selection.set("""{"hypothesis":"결제 완료율을 높인다.","goalEventId":1,"guardrailEventIds":[],"variantSettings":{"layout":"unsupported"}}""")
+            val invalidSettings = drafts.preview(idea, "checkout", "checkout.summary")
+            assertEquals(ExplanationSource.MODEL_UNAVAILABLE, invalidSettings.source)
+            assertNull(invalidSettings.variantSettings)
 
             selection.set("""{"hypothesis":"결제 완료율을 높인다.","goalEventId":99,"guardrailEventIds":[2]}""")
             val invalid = drafts.preview(idea, "checkout")
