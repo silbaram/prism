@@ -31,13 +31,20 @@
                                   aria-describedby="design-draft-input-help" placeholder="예: 결제 단계를 줄이면 구매 완료율이 올라갈까?"></textarea>
                         <p id="design-draft-input-help" class="form-text mb-0" th:text="${#strings.isEmpty(aiProvider) ?
                            '서버에서 AI 제공자를 설정하면 가설과 이벤트를 추천합니다. 현재는 아이디어와 이벤트 후보를 직접 검토할 수 있습니다.' :
-                           '아이디어와 이벤트 후보 이름이 AI 제공자에게 전달됩니다. 개인정보와 비밀 정보는 입력하지 마세요.'}"></p>
+                           '아이디어, 이벤트 후보 이름, 선택한 기능의 설정 항목과 기본값이 AI 제공자에게 전달됩니다. 개인정보와 비밀 정보는 입력하지 마세요.'}"></p>
                     </div>
                     <div>
                         <label class="form-label" for="design-draft-keyword">이벤트 검색어 <span class="text-muted">(선택)</span></label>
                         <input class="form-control" id="design-draft-keyword" name="keyword" type="search" maxlength="255"
                                placeholder="예: checkout" aria-describedby="design-draft-search-help">
                         <p id="design-draft-search-help" class="form-text mb-0">이벤트 이름으로 카탈로그 후보를 좁힙니다.</p>
+                        <div th:if="${!featureDefinitions.empty}" class="mt-2">
+                            <label class="form-label" for="design-draft-feature">설정을 제안받을 기능 <span class="text-muted">(선택)</span></label>
+                            <select id="design-draft-feature" class="form-select" name="featureKey">
+                                <option value="">가설과 이벤트만 제안</option>
+                                <option th:each="feature : ${featureDefinitions}" th:value="${feature.key}" th:text="${feature.key}"></option>
+                            </select>
+                        </div>
                     </div>
                 </div>
                 <div class="prism-draft-actions">
@@ -76,6 +83,13 @@
                             <p id="design-draft-guardrail-help" class="form-text mb-0"></p>
                         </fieldset>
                     </div>
+                </div>
+                <div id="design-draft-variant-settings" class="prism-draft-card mt-2" hidden>
+                    <h4>변형 설정 제안</h4>
+                    <dl id="design-draft-variant-values" class="prism-detail-meta mb-2"></dl>
+                    <label class="form-label" for="design-draft-variant">설정을 반영할 변형</label>
+                    <select id="design-draft-variant" class="form-select" aria-describedby="design-draft-variant-help"></select>
+                    <p id="design-draft-variant-help" class="form-text mb-0">선택한 변형에서 제안된 항목만 바뀝니다. 적용 전에 전달값을 미리 볼 수 있습니다.</p>
                 </div>
                 <footer class="prism-draft-review-footer">
                     <div>

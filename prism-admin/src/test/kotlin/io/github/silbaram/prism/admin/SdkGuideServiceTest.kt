@@ -30,20 +30,7 @@ class SdkGuideServiceTest {
         val key = " checkout\"; throw new RuntimeException(); //\\u000a\n\r\t\b\u000c한글\${'$'}{error(\"bad\")} "
         val event = "</code>\"\\\$value\u0000\u007f purchase "
         val examples = SdkGuideService().examples(key, event)
-        val source = temporary.resolve(if (kotlin) "ExperimentTracking.kt" else "ExperimentTracking.java")
-        Files.writeString(source, if (kotlin) examples.kotlin else examples.java)
-        val output = Files.createDirectory(temporary.resolve("classes"))
-        val classpath = System.getProperty("prism.guide.test.classpath")
-        val diagnostics = ByteArrayOutputStream()
-        if (kotlin) {
-            val exit = K2JVMCompiler().exec(PrintStream(diagnostics), "-no-stdlib", "-no-reflect", "-jvm-target", "21",
-                "-classpath", classpath, "-d", output.toString(), source.toString())
-            assertEquals(ExitCode.OK, exit, diagnostics.toString())
-        } else {
-            val exit = ToolProvider.getSystemJavaCompiler().run(null, diagnostics, diagnostics,
-                "-proc:none", "-encoding", "UTF-8", "-classpath", classpath, "-d", output.toString(), source.toString())
-            assertEquals(0, exit, diagnostics.toString())
-        }
+        val output = compile(kotlin, "ExperimentTracking", if (kotlin) examples.kotlin else examples.java)
         URLClassLoader(arrayOf(output.toUri().toURL()), javaClass.classLoader).use { loader ->
             // Java calls the generated three-argument overload; let it delegate to the stubbed Kotlin method.
             val client = spyk(PrismExperimentClient(mockk()))
@@ -58,5 +45,31 @@ class SdkGuideServiceTest {
             verify(exactly = 1) { client.assign("user", key, attributes) }
             verify(exactly = 1) { client.trackIfAssigned("user", key, event) }
         }
+    }
+
+    @ParameterizedTest(name = "Kotlin = {0}")
+    @ValueSource(booleans = [false, true])
+    fun `copied feature guide compiles with mixed field types`(kotlin: Boolean) {
+        val examples = SdkGuideService().featureExamples("checkout.summary", "purchase",
+            mapOf("layout" to "\"기본\$", "compact" to true, "items" to Int.MIN_VALUE))
+        compile(kotlin, "FeatureTracking", if (kotlin) examples.kotlin else examples.java)
+    }
+
+    private fun compile(kotlin: Boolean, name: String, code: String): Path {
+        val source = temporary.resolve(if (kotlin) "$name.kt" else "$name.java")
+        Files.writeString(source, code)
+        val output = Files.createDirectory(temporary.resolve("classes"))
+        val classpath = System.getProperty("prism.guide.test.classpath")
+        val diagnostics = ByteArrayOutputStream()
+        if (kotlin) {
+            val exit = K2JVMCompiler().exec(PrintStream(diagnostics), "-no-stdlib", "-no-reflect", "-jvm-target", "21",
+                "-classpath", classpath, "-d", output.toString(), source.toString())
+            assertEquals(ExitCode.OK, exit, diagnostics.toString())
+        } else {
+            val exit = ToolProvider.getSystemJavaCompiler().run(null, diagnostics, diagnostics,
+                "-proc:none", "-encoding", "UTF-8", "-classpath", classpath, "-d", output.toString(), source.toString())
+            assertEquals(0, exit, diagnostics.toString())
+        }
+        return output
     }
 }

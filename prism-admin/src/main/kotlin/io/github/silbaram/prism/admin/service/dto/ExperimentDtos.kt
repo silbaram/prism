@@ -2,7 +2,8 @@ package io.github.silbaram.prism.admin.service.dto
 
 data class VariantDto(
     val name: String,
-    val weight: Int
+    val weight: Int,
+    val settingsJson: String = ""
 )
 
 data class TargetingRuleDto(
@@ -20,7 +21,8 @@ data class ExperimentCreateDto(
     val endsAt: java.time.LocalDateTime? = null,
     val guardrailEventNames: Set<String> = emptySet(),
     val layerKey: String? = null, val layerStart: Int? = null, val layerEnd: Int? = null,
-    val stickyBucketing: Boolean = false
+    val stickyBucketing: Boolean = false,
+    val featureKey: String? = null
 )
 
 data class ExperimentUpdateDto(
@@ -35,5 +37,6 @@ data class ExperimentUpdateDto(
     val endsAt: java.time.LocalDateTime? = null,
     val guardrailEventNames: Set<String> = emptySet(),
     val layerKey: String? = null, val layerStart: Int? = null, val layerEnd: Int? = null,
-    val stickyBucketing: Boolean = false
+    val stickyBucketing: Boolean = false,
+    val featureKey: String? = null
 )

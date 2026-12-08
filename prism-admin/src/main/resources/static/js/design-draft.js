@@ -5,6 +5,10 @@
 
     const idea = byId('design-draft-idea');
     const keyword = byId('design-draft-keyword');
+    const feature = byId('design-draft-feature');
+    const featureSettings = byId('design-draft-variant-settings');
+    const featureValues = byId('design-draft-variant-values');
+    const treatment = byId('design-draft-variant');
     const count = byId('design-draft-count');
     const status = byId('design-draft-status');
     const result = byId('design-draft-result');
@@ -25,6 +29,7 @@
     const experimentGoal = byId('goalEventName');
     const experimentGuards = byId('guardrailEvents');
     const variants = byId('variantsContainer');
+    const experimentFeature = byId('experiment-feature');
     const saveSample = experimentForm.querySelector('[data-save-sample-design]');
     const saveHelp = byId('design-draft-save-help');
 
@@ -34,6 +39,7 @@
         LOCAL: '카탈로그에서 목표 이벤트를 선택할 수 있습니다.'
     };
     let draft;
+    let treatmentRows = [];
     let generatedFor;
     let requestInProgress = false;
     let sampleRequested = !saveSample.hidden;
@@ -60,7 +66,8 @@
     }
 
     function compositionChanged() {
-        return idea.value !== generatedFor.idea || keyword.value !== generatedFor.keyword;
+        return idea.value !== generatedFor.idea || keyword.value !== generatedFor.keyword ||
+            (feature?.value || '') !== generatedFor.featureKey;
     }
 
     function refreshReview() {
@@ -81,10 +88,11 @@
         const message = [
             useHypothesis.checked && '가설',
             goal.value && '목표 이벤트',
-            guardCount > 0 && `가드레일 ${guardCount}개`
+            guardCount > 0 && `가드레일 ${guardCount}개`,
+            treatment.value && '변형 설정'
         ].filter(Boolean).join(' · ');
         const stale = compositionChanged();
-        const summary = stale ? '아이디어 또는 검색어를 수정했습니다. 새 초안을 먼저 만드세요.'
+        const summary = stale ? '초안 요청 조건이 바뀌었습니다. 새 초안을 먼저 만드세요.'
             : message ? `반영 예정 · ${message}` : '반영할 항목을 선택하세요.';
         if (selection.textContent !== summary) selection.textContent = summary;
         apply.disabled = requestInProgress || stale || !message || (useHypothesis.checked && !hypothesis.value.trim());
@@ -124,8 +132,37 @@
         }
         guardHelp.textContent = draft.guardrails.length ? '선택한 후보를 기존 가드레일에 추가합니다.'
             : '추천 가드레일이 없습니다. 기본 정보에서 직접 추가할 수 있습니다.';
+        showFeatureSuggestion();
         result.hidden = false;
         byId('design-draft-result-title').focus();
+    }
+
+    function updateTreatmentOptions(preserve = true) {
+        const selected = preserve && treatment.value ? treatmentRows[Number(treatment.value)] : null;
+        treatmentRows = Array.from(variants.querySelectorAll('.variant-item'));
+        treatment.replaceChildren(new Option('변형 설정 유지', ''));
+        treatmentRows.forEach((row, index) => {
+            const name = row.querySelector('input[type="text"]').value.trim() || `변형 ${index + 1}`;
+            treatment.add(new Option(name, String(index), false, row === selected));
+        });
+    }
+
+    function showFeatureSuggestion() {
+        const suggestion = draft.variantSettings;
+        featureSettings.hidden = !suggestion;
+        treatment.replaceChildren();
+        featureValues.replaceChildren();
+        if (!suggestion) return;
+        for (const [key, value] of Object.entries(suggestion.values)) {
+            const item = document.createElement('div');
+            const term = document.createElement('dt');
+            term.textContent = key;
+            const definition = document.createElement('dd');
+            definition.textContent = typeof value === 'string' ? value || '빈 문자열' : JSON.stringify(value);
+            item.append(term, definition);
+            featureValues.append(item);
+        }
+        updateTreatmentOptions(false);
     }
 
     function refreshSampleAction() {
@@ -149,16 +186,25 @@
     requestForm.addEventListener('input', refreshReview);
     result.addEventListener('input', refreshReview);
     experimentForm.addEventListener('input', event => {
-        if (event.target === description) refreshReview();
+        if (draft?.variantSettings && event.target.matches('#variantsContainer .variant-item input[type="text"]')) {
+            updateTreatmentOptions();
+        }
+        if (event.target === description || event.target === experimentFeature) refreshReview();
         if (event.target === description || event.target.classList.contains('variant-weight')) refreshSampleAction();
     });
-    new MutationObserver(refreshSampleAction).observe(variants, {childList: true});
+    new MutationObserver(() => {
+        refreshSampleAction();
+        if (draft?.variantSettings) {
+            updateTreatmentOptions();
+            refreshReview();
+        }
+    }).observe(variants, {childList: true});
 
     requestForm.addEventListener('submit', async event => {
         event.preventDefault();
         if (requestInProgress) return;
         const body = new URLSearchParams(new FormData(requestForm));
-        const submitted = {idea: idea.value, keyword: keyword.value};
+        const submitted = {idea: idea.value, keyword: keyword.value, featureKey: feature?.value || ''};
         requestInProgress = true;
         generate.disabled = true;
         generate.textContent = generate.dataset.busyLabel;
@@ -195,6 +241,22 @@
     });
 
     apply.addEventListener('click', () => {
+        const suggestion = treatment.value ? draft.variantSettings : null;
+        const target = suggestion ? treatmentRows[Number(treatment.value)]?.querySelector('[data-settings-value]') : null;
+        if (suggestion && (!target || (experimentFeature.value && experimentFeature.value !== suggestion.featureKey))) {
+            applyError.textContent = '변형 그룹에서 제안과 같은 기능 키를 선택한 후 다시 반영하세요.';
+            return;
+        }
+        let originalSettings;
+        if (target) {
+            try {
+                originalSettings = JSON.parse(target.value || '{}');
+                if (!originalSettings || Array.isArray(originalSettings) || typeof originalSettings !== 'object') throw new Error();
+            } catch {
+                applyError.textContent = '먼저 변형의 기존 설정을 확인하세요.';
+                return;
+            }
+        }
         const selectedGuards = selectedGuardrails();
         const nextGoal = goal.value || experimentGoal.value;
         const guardrailNames = new Set(experimentGuards.value.split(/\r?\n/).filter(name => name.trim()));
@@ -224,6 +286,16 @@
             experimentGuards.value = [...guardrailNames].join('\n');
             appliedItems.push(`가드레일 ${selectedGuards.join(', ')}`);
             guards.querySelectorAll('input:checked').forEach(input => { input.checked = false; });
+        }
+        if (suggestion && target) {
+            if (!experimentFeature.value) {
+                experimentFeature.value = suggestion.featureKey;
+                experimentFeature.dispatchEvent(new Event('change', {bubbles: true}));
+            }
+            target.value = JSON.stringify({...originalSettings, ...suggestion.values});
+            target.dispatchEvent(new Event('change', {bubbles: true}));
+            appliedItems.push(`변형 설정 ${treatment.selectedOptions[0].text}`);
+            treatment.value = '';
         }
         refreshSampleAction();
         refreshReview();

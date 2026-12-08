@@ -156,6 +156,21 @@
                             + Variant 추가
                         </button>
                     </div>
+                    <div class="prism-feature-choice mb-3">
+                        <label class="form-label" for="experiment-feature">연결할 기능 키</label>
+                        <select class="form-select" id="experiment-feature" name="featureKey" th:disabled="${locked}"
+                                aria-describedby="experiment-feature-help">
+                            <option value="">기존 변형 이름으로 적용</option>
+                            <option th:each="feature : ${featureDefinitions}" th:value="${feature.key}"
+                                    th:text="${feature.key + ' · ' + feature.description}" th:selected="${feature.key == experiment.featureKey}"
+                                    th:attr="data-parameters=${feature.parametersJson}"></option>
+                        </select>
+                        <input th:if="${locked}" type="hidden" name="featureKey" th:value="${experiment.featureKey}">
+                        <p id="experiment-feature-help" class="form-text mb-0">
+                            기능을 선택하면 변형별 값을 지정할 수 있습니다. 다른 기능으로 바꾸면 해당 기능의 기본값으로 시작합니다.
+                            <a th:href="@{/admin/features}">기능 설정 보기</a>
+                        </p>
+                    </div>
                     <div class="form-text mb-3">각 그룹의 가중치 합계는 100이어야 합니다.</div>
 
                     <div id="variantsContainer">
@@ -178,6 +193,14 @@
                                             th:disabled="${locked}" onclick="removeVariant(this)">삭제</button>
                                 </div>
                             </div>
+                            <div class="prism-variant-settings" data-variant-settings th:hidden="${experiment.featureKey.isEmpty()}">
+                                <label class="form-label" data-settings-raw-label>
+                                    변형 설정 (JSON)
+                                    <textarea name="variants[].settingsJson" data-settings-value class="form-control font-monospace" aria-label="변형 설정 (JSON)"
+                                              maxlength="16384" rows="3" th:readonly="${locked}" th:text="${variant.settingsJson}"></textarea>
+                                </label>
+                                <div class="prism-variant-fields" data-settings-fields hidden></div>
+                            </div>
                         </div>
                     </div>
 
@@ -187,6 +210,11 @@
                         <span id="weightWarning" class="ms-2" hidden>
                             가중치 합계가 100%가 되어야 합니다.
                         </span>
+                    </div>
+                    <div id="feature-preview" class="prism-feature-preview" hidden>
+                        <button type="button" class="btn btn-outline-primary" id="preview-feature-settings">전달값 미리보기</button>
+                        <p id="feature-preview-status" class="form-text mb-0" role="status"></p>
+                        <div id="feature-preview-result" class="prism-feature-preview-grid"></div>
                     </div>
                 </div>
 
@@ -294,6 +322,14 @@
                                 onclick="removeVariant(this)">삭제</button>
                     </div>
                 </div>
+                <div class="prism-variant-settings" data-variant-settings hidden>
+                    <label class="form-label" data-settings-raw-label>
+                        변형 설정 (JSON)
+                        <textarea name="variants[].settingsJson" data-settings-value class="form-control font-monospace" aria-label="변형 설정 (JSON)"
+                                  maxlength="16384" rows="3"></textarea>
+                    </label>
+                    <div class="prism-variant-fields" data-settings-fields hidden></div>
+                </div>
             `;
 
             container.appendChild(newVariant);
@@ -375,7 +411,9 @@
                     variantItems.forEach((item, index) => {
                         const nameInput = item.querySelector('input[name="variants[].name"]');
                         const weightInput = item.querySelector('input[name="variants[].weight"]');
+                        const settingsInput = item.querySelector('[data-settings-value]');
 
+                        if (settingsInput) settingsInput.name = `variants[${index}].settingsJson`;
                         if (nameInput) nameInput.name = `variants[${index}].name`;
                         if (weightInput) weightInput.name = `variants[${index}].weight`;
                     });
@@ -390,6 +428,7 @@
             }
         });
         </script>
+        <script th:src="@{/js/feature-settings.js}" th:data-preview-url="@{/admin/features/preview}" defer></script>
         <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
         <script th:if="${experiment.id == null}" th:src="@{/js/design-draft.js}" defer></script>
         <script th:if="${!experiment.configurationLocked and experiment.status.name() == 'DRAFT'}" th:src="@{/js/targeting-editor.js}" th:data-targeting-attributes-url="@{/admin/targeting/attributes}" th:data-targeting-preview-url="@{/admin/targeting/preview}" defer></script>

@@ -18,6 +18,7 @@ import org.springframework.core.io.ClassPathResource
 import org.springframework.jdbc.datasource.init.ScriptUtils
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.SQLException
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.Instant
@@ -80,6 +81,7 @@ class MySqlMetricIntegrityTest {
                         }
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/039_sample_design.sql"))
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/040_qa_assignments.sql"))
+                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/041_feature_settings.sql"))
                         assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM analysis_plans WHERE sample_design_json IS NULL AND control_variant = 'A'"))
                         assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM pipeline_outbox WHERE id = 'historical' AND created_at IS NULL"))
                         connection.createStatement().use { it.executeUpdate("DELETE FROM pipeline_outbox WHERE id = 'historical'") }
@@ -90,6 +92,18 @@ class MySqlMetricIntegrityTest {
                         assertEquals(3L, scalar(connection, "SELECT COUNT(*) FROM log_conversion WHERE impression_id IS NULL"))
                     } else {
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("schema.sql"))
+                    }
+                    connection.createStatement().use { statement ->
+                        statement.executeUpdate("INSERT INTO feature_definitions VALUES ('checkout.summary', 'Summary', '{}')")
+                        statement.executeUpdate("INSERT INTO experiments (experiment_key, description, status, feature_key) VALUES " +
+                            "('first-settings', '', 'ACTIVE', 'checkout.summary'), ('second-settings', '', 'DRAFT', 'checkout.summary')")
+                        assertThrows(SQLException::class.java) {
+                            statement.executeUpdate("UPDATE experiments SET status = 'SCHEDULED' WHERE experiment_key = 'second-settings'")
+                        }
+                        statement.executeUpdate("UPDATE experiments SET status = 'PAUSED' WHERE experiment_key = 'first-settings'")
+                        assertEquals(1, statement.executeUpdate("UPDATE experiments SET status = 'ACTIVE' WHERE experiment_key = 'second-settings'"))
+                        statement.executeUpdate("DELETE FROM experiments WHERE experiment_key IN ('first-settings', 'second-settings')")
+                        statement.executeUpdate("DELETE FROM feature_definitions WHERE feature_key = 'checkout.summary'")
                     }
                     assertExactCollations(connection)
                     assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'analysis_plans' AND COLUMN_NAME = 'sample_design_json' AND IS_NULLABLE = 'YES'"))

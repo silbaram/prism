@@ -123,6 +123,9 @@
                 <header class="prism-panel-head"><h3>배정 설정</h3></header>
                 <div class="prism-panel-body">
                     <dl class="prism-detail-meta">
+                        <div th:if="${experiment.featureKey != null}" class="prism-wide"><dt>연결된 기능</dt>
+                            <dd><a th:href="@{/admin/features}"><code th:text="${experiment.featureKey}"></code></a></dd>
+                        </div>
                         <div><dt>참여 비율</dt><dd th:text="${experiment.trafficAllocation + '%'}"></dd></div>
                         <div><dt>최초 배정 유지</dt><dd th:text="${experiment.stickyBucketing ? '사용' : '미사용'}"></dd></div>
                         <div th:if="${experiment.layerKey != null}" class="prism-wide">

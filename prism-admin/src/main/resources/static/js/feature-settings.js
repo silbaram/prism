@@ -1,0 +1,190 @@
+(() => {
+    const script = document.currentScript;
+    const form = document.getElementById('experimentForm');
+    if (!form) return;
+
+    const feature = document.getElementById('experiment-feature');
+    const variants = document.getElementById('variantsContainer');
+    const preview = document.getElementById('feature-preview');
+    const previewButton = document.getElementById('preview-feature-settings');
+    const status = document.getElementById('feature-preview-status');
+    const result = document.getElementById('feature-preview-result');
+    let pending;
+    let nextInputId = 0;
+    const rows = () => Array.from(variants.querySelectorAll('.variant-item'));
+    const schema = () => JSON.parse(feature.selectedOptions[0]?.dataset.parameters || '{}');
+
+    function inputFor(field, value) {
+        if (field.options || typeof field.default === 'boolean') {
+            const select = document.createElement('select');
+            select.className = 'form-select';
+            const choices = field.options || [true, false];
+            for (const choice of choices) {
+                const label = typeof choice === 'boolean' ? (choice ? '켜짐' : '꺼짐') : choice;
+                select.add(new Option(label, String(choice)));
+            }
+            select.value = String(value);
+            return select;
+        }
+
+        const input = document.createElement('input');
+        input.className = 'form-control';
+        input.type = typeof field.default === 'number' ? 'number' : 'text';
+        input.value = value;
+        if (input.type === 'number') {
+            input.required = true;
+            input.min = '-2147483648';
+            input.max = '2147483647';
+            input.step = '1';
+        } else {
+            input.maxLength = 500;
+        }
+        return input;
+    }
+
+    function renderRow(row, fields, reset = false) {
+        const panel = row.querySelector('[data-variant-settings]');
+        const raw = panel.querySelector('[data-settings-value]');
+        const rawLabel = panel.querySelector('[data-settings-raw-label]');
+        const controls = panel.querySelector('[data-settings-fields]');
+        panel.hidden = feature.value === '';
+        controls.replaceChildren();
+        if (reset) raw.value = '';
+        if (panel.hidden) return;
+
+        let overrides;
+        try {
+            overrides = JSON.parse(raw.value || '{}');
+            if (!overrides || Array.isArray(overrides) || typeof overrides !== 'object' ||
+                Object.entries(overrides).some(([key, value]) => !Object.hasOwn(fields, key) ||
+                    typeof value !== typeof fields[key].default || (fields[key].options && !fields[key].options.includes(value)))) {
+                throw new Error('Invalid overrides');
+            }
+        } catch {
+            rawLabel.hidden = false;
+            controls.hidden = true;
+            return;
+        }
+
+        rawLabel.hidden = true;
+        controls.hidden = false;
+        const inputs = Object.entries(fields).map(([key, field]) => {
+            const container = document.createElement('div');
+            const label = document.createElement('label');
+            label.className = 'form-label';
+            label.textContent = key;
+            const input = inputFor(field, Object.hasOwn(overrides, key) ? overrides[key] : field.default);
+            input.id = `variant-setting-${++nextInputId}`;
+            input.disabled = feature.disabled;
+            label.htmlFor = input.id;
+            container.append(label, input);
+            controls.append(container);
+            return [key, field, input];
+        });
+        function writeValues() {
+            raw.value = JSON.stringify(Object.fromEntries(inputs.map(([key, field, input]) => [
+                key,
+                typeof field.default === 'boolean' ? input.value === 'true'
+                    : typeof field.default === 'number' ? input.valueAsNumber : input.value
+            ])));
+        }
+        if (!feature.disabled) {
+            inputs.forEach(([, , input]) => input.addEventListener('input', writeValues));
+            writeValues();
+        }
+    }
+
+    function clearPreview() {
+        pending?.abort();
+        pending = undefined;
+        previewButton.disabled = false;
+        preview.hidden = feature.value === '';
+        status.textContent = '';
+        result.replaceChildren();
+    }
+
+    function renderPreview(items) {
+        result.replaceChildren();
+        for (const item of items) {
+            const card = document.createElement('div');
+            const heading = document.createElement('h4');
+            heading.textContent = item.name;
+            const values = document.createElement('dl');
+            for (const [key, value] of Object.entries(item.values)) {
+                const term = document.createElement('dt');
+                term.textContent = key;
+                const definition = document.createElement('dd');
+                definition.textContent = typeof value === 'string' ? value || '빈 문자열' : JSON.stringify(value);
+                values.append(term, definition);
+            }
+            card.append(heading, values);
+            result.append(card);
+        }
+    }
+
+    rows().forEach(row => renderRow(row, schema()));
+    clearPreview();
+    feature.addEventListener('change', () => {
+        rows().forEach(row => renderRow(row, schema(), true));
+        clearPreview();
+    });
+    variants.addEventListener('input', clearPreview);
+    variants.addEventListener('change', event => {
+        if (!event.target.matches('[data-settings-value]')) return;
+        renderRow(event.target.closest('.variant-item'), schema());
+        clearPreview();
+    });
+    new MutationObserver(mutations => {
+        const fields = schema();
+        for (const mutation of mutations) {
+            for (const node of mutation.addedNodes) {
+                if (node.nodeType === Node.ELEMENT_NODE && node.matches('.variant-item')) renderRow(node, fields);
+            }
+        }
+        clearPreview();
+    }).observe(variants, {childList: true});
+
+    previewButton.addEventListener('click', async () => {
+        const invalid = variants.querySelector('[data-settings-fields] input:invalid');
+        if (invalid) {
+            invalid.reportValidity();
+            return;
+        }
+        const request = new AbortController();
+        pending = request;
+        previewButton.disabled = true;
+        result.replaceChildren();
+        status.textContent = '전달할 설정을 확인하고 있습니다.';
+        const body = {
+            featureKey: feature.value,
+            variants: rows().map(row => ({
+                name: row.querySelector('input[type="text"]').value,
+                settingsJson: row.querySelector('[data-settings-value]').value
+            }))
+        };
+        try {
+            const csrf = form.querySelector('[name="_csrf"]');
+            const response = await fetch(script.dataset.previewUrl, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf.value},
+                body: JSON.stringify(body),
+                signal: request.signal
+            });
+            const content = await response.json();
+            if (request.signal.aborted) return;
+            if (!response.ok) {
+                status.textContent = content.message || '미리보기 요청에 실패했습니다.';
+                return;
+            }
+            renderPreview(content);
+            status.textContent = '변형별로 SDK에 전달되는 설정입니다.';
+        } catch {
+            if (!request.signal.aborted) status.textContent = '미리보기 요청에 실패했습니다.';
+        } finally {
+            if (pending === request) {
+                pending = undefined;
+                previewButton.disabled = false;
+            }
+        }
+    });
+})();

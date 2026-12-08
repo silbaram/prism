@@ -31,6 +31,7 @@
             <datalist id="guideEventOptions"></datalist>
             <button class="btn btn-primary">적용 코드 보기</button>
         </form>
+        <p th:if="${experiment.featureKey != null}">서비스에는 기능 키 <code th:text="${experiment.featureKey}"></code>를 한 번 연결합니다. 같은 기능 키에서 후속 실험을 시작해도 이 키를 사용합니다.</p>
         <p>처음 적용할 때는 목표 이벤트가 선택됩니다. 다른 이벤트를 조회해도 실험의 목표는 바뀌지 않습니다.</p>
         <div th:if="${examples != null}">
             <div class="d-flex justify-content-between"><h4>Java</h4><button type="button" class="btn btn-outline-secondary" data-copy-code="javaCode">Java 코드 복사</button></div>
@@ -39,7 +40,12 @@
             <pre class="border p-2"><code id="kotlinCode" th:text="${examples.kotlin}"></code></pre>
             <p id="copyStatus" role="status" aria-live="polite"></p>
         </div>
-        <ul>
+        <ul th:if="${experiment.featureKey != null}">
+            <li><code>prepare()</code>로 받은 값을 사용해 화면을 표시한 뒤 <code>exposed()</code>를 호출합니다.</li>
+            <li>실제로 배정된 실험이 없으면 서비스 기본값이 사용됩니다.</li>
+            <li>업무 처리 성공과 트랜잭션 커밋 뒤 <code>recordEvent()</code>에 원래 노출 참조를 넘기세요. 실제 수집은 배치 전송 후 확인합니다.</li>
+        </ul>
+        <ul th:if="${experiment.featureKey == null}">
             <li><code>expose()</code>의 <code>assigned</code>와 <code>variant</code>를 확인해 해당 경험을 제공합니다. 실패 시 기본 경험을 사용합니다. 타기팅에 필요한 속성은 <code>attributes</code>에 전달하세요.</li>
             <li>화면 준비와 실제 노출 시점이 다르면 <code>PrismClient.evaluate()</code>와 <code>recordExposure()</code>를 사용합니다.</li>
             <li><code>recordEvent()</code>는 행동 성공과 DB 커밋 이후 호출합니다. 비동기 결제는 완료를 확인한 시점에 호출하세요. 추적 성공 여부로 구매 결과를 바꾸지 않습니다.</li>

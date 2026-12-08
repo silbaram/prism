@@ -21,7 +21,7 @@ class ExperimentPersistenceAdapter(private val experiments: ExperimentRepository
     @Transactional(readOnly = true)
     override fun loadExperiment(experimentKey: String): Experiment? {
         val entity = experiments.findByKey(experimentKey)
-            ?.takeIf { it.status == ExperimentStatus.ACTIVE } ?: return null
+            ?.takeIf { it.status == ExperimentStatus.ACTIVE && it.featureKey == null } ?: return null
         return Experiment(entity.key, entity.variants.map { Variant(it.name, it.weight) },
             entity.targetingRules.map { TargetingRule(it.expression) }, entity.trafficAllocation,
             entity.startsAt?.toInstant(java.time.ZoneOffset.UTC), entity.endsAt?.toInstant(java.time.ZoneOffset.UTC),

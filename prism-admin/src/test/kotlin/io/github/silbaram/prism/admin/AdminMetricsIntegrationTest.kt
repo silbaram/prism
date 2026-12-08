@@ -1219,6 +1219,47 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `feature settings validate before save and a stable key can be reused after pausing`() {
+        val key = "checkout.summary"
+        val schema = """{"layout":{"default":"standard","options":["standard","compact"]},"showSummary":{"default":true}}"""
+        assertEquals(302, post("/admin/features", mapOf("key" to key, "description" to "Checkout", "parameters" to schema)).statusCode())
+        assertTrue(get("/admin/features").contains(key))
+        assertEquals(400, post("/admin/features", mapOf("key" to key, "description" to "Other", "parameters" to schema)).statusCode())
+        val fields = mapOf("featureKey" to key, "goalEventName" to "purchase",
+            "variants[0].name" to "A", "variants[0].weight" to "50",
+            "variants[1].name" to "B", "variants[1].weight" to "50",
+            "variants[1].settingsJson" to """{"layout":"compact"}""")
+        val preview = http.send(HttpRequest.newBuilder(uri("/admin/features/preview"))
+            .header("X-CSRF-TOKEN", csrf(get("/admin/experiments/new")))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString("""{"featureKey":"$key","variants":[{"name":"A","settingsJson":""}]}"""))
+            .build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, preview.statusCode(), preview.body())
+        assertEquals("standard", ObjectMapper().readTree(preview.body()).get(0).path("values").path("layout").asText())
+        assertEquals(0L, experiments.count())
+
+        assertEquals(400, post("/admin/experiments", fields + ("key" to "invalid-settings") +
+            ("variants[1].settingsJson" to """{"layout":"unknown"}""")).statusCode())
+        assertEquals(302, post("/admin/experiments", fields + ("key" to "first-settings")).statusCode())
+        assertEquals(302, post("/admin/experiments", fields + ("key" to "second-settings")).statusCode())
+        val first = get("/admin/experiments?keyword=first-settings")
+        assertTrue(first.contains("first-settings"))
+        val firstId = requireNotNull(experiments.findByKey("first-settings")?.id)
+        val secondId = requireNotNull(experiments.findByKey("second-settings")?.id)
+        assertTrue(get("/admin/experiments/$firstId/edit").contains("compact"))
+        val guide = get("/admin/experiments/$firstId/integration")
+        assertTrue(guide.contains("evaluateFeature"))
+        assertTrue(guide.contains("recordFeatureExposure"))
+        service.startExperiment(firstId)
+        assertThrows(IllegalArgumentException::class.java) { service.startExperiment(secondId) }
+        assertEquals(400, post("/admin/experiments/$firstId", fields + ("key" to "first-settings") + ("status" to "ACTIVE") +
+            ("variants[1].settingsJson" to """{"layout":"standard"}""")).statusCode())
+        service.pauseExperiment(firstId)
+        service.startExperiment(secondId)
+        assertThrows(IllegalArgumentException::class.java) { service.startExperiment(firstId) }
+    }
+
+    @Test
     fun `result explanation preserves the experiment return link and shows local judgement on request`() {
         val experiment = experiments.save(ExperimentEntity(key = "explanation", description = "", goalEventName = "purchase",
             status = ExperimentStatus.ACTIVE).apply {

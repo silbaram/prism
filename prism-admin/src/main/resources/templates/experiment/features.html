@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#feature-page})}">
+<div id="feature-page" class="prism-form-page">
+    <header class="prism-page-head">
+        <div><h2>기능 설정</h2><p>서비스에 연결한 기능 키와 실험에서 조정할 값을 등록합니다.</p></div>
+    </header>
+    <p th:if="${featureNotice != null}" class="alert alert-success" role="status" th:text="${featureNotice}"></p>
+    <section th:if="${canManageExperiments}" class="prism-panel prism-editor-section mb-3" aria-labelledby="register-feature">
+        <h3 id="register-feature">기능 키 등록</h3>
+        <p th:if="${featureError != null}" th:text="${featureError}" class="alert alert-danger" role="alert"></p>
+        <form method="post" th:action="@{/admin/features}">
+            <div class="row mb-3">
+                <div class="col-md">
+                    <label class="form-label" for="feature-key">기능 키</label>
+                    <input class="form-control" id="feature-key" name="key" th:value="${featureForm.key}" maxlength="100"
+                           placeholder="checkout.summary" pattern="[a-z][a-z0-9]*(?:[._\-][a-z0-9]+)*" required>
+                </div>
+                <div class="col-md">
+                    <label class="form-label" for="feature-description">설명</label>
+                    <input class="form-control" id="feature-description" name="description" th:value="${featureForm.description}"
+                           maxlength="255" placeholder="결제 화면의 주문 요약 영역" required>
+                </div>
+            </div>
+            <label class="form-label" for="feature-parameters">설정 항목 정의 (JSON)</label>
+            <textarea class="form-control font-monospace" id="feature-parameters" name="parameters"
+                      aria-describedby="feature-parameters-help" rows="6" maxlength="16384" required
+                      th:text="${featureForm.parameters}"></textarea>
+            <p id="feature-parameters-help" class="form-text">각 항목에 서비스 기본값을 지정하세요. 문자열, 참·거짓, 정수를 지원합니다. 문자열은 <code>options</code>로 선택지를 제한할 수 있습니다.</p>
+            <details class="mb-3">
+                <summary>결제 화면 정의 예시</summary>
+                <pre class="mt-2"><code>{
+  "buttonText": {"default": "결제하기"},
+  "showSummary": {"default": true},
+  "layout": {"default": "standard", "options": ["standard", "compact"]}
+}</code></pre>
+            </details>
+            <button type="submit" class="btn btn-primary">기능 등록</button>
+        </form>
+    </section>
+    <section class="prism-panel" aria-labelledby="registered-features">
+        <header class="prism-panel-head"><h3 id="registered-features">등록된 기능 키</h3></header>
+        <p th:if="${features.empty}" class="prism-panel-body mb-0">등록된 기능 키가 없습니다.</p>
+        <div th:each="feature : ${features}" class="prism-panel-body border-bottom">
+            <details>
+                <summary><code th:text="${feature.key}"></code> <span th:text="${feature.description}"></span></summary>
+                <pre class="mt-2 mb-0"><code th:text="${feature.parametersJson}"></code></pre>
+            </details>
+        </div>
+    </section>
+</div>
+</html>

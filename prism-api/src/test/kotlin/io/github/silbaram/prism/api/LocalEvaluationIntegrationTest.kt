@@ -2,7 +2,9 @@ package io.github.silbaram.prism.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.dto.config.ConfigResponse
+import io.github.silbaram.prism.common.rest.dto.config.FEATURE_SETTINGS_HEADER
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
@@ -51,9 +53,10 @@ class LocalEvaluationIntegrationTest {
 
     @AfterEach fun closeHttp() { http.shutdownNow() }
 
-    private fun getConfig(etag: String? = null): HttpResponse<String> {
+    private fun getConfig(etag: String? = null, featureSettings: Boolean = false): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config")).header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef").GET()
         etag?.let { request.header("If-None-Match", it) }
+        if (featureSettings) request.header(FEATURE_SETTINGS_HEADER, "1")
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString())
     }
 
@@ -71,6 +74,36 @@ class LocalEvaluationIntegrationTest {
     private fun conversion(exposure: ClientEvent) = ClientEvent(UUID.randomUUID().toString(), "conversion",
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
+
+    @Test fun `feature settings are negotiated and SDK events retain the real experiment key`() {
+        experiments.save(ExperimentEntity(key = "checkout-copy-v1", description = "", goalEventName = "purchase",
+            status = ExperimentStatus.ACTIVE, featureKey = "checkout.summary").apply {
+            addVariant(VariantEntity(name = "compact", weight = 100, settingsJson = """{"layout":"compact","showSummary":false,"items":2}"""))
+        })
+        assertEquals(listOf("checkout"), mapper.readValue<ConfigResponse>(getConfig().body()).experiments.map { it.key })
+        val capable = getConfig(featureSettings = true)
+        val feature = mapper.readValue<ConfigResponse>(capable.body()).experiments.single { it.featureKey != null }
+        assertEquals("checkout.summary", feature.featureKey)
+        assertEquals(304, getConfig(capable.headers().firstValue("ETag").orElseThrow(), featureSettings = true).statusCode())
+        val remote = http.send(HttpRequest.newBuilder(URI.create("$baseUrl/v1/assign?userId=remote&experimentKey=checkout-copy-v1"))
+            .header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef").GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertNull(mapper.readValue<AssignmentResponse>(remote.body()).variant)
+
+        val options = PrismClientOptions(apiKey = "prism-test-api-key-0123456789abcdef")
+        PrismClient(baseUrl, Duration.ofSeconds(2), options).use { client ->
+            assertNull(client.assign("direct-user", "checkout-copy-v1").variant)
+            val evaluation = client.evaluateFeature("feature-user", "checkout.summary",
+                mapOf("layout" to "standard", "showSummary" to true, "items" to 3))
+            assertEquals("checkout-copy-v1", evaluation.experimentKey)
+            assertEquals(mapOf("layout" to "compact", "showSummary" to false, "items" to 2), evaluation.values)
+            assertEquals(0L, impressions.count())
+            val exposure = requireNotNull(client.recordFeatureExposure(evaluation))
+            assertTrue(client.trackConversion(exposure, "purchase"))
+            assertTrue(client.flush())
+            assertEquals(1L, impressions.count())
+            assertEquals(1L, conversions.count())
+        }
+    }
 
     @Test fun `future JSON fields retain their values and participate in idempotency hashes`() {
         val event = exposure("future").copy(extensions = linkedMapOf("future_meta" to linkedMapOf(

@@ -53,7 +53,8 @@ class ExperimentEntity(
     @Column(name = "layer_key") var layerKey: String? = null,
     @Column(name = "layer_start") var layerStart: Int? = null,
     @Column(name = "layer_end") var layerEnd: Int? = null,
-    @Column(name = "sticky_bucketing", nullable = false) var stickyBucketing: Boolean = false
+    @Column(name = "sticky_bucketing", nullable = false) var stickyBucketing: Boolean = false,
+    @Column(name = "feature_key", length = 100) var featureKey: String? = null
 ) {
     fun addVariant(variant: VariantEntity) {
         variants.add(variant)

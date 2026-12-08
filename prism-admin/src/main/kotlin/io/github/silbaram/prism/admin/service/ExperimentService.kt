@@ -3,11 +3,13 @@ package io.github.silbaram.prism.admin.service
 import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.ExperimentNotFoundException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
+import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.core.model.InvalidVariantWeightsException
 import io.github.silbaram.prism.core.model.validateVariantWeights
 import io.github.silbaram.prism.core.model.validateExperimentIdentities
 import io.github.silbaram.prism.admin.service.dto.ExperimentCreateDto
 import io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto
+import io.github.silbaram.prism.admin.service.dto.VariantDto
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.TargetingRuleEntity
@@ -28,7 +30,8 @@ class ExperimentService(
     private val experimentRepository: ExperimentRepository,
     private val changeRepository: ExperimentChangeRepository,
     private val impressionRepository: ImpressionLogRepository,
-    private val population: PopulationService
+    private val population: PopulationService,
+    private val features: FeatureDefinitionService
 ) {
     private val mapper = jacksonObjectMapper()
 
@@ -42,6 +45,7 @@ class ExperimentService(
         validateOperations(dto.description, dto.trafficAllocation, dto.startsAt, dto.endsAt, dto.guardrailEventNames, dto.goalEventName)
         validateRules(dto.targetingRules.map { it.expression })
 
+        val variants = resolveVariants(dto.featureKey, dto.variants)
         val experiment = ExperimentEntity(
             key = dto.key,
             description = dto.description,
@@ -49,12 +53,11 @@ class ExperimentService(
             status = ExperimentStatus.DRAFT,
             trafficAllocation = dto.trafficAllocation, startsAt = dto.startsAt, endsAt = dto.endsAt,
             guardrailEventNames = dto.guardrailEventNames.toMutableSet(),
-            layerKey = dto.layerKey, layerStart = dto.layerStart, layerEnd = dto.layerEnd, stickyBucketing = dto.stickyBucketing
+            layerKey = dto.layerKey, layerStart = dto.layerStart, layerEnd = dto.layerEnd, stickyBucketing = dto.stickyBucketing,
+            featureKey = dto.featureKey
         )
 
-        dto.variants.forEach { variant ->
-            experiment.addVariant(VariantEntity(name = variant.name, weight = variant.weight))
-        }
+        variants.forEach(experiment::addVariant)
 
         dto.targetingRules
             .filter { it.expression.isNotBlank() }
@@ -85,11 +88,15 @@ class ExperimentService(
         if (experiment.key != dto.key) validateUniqueKey(dto.key)
 
         val rules = dto.targetingRules.map { it.expression }.let { if (locked) it else it.filter(String::isNotBlank) }
+        val variants = resolveVariants(dto.featureKey, dto.variants)
+        val variantsChanged = variantSettings(experiment.variants) != variantSettings(variants)
         if (locked) {
+            require(experiment.featureKey == dto.featureKey && !variantsChanged) {
+                "잠긴 실험의 기능 키와 변형 설정은 변경할 수 없습니다."
+            }
             require(experiment.layerKey == dto.layerKey && experiment.layerStart == dto.layerStart && experiment.layerEnd == dto.layerEnd &&
                 experiment.stickyBucketing == dto.stickyBucketing) { "시작·예약한 실험의 레이어 범위와 배정 유지 정책은 변경할 수 없습니다." }
             require(experiment.key == dto.key && experiment.goalEventName.orEmpty() == dto.goalEventName &&
-                experiment.variants.map { it.name to it.weight } == dto.variants.map { it.name to it.weight } &&
                 experiment.targetingRules.map { it.expression } == rules) {
                 "시작한 실험의 키, 목표 이벤트, 변형 이름·순서·가중치, 타겟팅은 변경할 수 없습니다. 새 실험을 생성하세요."
             }
@@ -103,6 +110,7 @@ class ExperimentService(
         validateTransition(experiment, dto.status)
         validateActivation(dto.status, dto.startsAt, dto.endsAt)
         population.validateLayer(id, dto.layerKey, dto.layerStart, dto.layerEnd)
+        validateFeatureReservation(id, dto.featureKey, dto.status)
 
         experiment.key = dto.key
         experiment.description = dto.description
@@ -112,6 +120,7 @@ class ExperimentService(
         experiment.trafficAllocation = dto.trafficAllocation
         experiment.startsAt = dto.startsAt
         experiment.endsAt = dto.endsAt
+        experiment.featureKey = dto.featureKey
         experiment.layerKey = dto.layerKey
         experiment.layerStart = dto.layerStart
         experiment.layerEnd = dto.layerEnd
@@ -120,11 +129,9 @@ class ExperimentService(
             experiment.guardrailEventNames.clear()
             experiment.guardrailEventNames.addAll(dto.guardrailEventNames)
         }
-        if (experiment.variants.map { it.name to it.weight } != dto.variants.map { it.name to it.weight }) {
+        if (variantsChanged) {
             experiment.variants.clear()
-            dto.variants.forEach { variant ->
-                experiment.addVariant(VariantEntity(name = variant.name, weight = variant.weight))
-            }
+            variants.forEach(experiment::addVariant)
         }
 
         if (experiment.targetingRules.map { it.expression } != rules) {
@@ -184,6 +191,7 @@ class ExperimentService(
         validateWeights(experiment.variants.map { it.weight })
         validateGoal(experiment.goalEventName.orEmpty())
         validateActivation(ExperimentStatus.ACTIVE, experiment.startsAt, experiment.endsAt)
+        validateFeatureReservation(id, experiment.featureKey, ExperimentStatus.ACTIVE)
         validateRules(experiment.targetingRules.map { it.expression })
         validateOperations(experiment.description, experiment.trafficAllocation, experiment.startsAt, experiment.endsAt,
             experiment.guardrailEventNames, experiment.goalEventName.orEmpty())
@@ -241,7 +249,8 @@ class ExperimentService(
         "endsAt" to experiment.endsAt?.toString(), "guardrailEventNames" to experiment.guardrailEventNames.sorted(),
         "layerKey" to experiment.layerKey, "layerStart" to experiment.layerStart, "layerEnd" to experiment.layerEnd,
         "stickyBucketing" to experiment.stickyBucketing,
-        "variants" to experiment.variants.map { linkedMapOf("name" to it.name, "weight" to it.weight) },
+        "featureKey" to experiment.featureKey,
+        "variants" to experiment.variants.map { linkedMapOf("name" to it.name, "weight" to it.weight, "settings" to it.settingsJson) },
         "targetingRules" to experiment.targetingRules.map { it.expression }
     ))
 
@@ -269,12 +278,35 @@ class ExperimentService(
                 validateGoal(experiment.goalEventName.orEmpty())
                 validateOperations(experiment.description, experiment.trafficAllocation, experiment.startsAt, experiment.endsAt,
                     experiment.guardrailEventNames, experiment.goalEventName.orEmpty())
+                validateFeatureReservation(id, experiment.featureKey, ExperimentStatus.ACTIVE)
                 experiment.status = ExperimentStatus.ACTIVE
             }
             else -> return
         }
         experiment.configurationLocked = true
         saveWithHistory(experiment, "SCHEDULE", before, "system:scheduler")
+    }
+
+    private fun resolveVariants(featureKey: String?, variants: List<VariantDto>): List<VariantEntity> {
+        val schema = featureKey?.let(features::fields)
+        require(schema != null || variants.all { it.settingsJson.isBlank() }) { "변형 설정을 입력하려면 기능 키를 선택하세요." }
+        return variants.map { variant ->
+            VariantEntity(name = variant.name, weight = variant.weight,
+                settingsJson = schema?.let { FeatureSettings.write(FeatureSettings.resolve(it, variant.settingsJson)) })
+        }
+    }
+
+    private fun variantSettings(variants: List<VariantEntity>) = variants.map { Triple(it.name, it.weight, it.settingsJson) }
+
+    private fun validateFeatureReservation(id: Long, featureKey: String?, status: ExperimentStatus) {
+        if (featureKey == null || status !in reservingStatuses) return
+        require(!experimentRepository.existsByFeatureKeyAndStatusInAndIdNot(featureKey, reservingStatuses, id)) {
+            "이 기능 키에 진행 중이거나 예약된 실험이 있습니다. 해당 실험을 일시중지하거나 종료한 뒤 다시 시도하세요."
+        }
+    }
+
+    private companion object {
+        val reservingStatuses = setOf(ExperimentStatus.ACTIVE, ExperimentStatus.SCHEDULED)
     }
 
     private fun currentActor(): String = org.springframework.security.core.context.SecurityContextHolder.getContext()

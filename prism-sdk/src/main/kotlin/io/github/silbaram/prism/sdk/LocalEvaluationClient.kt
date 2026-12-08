@@ -6,6 +6,9 @@ import com.github.benmanes.caffeine.cache.Caffeine
 import io.github.silbaram.prism.common.rest.ResponseCode
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.dto.config.ConfigResponse
+import io.github.silbaram.prism.common.rest.dto.config.ExperimentConfig
+import io.github.silbaram.prism.common.rest.dto.config.FEATURE_SETTINGS_HEADER
+import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.core.model.Experiment
 import io.github.silbaram.prism.core.model.Variant
@@ -36,7 +39,8 @@ internal class LocalEvaluationClient(
 ) : AutoCloseable {
     private data class Snapshot(val version: String, val etag: String?, val experiments: Map<String, Experiment>,
                                 val holdout: io.github.silbaram.prism.core.model.HoldoutPolicy, val revision: Long, val holdoutConfigured: Boolean,
-                                val targetingErrors: Map<String, String>, val confirmedAt: Instant, val confirmedAtNanos: Long)
+                                val targetingErrors: Map<String, String>, val features: Map<String, ExperimentConfig>,
+                                val featureExperimentKeys: Set<String>, val confirmedAt: Instant, val confirmedAtNanos: Long)
     private data class Key(val userId: String, val experimentKey: String)
     private data class CachedExposure(val event: ClientEvent, val cachedAt: Long = System.nanoTime())
     private sealed interface ExposureAdmission {
@@ -106,7 +110,7 @@ internal class LocalEvaluationClient(
         if (closed.get()) return false
         synchronized(refreshLock) { configAttemptAt = clock.instant() }
         try {
-            val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config")).timeout(timeout).GET()
+            val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config")).header(FEATURE_SETTINGS_HEADER, "1").timeout(timeout).GET()
             val requestedState = snapshot.get()
             requestedState?.etag?.let { request.header("If-None-Match", it) }
             val response = send(request.build())
@@ -185,8 +189,12 @@ internal class LocalEvaluationClient(
             require(ranges.zipWithNext().all { (left, right) -> left.end <= right.start }) { "Overlapping layer allocations" }
         }
         supportedDefinitions.replaceAll { key, previous -> definitions[key] ?: previous }
+        val features = config.experiments.filter { it.featureKey?.let(FeatureSettings::validKey) == true }
+            .groupBy { requireNotNull(it.featureKey) }
+            .mapNotNull { (key, candidates) -> candidates.singleOrNull()?.let { key to it } }.toMap()
+        val featureExperimentKeys = config.experiments.filter { it.featureKey != null }.mapTo(mutableSetOf()) { it.key }
         snapshot.set(Snapshot(config.version, etag, definitions, holdout, config.revision, config.holdout.configured,
-            targetingErrors, clock.instant(), ticker()))
+            targetingErrors, features, featureExperimentKeys, clock.instant(), ticker()))
         configSyncResult = ConfigSyncResult.SUCCESS
         configFailureCount = 0
         initialized.countDown()
@@ -196,12 +204,21 @@ internal class LocalEvaluationClient(
     /** Pure evaluation; does not send or enqueue an exposure. */
     fun evaluate(userId: String, experimentKey: String, attributes: Map<String, Any>, supportedVariants: Set<String>? = null): AssignmentResponse {
         if (closed.get() || !validIdentity(userId) || !validIdentity(experimentKey)) return failed(userId, experimentKey)
+        val state = awaitSnapshot() ?: return failed(userId, experimentKey)
+        if (experimentKey in state.featureExperimentKeys) return failed(userId, experimentKey)
+        return evaluate(userId, experimentKey, attributes, supportedVariants, state)
+    }
+
+    private fun awaitSnapshot(): Snapshot? {
         if (snapshot.get() == null) {
             try { initialized.await(options.initializationTimeout.toMillis(), TimeUnit.MILLISECONDS) }
-            catch (_: InterruptedException) { Thread.currentThread().interrupt(); return failed(userId, experimentKey) }
+            catch (_: InterruptedException) { Thread.currentThread().interrupt(); return null }
         }
-        if (closed.get()) return failed(userId, experimentKey)
-        val state = snapshot.get() ?: return failed(userId, experimentKey)
+        return snapshot.get()?.takeUnless { closed.get() }
+    }
+
+    private fun evaluate(userId: String, experimentKey: String, attributes: Map<String, Any>,
+                         supportedVariants: Set<String>?, state: Snapshot): AssignmentResponse {
         if (rejectStale(state)) return failed(userId, experimentKey, SdkResponseCode.STALE_CONFIGURATION)
         if (experimentKey in state.targetingErrors)
             return failed(userId, experimentKey, SdkResponseCode.TARGETING_CONFIGURATION_REJECTED)
@@ -223,6 +240,26 @@ internal class LocalEvaluationClient(
             return failed(userId, experimentKey)
         val code = if (variant == null) ResponseCode.EXPERIMENT_NOT_FOUND else ResponseCode.SUCCESS
         return AssignmentResponse(userId, experimentKey, variant?.name, code.code, code.message, state.version)
+    }
+
+    fun evaluateFeature(userId: String, featureKey: String, defaults: Map<String, Any>,
+                        attributes: Map<String, Any>): FeatureEvaluation {
+        fun fallback() = FeatureEvaluation(defaults, null)
+        if (closed.get() || !validIdentity(userId) || !FeatureSettings.validKey(featureKey)) return fallback()
+        val state = awaitSnapshot() ?: return fallback()
+        val definition = state.features[featureKey] ?: return fallback()
+        val assignment = evaluate(userId, definition.key, attributes, null, state)
+        val settings = definition.variants.firstOrNull { it.name == assignment.variant }?.settings ?: return fallback()
+        if (settings.keys != defaults.keys || settings.any { (key, value) ->
+                value !is String && value !is Boolean && value !is Int || defaults[key]?.javaClass != value.javaClass
+            }) return fallback()
+        return FeatureEvaluation(settings, assignment)
+    }
+
+    fun recordFeatureExposure(evaluation: FeatureEvaluation, analysis: ExposureAnalysisContext?): AssignmentResponse? {
+        val assignment = evaluation.assignment ?: return null
+        val recorded = enqueueExposure(assignment, analysis) as? ExposureAdmission.Recorded ?: return null
+        return assignment.copy(configVersion = recorded.event.configVersion, exposureEventId = recorded.event.eventId)
     }
 
     fun assign(userId: String, experimentKey: String, attributes: Map<String, Any>, analysis: ExposureAnalysisContext? = null,

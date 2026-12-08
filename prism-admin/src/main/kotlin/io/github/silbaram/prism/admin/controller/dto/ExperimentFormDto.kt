@@ -19,12 +19,14 @@ data class ExperimentFormDto(
     val endsAt: String = "",
     val guardrailEvents: String = "",
     val layerKey: String = "", val layerStart: Int? = null, val layerEnd: Int? = null,
-    val stickyBucketing: Boolean = false
+    val stickyBucketing: Boolean = false,
+    val featureKey: String = ""
 )
 
 data class VariantFormDto(
     val name: String = "",
-    val weight: Int = 0
+    val weight: Int = 0,
+    val settingsJson: String = ""
 )
 
 data class TargetingRuleFormDto(

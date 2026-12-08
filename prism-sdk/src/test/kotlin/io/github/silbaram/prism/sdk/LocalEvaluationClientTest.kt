@@ -97,6 +97,40 @@ class LocalEvaluationClientTest {
     }
 
     @Test
+    fun `a stable feature switches runs and falls back without recording exposure`() {
+        val arm = VariantConfig("A", 100, mapOf("layout" to "compact"))
+        val definition = ExperimentConfig("layout-v1", "ACTIVE", listOf(arm), featureKey = "checkout.summary")
+        config.set(ConfigResponse("a".repeat(64), listOf(definition)))
+        create()
+        val defaults = mapOf("layout" to "default")
+        val original = client.evaluateFeature("user", "checkout.summary", defaults)
+        assertEquals("layout-v1", original.experimentKey)
+        assertEquals(mapOf("layout" to "compact"), original.values)
+        assertEquals(0, client.pendingEventCount)
+        val recorded = requireNotNull(client.recordFeatureExposure(original))
+
+        config.set(ConfigResponse("b".repeat(64), listOf(definition.copy(key = "layout-v2",
+            variants = listOf(arm.copy(settings = mapOf("layout" to "wide")))))))
+        assertTrue(client.refreshConfig())
+        val next = client.evaluateFeature("user", "checkout.summary", defaults)
+        assertEquals("layout-v2", next.experimentKey)
+        assertEquals(mapOf("layout" to "wide"), next.values)
+        assertTrue(client.trackConversion(recorded, "purchase"))
+
+        val unexpected = client.evaluateFeature("user", "checkout.summary", mapOf("layout" to false))
+        assertEquals(mapOf("layout" to false), unexpected.values)
+        assertNull(client.recordFeatureExposure(unexpected))
+        config.set(ConfigResponse("c".repeat(64), emptyList()))
+        assertTrue(client.refreshConfig())
+        assertNull(client.evaluateFeature("user", "checkout.summary", defaults).experimentKey)
+        assertTrue(client.flush())
+        val events = eventRequests.flatMap { it.events }
+        assertEquals(listOf("exposure", "conversion"), events.map { it.type })
+        assertTrue(events.all { it.experimentKey == "layout-v1" })
+        assertEquals(events.first().eventId, events.last().exposureEventId)
+    }
+
+    @Test
     fun `complete registry preserves normal SDK targeting analysis and deferred exposure`() {
         create()
         // The registry is complete even though this user lacks required targeting attributes.

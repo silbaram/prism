@@ -23,6 +23,8 @@ interface ExperimentRepository : JpaRepository<ExperimentEntity, Long> {
     @Query("SELECT DISTINCT g FROM ExperimentEntity e JOIN e.guardrailEventNames g WHERE g LIKE :pattern ESCAPE '!' ORDER BY g")
     fun findGuardrailNames(pattern: String, pageable: Pageable): List<String>
 
+    fun existsByFeatureKeyAndStatusInAndIdNot(featureKey: String, statuses: Set<ExperimentStatus>, id: Long): Boolean
+
     fun findAllByLayerKey(layerKey: String): List<ExperimentEntity>
     @Query("SELECT e.id FROM ExperimentEntity e WHERE (e.status = 'SCHEDULED' AND e.startsAt <= :now) OR " +
         "(e.status IN ('SCHEDULED', 'ACTIVE', 'PAUSED') AND e.endsAt <= :now)")

@@ -53,6 +53,65 @@ class SdkGuideService {
         """.trimIndent())
     }
 
+    fun featureExamples(featureKey: String, eventName: String, defaults: Map<String, Any>): SdkCodeExamples {
+        fun value(value: Any, kotlin: Boolean) = if (value is String) literal(value, kotlin) else value.toString()
+        val javaDefaults = defaults.entries.joinToString(", ") { (key, default) ->
+            "Map.entry(${literal(key, false)}, ${value(default, false)})"
+        }
+        val kotlinDefaults = defaults.entries.joinToString(", ") { (key, default) ->
+            "${literal(key, true)} to ${value(default, true)}"
+        }
+        return SdkCodeExamples("""
+            import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse;
+            import io.github.silbaram.prism.sdk.FeatureEvaluation;
+            import io.github.silbaram.prism.sdk.PrismClient;
+            import org.springframework.stereotype.Service;
+            import java.util.Map;
+
+            @Service
+            public class FeatureTracking {
+                private final PrismClient prism;
+
+                public FeatureTracking(PrismClient prism) {
+                    this.prism = prism;
+                }
+
+                public FeatureEvaluation prepare(String userId, Map<String, Object> attributes) {
+                    return prism.evaluateFeature(userId, ${literal(featureKey, false)}, Map.ofEntries($javaDefaults), attributes);
+                }
+
+                // evaluation.getValues()를 실제로 사용한 뒤 호출합니다.
+                public AssignmentResponse exposed(FeatureEvaluation evaluation) {
+                    return prism.recordFeatureExposure(evaluation);
+                }
+
+                // 결제 등 성공 이벤트에 앞서 반환된 노출 참조를 전달하세요.
+                public boolean recordEvent(AssignmentResponse exposure) {
+                    return exposure != null && prism.trackConversion(exposure, ${literal(eventName, false)});
+                }
+            }
+        """.trimIndent(), """
+            import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
+            import io.github.silbaram.prism.sdk.FeatureEvaluation
+            import io.github.silbaram.prism.sdk.PrismClient
+            import org.springframework.stereotype.Service
+
+            @Service
+            class FeatureTracking(private val prism: PrismClient) {
+                fun prepare(userId: String, attributes: Map<String, Any> = emptyMap()): FeatureEvaluation =
+                    prism.evaluateFeature(userId, ${literal(featureKey, true)}, mapOf($kotlinDefaults), attributes)
+
+                // evaluation.values를 실제로 사용한 뒤 호출합니다.
+                fun exposed(evaluation: FeatureEvaluation): AssignmentResponse? =
+                    prism.recordFeatureExposure(evaluation)
+
+                // 업무 처리 성공과 트랜잭션 커밋 후 호출합니다.
+                fun recordEvent(exposure: AssignmentResponse?): Boolean =
+                    exposure?.let { prism.trackConversion(it, ${literal(eventName, true)}) } ?: false
+            }
+        """.trimIndent())
+    }
+
     // HTML escaping alone cannot prevent a copied value from becoming executable source code.
     private fun literal(value: String, kotlin: Boolean): String = buildString {
         append('"')
