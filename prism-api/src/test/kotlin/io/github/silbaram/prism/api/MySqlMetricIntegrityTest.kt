@@ -5,7 +5,10 @@ import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConver
 import io.github.silbaram.prism.api.conversion.application.service.TrackConversionService
 import io.github.silbaram.prism.api.conversion.application.port.out.LoadImpressionPort
 import io.github.silbaram.prism.api.event.EventIngestionService
+import io.github.silbaram.prism.api.qa.QaPreviewService
 import io.github.silbaram.prism.common.rest.dto.event.*
+import io.github.silbaram.prism.common.rest.dto.qa.QaConversionRequest
+import io.github.silbaram.prism.common.rest.dto.qa.QaPreviewRequest
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import org.junit.jupiter.api.Assertions.*
@@ -82,6 +85,8 @@ class MySqlMetricIntegrityTest {
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/039_sample_design.sql"))
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/040_qa_assignments.sql"))
                         ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/041_feature_settings.sql"))
+                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/042_qa_exposures.sql"))
+                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/043_experiment_page_views.sql"))
                         assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM analysis_plans WHERE sample_design_json IS NULL AND control_variant = 'A'"))
                         assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM pipeline_outbox WHERE id = 'historical' AND created_at IS NULL"))
                         connection.createStatement().use { it.executeUpdate("DELETE FROM pipeline_outbox WHERE id = 'historical'") }
@@ -139,7 +144,11 @@ class MySqlMetricIntegrityTest {
                     val changes = context.getBean(ExperimentChangeRepository::class.java)
                     val definitions = context.getBean(EventDefinitionRepository::class.java)
                     val qaAssignments = context.getBean(QaAssignmentRepository::class.java)
-                    val qaExperiment = experiments.save(ExperimentEntity(key = "native-qa", description = ""))
+                    val qaPreview = context.getBean(QaPreviewService::class.java)
+                    val qaExposures = context.getBean(QaExposureRepository::class.java)
+                    val qaExperiment = experiments.save(ExperimentEntity(key = "native-qa", description = "", goalEventName = "purchase").apply {
+                        addVariant(VariantEntity(name = "B", weight = 100))
+                    })
                     val qaExpiry = LocalDateTime.parse("2040-01-02T03:04:05.123456")
                     val qaUsers = listOf("Qa", "qa", "qa ", "qá", "테스트")
                     qaAssignments.saveAllAndFlush(qaUsers.map { user ->
@@ -150,8 +159,46 @@ class MySqlMetricIntegrityTest {
                         assertEquals(user, stored.userId)
                         assertEquals(qaExpiry, stored.expiresAt)
                     }
+                    val preview = qaPreview.preview(QaPreviewRequest("Qa", qaExperiment.key))
+                    qaPreview.recordExposure(preview.exposure)
+                    qaPreview.recordConversion(QaConversionRequest(qaExperiment.key, preview.exposure.id, "purchase"))
+                    val latest = qaPreview.preview(QaPreviewRequest("qa ", qaExperiment.key))
+                    qaPreview.recordExposure(latest.exposure)
+                    val qaNow = LocalDateTime.now(ZoneOffset.UTC)
+                    val qaId = requireNotNull(qaExperiment.id)
+                    val exposedAt = qaExposures.findById(latest.exposure.id).orElseThrow().exposedAt
+                    val convertedAt = qaExposures.findById(preview.exposure.id).orElseThrow().convertedAt
+                    assertNotNull(convertedAt)
+                    assertEquals(listOf(QaVariantAssignmentCount("B", 5)), qaAssignments.countActiveByVariant(qaId, qaNow, listOf("A", "B")))
+                    assertTrue(qaAssignments.countActiveByVariant(qaId, qaExpiry, listOf("B")).isEmpty())
+                    assertEquals(listOf(QaVariantEvidence("B", exposedAt, convertedAt, convertedAt)),
+                        qaExposures.findCurrentEvidence(qaId, "purchase", qaNow.minusDays(1), qaNow))
+                    assertEquals(listOf(QaVariantEvidence("B", exposedAt, null, null)),
+                        qaExposures.findCurrentEvidence(qaId, "Purchase", qaNow.minusDays(1), qaNow))
+                    assertTrue(qaExposures.findCurrentEvidence(qaId, "purchase", qaNow.plusDays(1), qaNow.plusDays(2)).isEmpty())
+                    val delayedAt = qaNow.withNano(0).plusMinutes(1)
+                    val oldAssignment = qaAssignments.findById(preview.exposure.assignmentId).orElseThrow()
+                    qaExposures.save(QaExposureEntity(UUID.randomUUID().toString(), oldAssignment, preview.exposure.assignmentVersion,
+                        qaExperiment.variants.single(), "purchase", delayedAt.minusDays(31), delayedAt))
+                    assertEquals(listOf(QaVariantEvidence("B", exposedAt, delayedAt, convertedAt)),
+                        qaExposures.findCurrentEvidence(qaId, "purchase", delayedAt.minusDays(30), delayedAt))
+                    assertEquals(listOf(QaVariantEvidence("B", null, delayedAt, null)),
+                        qaExposures.findCurrentEvidence(qaId, "purchase", delayedAt, delayedAt))
                     experiments.delete(qaExperiment)
                     assertEquals(0L, qaAssignments.count())
+                    assertEquals(0L, qaExposures.count())
+                    val pages = context.getBean(PageViewRepository::class.java)
+                    val pageExposure = impressions.save(ImpressionLogEntity(experimentKey = "native-pages", variant = "A", userId = "Visitor"))
+                    val pageTime = LocalDateTime.parse("2026-10-02T03:04:05.123456")
+                    pages.saveAndFlush(PageViewEntity(impressionId = requireNotNull(pageExposure.id), experimentKey = "native-pages",
+                        variant = "A", userId = "Visitor", sessionId = UUID.randomUUID().toString(), occurredAt = pageTime, path = "/cart"))
+                    val limit = org.springframework.data.domain.PageRequest.ofSize(10)
+                    assertEquals(pageTime, pages.readWindow("native-pages", pageTime, pageTime.plusSeconds(1), "A", "Visitor", limit)
+                        .single().occurredAt)
+                    assertTrue(pages.readWindow("native-pages", pageTime, pageTime.plusSeconds(1), "A", "visitor", limit).isEmpty())
+                    assertTrue(pages.readWindow("native-pages", pageTime.minusSeconds(1), pageTime, null, null, limit).isEmpty())
+                    impressions.delete(pageExposure)
+                    assertEquals(0L, pages.count())
                     val exactEvents = listOf("catalog-event", "Catalog-event", "catalog-event ", "catalog_%!")
                     definitions.saveAllAndFlush(exactEvents.map { EventDefinitionEntity(name = it, description = "catalog") })
                     assertEquals(exactEvents.toSet(), definitions.findAll().map { it.name }.toSet())

@@ -7,10 +7,13 @@ import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentAiClient
+import io.github.silbaram.prism.admin.service.ExperimentPreflightService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.ExperimentService
+import io.github.silbaram.prism.admin.service.PreflightAdviceService
 import io.github.silbaram.prism.admin.service.ResultExplanationService
 import io.github.silbaram.prism.admin.service.SampleProgressService
+import io.github.silbaram.prism.admin.service.SavedPreflightAdvice
 import io.github.silbaram.prism.admin.service.dto.ExperimentCreateDto
 import io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto
 import io.github.silbaram.prism.admin.service.dto.TargetingRuleDto
@@ -28,7 +31,10 @@ import jakarta.validation.Valid
 import org.springframework.validation.BindingResult
 import org.springframework.web.servlet.ModelAndView
 import org.springframework.web.servlet.mvc.support.RedirectAttributes
+import org.springframework.web.servlet.view.RedirectView
 import org.springframework.web.bind.MethodArgumentNotValidException
+
+private const val PREFLIGHT_ADVICE = "prism.preflightAdvice"
 
 @Controller
 @RequestMapping("/admin/experiments")
@@ -38,7 +44,9 @@ class AdminExperimentController(
     private val sampleProgress: SampleProgressService,
     private val resultExplanation: ResultExplanationService,
     private val ai: ExperimentAiClient,
-    private val features: FeatureDefinitionService
+    private val features: FeatureDefinitionService,
+    private val preflight: ExperimentPreflightService,
+    private val preflightAdvice: PreflightAdviceService
 ) {
 
     @ModelAttribute("aiProvider")
@@ -250,6 +258,28 @@ class AdminExperimentController(
         redirect.addFlashAttribute("explanation", resultExplanation.explain(stats, sampleProgress.get(id),
             experiment.guardrailEventNames.isNotEmpty()))
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#experiment-explanation"
+    }
+
+    @GetMapping("/{id}/preflight")
+    fun preflightPage(@PathVariable id: Long, request: HttpServletRequest, model: Model): String {
+        val report = preflight.inspect(id)
+        model.addAttribute("report", report)
+        model.addAttribute("experiment", report.experiment)
+        model.addAttribute("canPrioritize", preflightAdvice.configured && report.pending.size > 1)
+        val saved = request.getSession(false)?.getAttribute(PREFLIGHT_ADVICE) as? SavedPreflightAdvice
+        model.addAttribute("advice", saved?.restore(id, report))
+        return "experiment/preflight"
+    }
+
+    @PostMapping("/{id}/preflight")
+    fun explainPreflight(@PathVariable id: Long, request: HttpServletRequest): RedirectView {
+        val advice = preflightAdvice.recommend(id, preflight.inspect(id))
+        request.getSession().setAttribute(PREFLIGHT_ADVICE, advice)
+        val url = listContext(request).keepList("/admin/experiments/$id/preflight") + "#preflight-advice-title"
+        return RedirectView(url, true).apply {
+            setStatusCode(HttpStatus.SEE_OTHER)
+            setExposeModelAttributes(false)
+        }
     }
 
     // 7. 실험 상세 페이지

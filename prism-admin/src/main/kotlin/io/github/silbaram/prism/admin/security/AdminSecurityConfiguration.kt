@@ -40,7 +40,7 @@ class AdminSecurityConfiguration {
             it.requestMatchers("/login", "/error").permitAll()
                 .requestMatchers(HttpMethod.GET, "/css/admin.css").permitAll()
                 .requestMatchers(HttpMethod.GET, "/admin/experiments/new", "/admin/experiments/*/edit",
-                    "/admin/experiments/*/end").hasRole("ADMIN")
+                    "/admin/experiments/*/end", "/admin/experiments/*/preflight").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/admin/experiments/*/funnels/new", "/admin/experiments/*/funnels/*/edit",
                     "/admin/experiments/*/funnels/*/copy").hasRole("ADMIN")
                 .requestMatchers("/admin/experiments/*/qa", "/admin/experiments/*/qa/**").hasRole("ADMIN")

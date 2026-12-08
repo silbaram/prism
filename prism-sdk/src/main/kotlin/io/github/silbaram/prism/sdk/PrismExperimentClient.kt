@@ -6,6 +6,7 @@ import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import org.slf4j.LoggerFactory
 import java.time.Duration
 import io.github.silbaram.prism.common.rest.dto.event.ExposureAnalysisContext
+import io.github.silbaram.prism.common.rest.dto.event.PageViewContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 
@@ -91,9 +92,14 @@ class PrismExperimentClient @JvmOverloads constructor(
 
     /** Local mode preserves this outcome's exposure ID, including after reassignments or across instances. */
     fun track(outcome: AssignmentOutcome, eventName: String): Boolean = trackSafely(outcome) {
-        prismClient.trackConversion(AssignmentResponse(outcome.userId, outcome.experimentKey, outcome.variant,
-            outcome.resultCode, outcome.resultMessage, outcome.configVersion, outcome.exposureEventId), eventName)
+        prismClient.trackConversion(outcome.toResponse(), eventName)
     }
+
+    fun trackPageView(outcome: AssignmentOutcome, page: PageViewContext): Boolean =
+        outcome.assigned && prismClient.trackPageView(outcome.toResponse(), page)
+
+    private fun AssignmentOutcome.toResponse() =
+        AssignmentResponse(userId, experimentKey, variant, resultCode, resultMessage, configVersion, exposureEventId)
 
     private fun trackSafely(outcome: AssignmentOutcome, send: () -> Boolean): Boolean {
         if (!outcome.assigned || outcome.variant.isNullOrBlank() || outcome.resultCode != ResponseCode.SUCCESS.code) return false

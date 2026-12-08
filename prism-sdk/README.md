@@ -113,6 +113,28 @@ val client = PrismClient(
 
 성공한 노출 참조는 최대 10,000개 캐시하며, 기본 TTL은 30초입니다. `PrismExperimentClient`의 `assignmentCacheTtl`은 내부 노출 참조 조회에도 적용됩니다. `PrismClient`를 직접 사용하면 `getAssignment`와 `trackConversion`의 `exposureCacheTtl` 인자로 조정할 수 있습니다. TTL이 0이면 서버에서 매번 조회합니다. 단, 같은 client에서 아직 전송 중인 로컬 노출은 TTL·캐시 퇴출과 관계없이 ACK까지 보존하여 전환을 연결합니다. `assignmentCacheMaximumSize`는 래퍼 캐시 크기이며, 평가 결과를 캐시해 설정 변경을 무시하는 기능은 아닙니다. 동시 조회는 진행 중인 요청을 공유하고, HTTP 조회 중에도 로컬 할당은 진행할 수 있습니다.
 
+## 세션 페이지뷰
+
+실험 경험을 실제로 표시하고 얻은 LOCAL 노출 참조를 사용해 페이지 이동을 기록합니다. 아래 예제에서 분석용 UUID와 진입 정보는 서비스를 방문한 시점에 확보한 값입니다.
+
+```kotlin
+val page = PageViewContext(
+    sessionId = analyticsSessionId,
+    path = "/products/{productId}",
+    entryPath = "/products",
+    referrerHost = "search.example",
+    utmSource = "search",
+    utmMedium = "cpc",
+    utmCampaign = "spring"
+)
+prism.trackPageView(exposure, page)
+```
+
+- `PageViewContext`는 `io.github.silbaram.prism.common.rest.dto.event`에 있습니다. 기존 포트가 `AssignmentOutcome`을 반환하면 `PrismExperimentClient.trackPageView(outcome, page)`를 사용합니다.
+- 같은 방문에서는 별도로 발급한 분석용 UUID를 사용하고, 30분 이상 활동이 없다가 다시 방문하면 새 UUID를 발급합니다. 최초 방문 전에 확보한 진입 경로와 UTM 정보는 해당 방문의 페이지뷰에 유지합니다.
+- `path`와 `entryPath`는 `/products/{productId}` 같은 애플리케이션 경로를 사용합니다. 쿼리 문자열·프래그먼트·로그인 세션 키 대신 경로 템플릿과 참조 호스트를 전달하세요.
+- `true`는 SDK 큐에 들어갔음을 뜻합니다. API와 Admin을 함께 업데이트한 뒤 **세션 경로 분석**에서 수집을 확인합니다. 브라우저에서 페이지 이동을 감지해야 하는 서비스는 서버 연동으로 전달합니다.
+
 ## 기존 원격 모드
 
 ```kotlin

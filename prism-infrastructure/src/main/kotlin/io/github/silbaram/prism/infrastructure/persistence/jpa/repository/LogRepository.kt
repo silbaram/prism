@@ -47,6 +47,10 @@ interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
         ATTRIBUTED_CONVERSION + " AND c.eventName IN :names GROUP BY c.eventName")
     fun observeEventNames(names: Collection<String>): List<EventObservationRow>
 
+    @Query("SELECT MAX(c.timestamp) FROM ConversionLogEntity c WHERE c.eventName = :eventName AND c.timestamp <= :asOf AND " +
+        ATTRIBUTED_CONVERSION)
+    fun lastAttributedEventAt(eventName: String, asOf: LocalDateTime): LocalDateTime?
+
     @Query("SELECT new io.github.silbaram.prism.infrastructure.persistence.jpa.repository.EventMetricRow(" +
         "c.eventName, c.variant, COUNT(DISTINCT c.userId), COUNT(c), MAX(c.timestamp)) FROM ConversionLogEntity c WHERE " +
         ELIGIBLE_CONVERSION + " AND (:eventName IS NULL OR c.eventName = :eventName) GROUP BY c.eventName, c.variant ORDER BY c.eventName, c.variant")

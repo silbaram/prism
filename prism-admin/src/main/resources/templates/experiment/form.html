@@ -138,6 +138,9 @@
                     <div th:if="${experiment.id != null and experiment.status.name() != 'ENDED'}" class="form-text">
                         <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">실험 상세</a>에서 종료할 수 있습니다.
                     </div>
+                    <div th:if="${experiment.id != null and (experiment.status.name() == 'DRAFT' or experiment.status.name() == 'SCHEDULED')}" class="form-text">
+                        <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/preflight')}}">실험 시작 전 점검</a>에서 저장된 설정을 확인할 수 있습니다.
+                    </div>
                     <div th:if="${experiment.id == null}">
                         <p class="form-label">상태</p>
                         <input type="hidden" name="status" value="DRAFT">

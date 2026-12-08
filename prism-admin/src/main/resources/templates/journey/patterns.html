@@ -56,6 +56,7 @@
     <p th:if="${report.groups.empty}">조건에 맞는 변형 또는 경로가 없습니다.</p>
     <p class="small text-muted">한 번에 이벤트 200,000건·서로 다른 경로 5,000개까지 집계합니다. 한도를 넘으면 기간이나 변형을 좁혀 다시 조회하세요. 부분 집계는 표시하지 않습니다.</p>
     <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id},from=${query.from},until=${query.until},variant=${query.variant})}">사용자 여정 목록</a>
+    <a class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/journeys/sessions(id=${experiment.id},variant=${query.variant})}">세션 경로 분석</a>
 </div>
 </th:block>
 </html>

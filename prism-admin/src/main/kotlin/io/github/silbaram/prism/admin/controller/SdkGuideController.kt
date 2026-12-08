@@ -4,6 +4,7 @@ import io.github.silbaram.prism.admin.exception.requireValidInput as require
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.SdkGuideService
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import org.springframework.boot.info.BuildProperties
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -27,6 +28,9 @@ class SdkGuideController(private val experiments: ExperimentService, private val
             else guide.featureExamples(feature, event, features.fields(feature).mapValues { it.value.defaultValue })
         }
         model.addAttribute("examples", examples)
+        if (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) {
+            model.addAttribute("qaExample", guide.qaExample(experiment.key, experiment.goalEventName))
+        }
         return "experiment/integration"
     }
 }

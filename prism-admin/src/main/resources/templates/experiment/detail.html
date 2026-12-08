@@ -11,6 +11,9 @@
             <p th:if="${!#strings.isEmpty(experiment.description)}" th:text="${experiment.description}"></p>
         </div>
         <div class="prism-action-group">
+            <a th:if="${canManageExperiments and (experiment.status.name() == 'DRAFT' or experiment.status.name() == 'SCHEDULED')}"
+               th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/preflight')}}"
+               class="btn btn-outline-primary">실험 시작 전 점검</a>
             <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}"
                class="btn btn-outline-secondary">QA 배정</a>
             <a th:if="${canManageExperiments}" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit')}}"
@@ -41,6 +44,7 @@
         <a th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}">저장된 퍼널</a>
         <a th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id})}">사용자 여정 보기</a>
         <a th:href="@{/admin/experiments/{id}/journeys/patterns(id=${experiment.id})}">경로 패턴 보기</a>
+        <a th:href="@{/admin/experiments/{id}/journeys/sessions(id=${experiment.id})}">세션 경로 분석</a>
         <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">SDK 적용 가이드</a>
     </nav>
 

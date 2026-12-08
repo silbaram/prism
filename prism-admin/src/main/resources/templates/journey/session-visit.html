@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<details th:fragment="details(visit, experiment, query)" class="prism-session-sample">
+    <summary>
+        <span><code th:text="${visit.variant}"></code> <strong th:text="${visit.userId}"></strong></span>
+        <span th:text="${visit.source.acquisition.label}"></span>
+        <span th:text="${visit.ended ? (visit.last.ambiguous ? '종료 후보' : '종료 추정') : '관측 중'}"></span>
+        <time th:datetime="${visit.firstAt.toString() + 'Z'}"
+              th:text="${#temporals.format(visit.firstAt, 'yyyy-MM-dd HH:mm') + ' UTC'}"></time>
+    </summary>
+    <div class="prism-session-sample-body">
+        <p th:text="${(visit.entry.ambiguous ? '진입 후보 ' : '진입 ') + visit.entry.label + ' · 마지막 ' + visit.last.label + ' · 페이지뷰 ' + visit.pageCount + '건 · 관측 ' + visit.observedSeconds + '초'}"></p>
+        <p th:if="${visit.source.referrerHost != null}" th:text="${'참조 도메인 ' + visit.source.referrerHost}"></p>
+        <ol class="prism-visit-flow">
+            <li th:each="step : ${visit.timeline}">
+                <span class="prism-session-stop">
+                    <small th:if="${step.simultaneous}">동일 시각</small>
+                    <code th:each="path : ${step.paths}" th:text="${path}"></code>
+                </span>
+                <time th:datetime="${step.occurredAt.toString() + 'Z'}" th:text="${#temporals.format(step.occurredAt, 'yyyy-MM-dd HH:mm:ss') + ' UTC'}"></time>
+            </li>
+        </ol>
+        <p th:if="${visit.morePageViews}" class="prism-session-note">처음 기록된 페이지뷰 40건을 표시합니다.</p>
+        <a th:href="@{/admin/experiments/{id}/journeys/user(id=${experiment.id},userId=${visit.userId},variant=${visit.variant},from=${query.from},until=${query.until})}">이 사용자의 이벤트 여정 보기</a>
+    </div>
+</details>
+</html>

@@ -419,19 +419,36 @@ internal class LocalEvaluationClient(
 
     /** An explicit reference can cross process boundaries even before the exposure batch arrives. */
     fun trackConversion(assignment: AssignmentResponse, eventName: String, supportedVariants: Set<String>? = null): Boolean {
-        if (hasTargetingError(assignment.experimentKey)) return false
-        val id = assignment.exposureEventId ?: return false
-        val version = assignment.configVersion ?: return false
-        val variant = assignment.variant ?: return false
-        if (supportedVariants != null && variant !in supportedVariants) return false
-        if (assignment.resultCode != ResponseCode.SUCCESS.code || !validIdentity(eventName) ||
-            !listOf(assignment.userId, assignment.experimentKey, variant).all(::validIdentity) ||
-            !version.matches(Regex("[0-9a-f]{64}")) || !canonicalUuid(id)) return false
-        val exposure = ClientEvent(id, "exposure", assignment.userId, assignment.experimentKey,
-            variant, Instant.now().toString(), version)
+        if (!validIdentity(eventName)) return false
+        val exposure = explicitExposure(assignment, supportedVariants) ?: return false
         val queued = synchronized(queue) { enqueueConversion(exposure, eventName) }
         if (queued) scheduleFlush()
         return queued
+    }
+
+    fun trackPageView(assignment: AssignmentResponse, page: PageViewContext, supportedVariants: Set<String>?): Boolean {
+        val exposure = explicitExposure(assignment, supportedVariants) ?: return false
+        try { page.validate() } catch (_: IllegalArgumentException) { return false }
+        val event = ClientEvent(UUID.randomUUID().toString(), PAGE_VIEW_EVENT, exposure.userId, exposure.experimentKey,
+            exposure.variant, Instant.now().toString(), exposure.configVersion, exposureEventId = exposure.eventId,
+            extensions = mapOf(PAGE_VIEW_CONTEXT to page.metadata()))
+        val queued = synchronized(queue) {
+            rejectedExposures.getIfPresent(exposure.eventId) != true && enqueue(event)
+        }
+        if (queued) scheduleFlush()
+        return queued
+    }
+
+    private fun explicitExposure(assignment: AssignmentResponse, supportedVariants: Set<String>?): ClientEvent? {
+        if (hasTargetingError(assignment.experimentKey)) return null
+        val id = assignment.exposureEventId ?: return null
+        val version = assignment.configVersion ?: return null
+        val variant = assignment.variant ?: return null
+        if (supportedVariants != null && variant !in supportedVariants) return null
+        if (assignment.resultCode != ResponseCode.SUCCESS.code ||
+            !listOf(assignment.userId, assignment.experimentKey, variant).all(::validIdentity) ||
+            !version.matches(Regex("[0-9a-f]{64}")) || !canonicalUuid(id)) return null
+        return ClientEvent(id, "exposure", assignment.userId, assignment.experimentKey, variant, Instant.now().toString(), version)
     }
 
     private fun enqueueConversion(exposure: ClientEvent, eventName: String, type: String = "conversion"): Boolean {

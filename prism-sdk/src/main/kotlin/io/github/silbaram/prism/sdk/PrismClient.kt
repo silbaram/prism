@@ -19,6 +19,11 @@ import java.net.http.HttpRequest
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import io.github.silbaram.prism.common.rest.dto.event.ExposureAnalysisContext
+import io.github.silbaram.prism.common.rest.dto.event.PageViewContext
+import io.github.silbaram.prism.common.rest.dto.qa.QaConversionRequest
+import io.github.silbaram.prism.common.rest.dto.qa.QaPreview
+import io.github.silbaram.prism.common.rest.dto.qa.QaPreviewRequest
+import java.net.http.HttpResponse
 
 /** Local evaluation by default. REMOTE retains the legacy synchronous HTTP contract. Close on shutdown. */
 class PrismClient @JvmOverloads constructor(
@@ -118,6 +123,36 @@ class PrismClient @JvmOverloads constructor(
     fun recordFeatureExposure(evaluation: FeatureEvaluation, analysis: ExposureAnalysisContext? = null): AssignmentResponse? =
         local?.recordFeatureExposure(evaluation, analysis)
 
+    /** Resolve the registered QA variant for a draft or scheduled experiment, without recording an exposure. */
+    fun evaluateQa(userId: String, experimentKey: String): QaPreview? =
+        qaRequest("preview", QaPreviewRequest(userId, experimentKey)) { response ->
+            if (response.statusCode() != 200) return@qaRequest null
+            objectMapper.readValue<QaPreview>(response.body()).takeIf {
+                it.exposure.userId == userId && it.exposure.experimentKey == experimentKey
+            }
+        }
+
+    /** Record QA evidence after showing the previewed experience. Safe to retry with the same preview. */
+    fun recordQaExposure(preview: QaPreview): Boolean =
+        qaRequest("exposures", preview.exposure) { it.statusCode() == 204 } ?: false
+
+    /** Record the goal against this QA exposure after the tested action succeeds. */
+    fun trackQaConversion(preview: QaPreview, eventName: String): Boolean =
+        qaRequest("conversions", QaConversionRequest(preview.exposure.experimentKey, preview.exposure.id, eventName)) {
+            it.statusCode() == 204
+        } ?: false
+
+    private fun <T> qaRequest(path: String, payload: Any, read: (HttpResponse<String>) -> T): T? = try {
+        val request = HttpRequest.newBuilder(URI.create("${baseUrl.trimEnd('/')}/v1/qa/$path"))
+            .timeout(timeout).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload))).build()
+        read(sendWithTimeout(client, request, timeout, apiKey))
+    } catch (exception: Exception) {
+        if (exception is InterruptedException) Thread.currentThread().interrupt()
+        logger.warn("QA request failed: operation={}, error={}", path, exception.javaClass.simpleName)
+        null
+    }
+
     fun refreshConfig(): Boolean = local?.refreshConfig() ?: false
     fun isInHoldout(userId: String): Boolean? = local?.isInHoldout(userId)
     fun recordPopulationExposure(userId: String): Boolean = local?.recordPopulationExposure(userId) ?: false
@@ -167,18 +202,23 @@ class PrismClient @JvmOverloads constructor(
 
     /** Local: true means queued against a prior local exposure. Remote: true means server accepted. */
     fun trackConversion(assignment: AssignmentResponse, eventName: String): Boolean {
-        if (local != null && !supportsLocalConversion(assignment.experimentKey)) return false
+        if (local != null && !supportsLocalTracking(assignment.experimentKey)) return false
         return local?.trackConversion(assignment, eventName, supportedVariants[assignment.experimentKey])
             ?: (assignment.resultCode == ResponseCode.SUCCESS.code && !assignment.variant.isNullOrBlank() &&
                 trackConversion(assignment.userId, assignment.experimentKey, eventName))
     }
+
+    /** Queue a viewed route against an actual LOCAL experiment exposure. */
+    fun trackPageView(assignment: AssignmentResponse, page: PageViewContext): Boolean =
+        supportsLocalTracking(assignment.experimentKey) &&
+            (local?.trackPageView(assignment, page, supportedVariants[assignment.experimentKey]) ?: false)
 
     /** Tracks against the most recent known exposure, refreshing it after exposureCacheTtl. */
     @JvmOverloads
     fun trackConversion(userId: String, experimentKey: String, eventName: String,
                         exposureCacheTtl: Duration = Duration.ofSeconds(30)): Boolean {
         local?.let {
-            if (!supportsLocalConversion(experimentKey)) return false
+            if (!supportsLocalTracking(experimentKey)) return false
             return it.trackConversion(userId, experimentKey, eventName, exposureCacheTtl, supportedVariants[experimentKey])
         }
         return try {
@@ -206,7 +246,7 @@ class PrismClient @JvmOverloads constructor(
         }
     }
 
-    private fun supportsLocalConversion(experimentKey: String): Boolean = supportedVariants[experimentKey]?.let {
+    private fun supportsLocalTracking(experimentKey: String): Boolean = supportedVariants[experimentKey]?.let {
         local?.supportsVariants(experimentKey, it) == true
     } ?: true
 

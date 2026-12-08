@@ -90,6 +90,25 @@ CREATE TABLE IF NOT EXISTS log_impression (
 );
 
 -- 5. 전환 로그 테이블
+CREATE TABLE IF NOT EXISTS experiment_page_views (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    impression_id BIGINT NOT NULL,
+    experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    user_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    session_id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    occurred_at DATETIME(6) NOT NULL,
+    path VARCHAR(512) NOT NULL,
+    entry_path VARCHAR(512) NULL,
+    referrer_host VARCHAR(253) NULL,
+    utm_source VARCHAR(120) NULL,
+    utm_medium VARCHAR(120) NULL,
+    utm_campaign VARCHAR(120) NULL,
+    INDEX idx_page_view_window (experiment_key, occurred_at, id),
+    INDEX idx_page_view_user_window (experiment_key, user_id, occurred_at, id),
+    CONSTRAINT fk_page_view_impression FOREIGN KEY (impression_id) REFERENCES log_impression(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS log_conversion (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
@@ -126,6 +145,19 @@ CREATE TABLE IF NOT EXISTS experiment_qa_assignments (
     UNIQUE INDEX uk_qa_assignment_user (experiment_id, user_id),
     INDEX idx_qa_assignment_experiment (experiment_id, id),
     CONSTRAINT fk_qa_assignment_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS experiment_qa_exposures (
+    id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    assignment_id BIGINT NOT NULL,
+    assignment_version BIGINT NOT NULL,
+    variant_id BIGINT NOT NULL,
+    goal_event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+    exposed_at DATETIME(6) NOT NULL,
+    converted_at DATETIME(6) NULL,
+    INDEX idx_qa_exposure_assignment (assignment_id, assignment_version, exposed_at),
+    CONSTRAINT fk_qa_exposure_assignment FOREIGN KEY (assignment_id) REFERENCES experiment_qa_assignments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_qa_exposure_variant FOREIGN KEY (variant_id) REFERENCES variants(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS saved_funnels (

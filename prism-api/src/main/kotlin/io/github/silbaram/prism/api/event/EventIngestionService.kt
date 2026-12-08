@@ -37,7 +37,7 @@ class EventIngestionService(
     private val mapper = jacksonObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
 
     fun ingest(events: List<ClientEvent>): EventsResponse {
-        // Same-batch conversions can precede exposures on the wire.
+        // Same-batch events can precede their exposure on the wire.
         val results = events.sortedBy { if (it.type.endsWith("exposure")) 0 else 1 }
             .associate { it.eventId to ingestOne(it) }
         return EventsResponse(events.map { results.getValue(it.eventId) })
@@ -77,10 +77,18 @@ class EventIngestionService(
                     require(receipts.findById(requireNotNull(event.exposureEventId)).orElse(null)?.configVersion == event.configVersion) {
                         "Exposure configuration mismatch"
                     }
-                    val recorded = conversions.saveAndFlush(ConversionLogEntity(experimentKey = event.experimentKey,
-                        variant = event.variant, userId = event.userId, eventName = requireNotNull(event.eventName),
-                        impressionId = exposure.id, timestamp = time, eventId = event.eventId))
-                    analysis.conversion(recorded)
+                    if (event.type == PAGE_VIEW_EVENT) {
+                        val page = PageViewContext.fromMetadata(event.extensions[PAGE_VIEW_CONTEXT])
+                        entityManager.persist(PageViewEntity(impressionId = requireNotNull(exposure.id), experimentKey = event.experimentKey,
+                            variant = event.variant, userId = event.userId, sessionId = page.sessionId, occurredAt = time,
+                            path = page.path, entryPath = page.entryPath, referrerHost = page.referrerHost?.lowercase(java.util.Locale.ROOT),
+                            utmSource = page.utmSource, utmMedium = page.utmMedium, utmCampaign = page.utmCampaign))
+                    } else {
+                        val recorded = conversions.saveAndFlush(ConversionLogEntity(experimentKey = event.experimentKey,
+                            variant = event.variant, userId = event.userId, eventName = requireNotNull(event.eventName),
+                            impressionId = exposure.id, timestamp = time, eventId = event.eventId))
+                        analysis.conversion(recorded)
+                    }
                 }
                 if (pipeline.mode == io.github.silbaram.prism.api.pipeline.PipelineMode.KAFKA) entityManager.persist(PipelineOutboxEntity(
                     event.eventId, "WAREHOUSE", mapper.writeValueAsString(event)))
@@ -112,7 +120,9 @@ class EventIngestionService(
         }
         fun uuid(value: String) = UUID.fromString(value).toString() == value
         require(uuid(event.eventId)) { "eventId must be a canonical UUID" }
-        require(event.type in setOf("exposure", "conversion", "population_exposure", "population_conversion")) { "Unknown event type" }
+        require(event.type in setOf("exposure", "conversion", "population_exposure", "population_conversion", PAGE_VIEW_EVENT)) {
+            "Unknown event type"
+        }
         require(listOf(event.userId, event.experimentKey, event.variant).all { it.isNotBlank() && it.length <= 255 }) {
             "Identity fields must contain 1-255 characters"
         }
@@ -124,7 +134,13 @@ class EventIngestionService(
             "Timestamp outside MySQL TIMESTAMP range"
         }
         event.analysis?.let { require(event.type == "exposure") { "Analysis context is only allowed on experiment exposures" }; it.validate() }
-        if (event.type.endsWith("conversion")) {
+        if (event.type == PAGE_VIEW_EVENT) {
+            val exposureId = event.exposureEventId
+            require(event.eventName == null && exposureId != null && uuid(exposureId) && exposureId != event.eventId) {
+                "Page view must reference a different exposureEventId and omit eventName"
+            }
+            PageViewContext.fromMetadata(event.extensions[PAGE_VIEW_CONTEXT])
+        } else if (event.type.endsWith("conversion")) {
             val name = event.eventName
             val exposureId = event.exposureEventId
             require(!name.isNullOrBlank() && name.length <= 255) { "Invalid eventName" }

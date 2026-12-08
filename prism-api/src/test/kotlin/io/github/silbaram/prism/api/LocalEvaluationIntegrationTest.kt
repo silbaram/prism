@@ -34,6 +34,9 @@ class LocalEvaluationIntegrationTest {
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean lateinit var experiments: ExperimentRepository
     @Autowired lateinit var impressions: ImpressionLogRepository
     @Autowired lateinit var conversions: ConversionLogRepository
+    @Autowired lateinit var pageViews: PageViewRepository
+    @Autowired lateinit var qaAssignments: QaAssignmentRepository
+    @Autowired lateinit var qaExposures: QaExposureRepository
     @Autowired lateinit var receipts: EventReceiptRepository
     @Autowired lateinit var environment: Environment
     @Autowired lateinit var httpMapper: tools.jackson.databind.json.JsonMapper
@@ -44,6 +47,7 @@ class LocalEvaluationIntegrationTest {
     @BeforeEach
     fun setup() {
         http = HttpClient.newHttpClient()
+        pageViews.deleteAll()
         conversions.deleteAll(); impressions.deleteAll(); receipts.deleteAll(); experiments.deleteAll()
         experiments.save(ExperimentEntity(key = "checkout", description = "", goalEventName = "purchase", status = ExperimentStatus.ACTIVE).apply {
             addVariant(VariantEntity(name = "Z", weight = 30))
@@ -74,6 +78,84 @@ class LocalEvaluationIntegrationTest {
     private fun conversion(exposure: ClientEvent) = ClientEvent(UUID.randomUUID().toString(), "conversion",
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
+
+    @Test fun `session page views keep exposure attribution and stay outside the conversion count`() {
+        val context = PageViewContext(UUID.randomUUID().toString(), "/checkout", "/products", "Search.Example",
+            "search", "cpc", "spring")
+        val exposure = exposure("session-user")
+        val page = exposure.copy(eventId = UUID.randomUUID().toString(), type = PAGE_VIEW_EVENT,
+            exposureEventId = exposure.eventId, extensions = mapOf(PAGE_VIEW_CONTEXT to context.metadata()))
+
+        assertEquals(EventStatus.RETRY, post(listOf(page)).results.single().status)
+        assertEquals(listOf(EventStatus.ACCEPTED, EventStatus.ACCEPTED), post(listOf(page, exposure)).results.map { it.status })
+        assertEquals(EventStatus.DUPLICATE, post(listOf(page)).results.single().status)
+        assertEquals(EventStatus.REJECTED, post(listOf(page.copy(eventId = UUID.randomUUID().toString(), variant = "Z"))).results.single().status)
+        val invalid = page.copy(eventId = UUID.randomUUID().toString(),
+            extensions = mapOf(PAGE_VIEW_CONTEXT to context.copy(path = "/checkout?token=private").metadata()))
+        assertEquals(EventStatus.REJECTED, post(listOf(invalid)).results.single().status)
+
+        val stored = pageViews.findAll().single()
+        assertEquals(context.sessionId, stored.sessionId)
+        assertEquals("/products", stored.entryPath)
+        assertEquals("search.example", stored.referrerHost)
+        assertEquals("spring", stored.utmCampaign)
+        assertEquals(impressions.findByEventId(exposure.eventId)?.id, stored.impressionId)
+
+        PrismClient(baseUrl, "prism-test-api-key-0123456789abcdef").use { client ->
+            val experiments = PrismExperimentClient(client)
+            val outcome = experiments.assign("sdk-session-user", "checkout")
+            assertTrue(outcome.assigned)
+            assertTrue(experiments.trackPageView(outcome, context.copy(path = "/sdk")))
+            assertFalse(experiments.trackPageView(outcome, context.copy(path = "https://other.example")))
+            assertTrue(client.flush())
+        }
+        assertEquals(setOf("/checkout", "/sdk"), pageViews.findAll().map { it.path }.toSet())
+        assertEquals(0L, conversions.count())
+    }
+
+    @Test fun `QA SDK previews designated variants and keeps QA evidence outside experiment metrics`() {
+        val draft = experiments.save(ExperimentEntity(key = "checkout-draft", description = "", goalEventName = "purchase",
+            featureKey = "checkout.summary").apply {
+            addVariant(VariantEntity(name = "A", weight = 100, settingsJson = """{"layout":"standard"}"""))
+            addVariant(VariantEntity(name = "B", weight = 0, settingsJson = """{"layout":"compact"}"""))
+        })
+        val scheduled = experiments.save(ExperimentEntity(key = "checkout-scheduled", description = "",
+            status = ExperimentStatus.SCHEDULED, startsAt = LocalDateTime.now(ZoneOffset.UTC).plusDays(1)).apply {
+            addVariant(VariantEntity(name = "B", weight = 100))
+        })
+        val expires = LocalDateTime.now(ZoneOffset.UTC).plusDays(1)
+        val assignment = qaAssignments.save(QaAssignmentEntity(experiment = draft, userId = "qa", variant = "B", expiresAt = expires))
+        qaAssignments.save(QaAssignmentEntity(experiment = scheduled, userId = "qa", variant = "B", expiresAt = expires))
+        qaAssignments.save(QaAssignmentEntity(experiment = draft, userId = "expired", variant = "A", expiresAt = expires.minusDays(2)))
+
+        PrismClient(baseUrl, "prism-test-api-key-0123456789abcdef").use { client ->
+            assertNull(client.evaluateQa("QA", draft.key))
+            assertNull(client.evaluateQa("expired", draft.key))
+            assertNull(client.evaluateQa("qa", "checkout"))
+            assertNull(client.evaluateFeature("qa", "checkout.summary", mapOf("layout" to "default")).experimentKey)
+            assertEquals("B", client.evaluateQa("qa", scheduled.key)?.variant)
+            val preview = requireNotNull(client.evaluateQa("qa", draft.key))
+            assertEquals("B", preview.variant)
+            assertEquals(mapOf("layout" to "compact"), preview.settings)
+            assertEquals(0L, qaExposures.count())
+            assertFalse(client.trackQaConversion(preview, "purchase"))
+            assertTrue(client.recordQaExposure(preview))
+            assertTrue(client.recordQaExposure(preview))
+            assertFalse(client.trackQaConversion(preview, "wrong"))
+            assertTrue(client.trackQaConversion(preview, "purchase"))
+            assertTrue(client.trackQaConversion(preview, "purchase"))
+            assertEquals(1L, qaExposures.count())
+            assertNotNull(qaExposures.findById(preview.exposure.id).orElseThrow().convertedAt)
+            assertEquals(0L, impressions.count())
+            assertEquals(0L, conversions.count())
+
+            assignment.variant = "A"
+            qaAssignments.save(assignment)
+            assertFalse(client.recordQaExposure(preview))
+            assertFalse(client.trackQaConversion(preview, "purchase"))
+            assertEquals("A", client.evaluateQa("qa", draft.key)?.variant)
+        }
+    }
 
     @Test fun `feature settings are negotiated and SDK events retain the real experiment key`() {
         experiments.save(ExperimentEntity(key = "checkout-copy-v1", description = "", goalEventName = "purchase",
