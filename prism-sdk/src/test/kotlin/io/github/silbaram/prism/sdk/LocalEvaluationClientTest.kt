@@ -35,8 +35,8 @@ class LocalEvaluationClientTest {
     private val config = AtomicReference(configuration())
     private lateinit var client: PrismClient
 
-    private fun configuration(version: String = "a".repeat(64)) = ConfigResponse(version,
-        listOf(ExperimentConfig("checkout", "ACTIVE", listOf(VariantConfig("A", 100)), listOf("age >= 20 && country == 'KR'"))))
+    private fun configuration(version: String = "a".repeat(64)) = testConfig(version,
+        listOf(testExperiment("checkout", "ACTIVE", listOf(VariantConfig("A", 100)), listOf("""prism:v1:{"all":[{"attribute":"age","op":"gte","value":20},{"attribute":"country","op":"eq","value":"KR"}]}"""))))
 
     @BeforeEach
     fun start() {
@@ -48,7 +48,7 @@ class LocalEvaluationClientTest {
                     configGate?.let { configBlocked.countDown(); it.await(2, TimeUnit.SECONDS) }
                     request.getHeader("If-None-Match")?.let { etags.add(it) }
                     val current = config.get()
-                    val tag = "\"${current.version}\""
+                    val tag = "\"${current.revision}-${current.version}\""
                     when {
                         failConfig.get() -> MockResponse().setResponseCode(503)
                         request.getHeader("If-None-Match") == tag -> MockResponse().setResponseCode(304).setHeader("ETag", tag)
@@ -85,7 +85,7 @@ class LocalEvaluationClientTest {
 
     private fun create(options: PrismClientOptions = PrismClientOptions(
         configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-        initializationTimeout = Duration.ofSeconds(1), shutdownTimeout = Duration.ofSeconds(1)
+        initializationTimeout = Duration.ofSeconds(1), shutdownTimeout = Duration.ofSeconds(1), apiKey = SDK_TEST_KEY
     )): PrismClient = PrismClient(server.url("/").toString(), Duration.ofSeconds(1), options).also { client = it }
 
     @AfterEach
@@ -99,8 +99,8 @@ class LocalEvaluationClientTest {
     @Test
     fun `a stable feature switches runs and falls back without recording exposure`() {
         val arm = VariantConfig("A", 100, mapOf("layout" to "compact"))
-        val definition = ExperimentConfig("layout-v1", "ACTIVE", listOf(arm), featureKey = "checkout.summary")
-        config.set(ConfigResponse("a".repeat(64), listOf(definition)))
+        val definition = testExperiment("layout-v1", "ACTIVE", listOf(arm), featureKey = "checkout.summary")
+        config.set(testConfig("a".repeat(64), listOf(definition)))
         create()
         val defaults = mapOf("layout" to "default")
         val original = client.evaluateFeature("user", "checkout.summary", defaults)
@@ -109,7 +109,7 @@ class LocalEvaluationClientTest {
         assertEquals(0, client.pendingEventCount)
         val recorded = requireNotNull(client.recordFeatureExposure(original))
 
-        config.set(ConfigResponse("b".repeat(64), listOf(definition.copy(key = "layout-v2",
+        config.set(testConfig("b".repeat(64), listOf(definition.copy(key = "layout-v2",
             variants = listOf(arm.copy(settings = mapOf("layout" to "wide")))))))
         assertTrue(client.refreshConfig())
         val next = client.evaluateFeature("user", "checkout.summary", defaults)
@@ -120,7 +120,7 @@ class LocalEvaluationClientTest {
         val unexpected = client.evaluateFeature("user", "checkout.summary", mapOf("layout" to false))
         assertEquals(mapOf("layout" to false), unexpected.values)
         assertNull(client.recordFeatureExposure(unexpected))
-        config.set(ConfigResponse("c".repeat(64), emptyList()))
+        config.set(testConfig("c".repeat(64), emptyList()))
         assertTrue(client.refreshConfig())
         assertNull(client.evaluateFeature("user", "checkout.summary", defaults).experimentKey)
         assertTrue(client.flush())
@@ -128,6 +128,39 @@ class LocalEvaluationClientTest {
         assertEquals(listOf("exposure", "conversion"), events.map { it.type })
         assertTrue(events.all { it.experimentKey == "layout-v1" })
         assertEquals(events.first().eventId, events.last().exposureEventId)
+    }
+
+    @Test
+    fun `a complete registry added after feature exposure permits conversion after pause`() {
+        val variant = VariantConfig("A", 100, mapOf("layout" to "compact"))
+        config.set(testConfig("a".repeat(64), listOf(testExperiment("checkout", "ACTIVE", listOf(variant), featureKey = "summary"))))
+        create()
+        val exposure = requireNotNull(client.recordFeatureExposure(client.evaluateFeature("reader", "summary", mapOf("layout" to "default"))))
+        assertNull(client.assignSupported("registry", "checkout", setOf("A")).variant)
+        config.set(testConfig("b".repeat(64), emptyList()))
+        assertTrue(client.refreshConfig())
+        assertTrue(client.trackConversion(exposure, "purchase"))
+    }
+
+    @Test
+    fun `feature evaluation and delayed exposure honor the active strategy registry`() {
+        val variants = listOf("A", "B").map { VariantConfig(it, 50, mapOf("layout" to it)) }
+        config.set(testConfig("a".repeat(64), listOf(testExperiment("checkout", "ACTIVE", variants, featureKey = "summary"))))
+        create()
+        val defaults = mapOf("layout" to "default")
+        client.assignSupported("registry", "checkout", setOf("A", "B"))
+        val rendered = client.evaluateFeature("reader", "summary", defaults)
+        val recorded = requireNotNull(client.recordFeatureExposure(rendered))
+        assertTrue(client.trackConversion(recorded, "purchase"))
+        val pending = client.evaluateFeature("other", "summary", defaults)
+        client.assignSupported("registry", "checkout", setOf("A"))
+        assertNull(client.recordFeatureExposure(pending))
+        assertFalse(client.trackConversion(recorded, "purchase"))
+        val fallback = client.evaluateFeature("new", "summary", defaults)
+        assertEquals(defaults, fallback.values)
+        assertNull(fallback.experimentKey)
+        assertTrue(client.flush())
+        assertEquals(listOf("exposure", "conversion"), eventRequests.flatMap { it.events }.map { it.type })
     }
 
     @Test
@@ -153,7 +186,7 @@ class LocalEvaluationClientTest {
 
     @Test
     fun `strategy restrictions also guard pure evaluation and deferred exposure registration`() {
-        config.set(ConfigResponse("a".repeat(64), listOf(ExperimentConfig("checkout", "ACTIVE",
+        config.set(testConfig("a".repeat(64), listOf(testExperiment("checkout", "ACTIVE",
             listOf(VariantConfig("A", 50), VariantConfig("B", 50))))))
         create()
         val prepared = client.evaluate("prepared-user", "checkout")
@@ -169,7 +202,7 @@ class LocalEvaluationClientTest {
 
     @Test
     fun `invalid strategy names block old local exposures instead of restoring unrestricted tracking`() {
-        config.set(ConfigResponse("a".repeat(64), listOf(ExperimentConfig("checkout", "ACTIVE", listOf(VariantConfig("A", 100))))))
+        config.set(testConfig("a".repeat(64), listOf(testExperiment("checkout", "ACTIVE", listOf(VariantConfig("A", 100))))))
         create()
         val previous = client.assign("returning-user", "checkout")
         assertNotNull(previous.variant)
@@ -181,7 +214,7 @@ class LocalEvaluationClientTest {
 
     @Test
     fun `incomplete local registry suppresses exposure and both conversion entry points`() {
-        config.set(ConfigResponse("a".repeat(64), listOf(ExperimentConfig("checkout", "ACTIVE",
+        config.set(testConfig("a".repeat(64), listOf(testExperiment("checkout", "ACTIVE",
             listOf(VariantConfig("A", 50), VariantConfig("B", 50))))))
         create()
         val previous = client.assign("returning-user", "checkout")
@@ -199,12 +232,12 @@ class LocalEvaluationClientTest {
 
     @Test
     fun `complete local registry allows conversions after pause but rejects historical unsupported sticky arm`() {
-        val definition = ExperimentConfig("checkout", "ACTIVE",
+        val definition = testExperiment("checkout", "ACTIVE",
             listOf(VariantConfig("A", 100), VariantConfig("B", 0)), stickyBucketing = true)
-        config.set(ConfigResponse("a".repeat(64), listOf(definition)))
+        config.set(testConfig("a".repeat(64), listOf(definition)))
         val store = InMemoryStickyAssignmentStore().apply { getOrPut("stale-user", "checkout", "B") }
         create(PrismClientOptions(stickyAssignmentStore = store, configSyncInterval = Duration.ofHours(1),
-            eventFlushInterval = Duration.ofHours(1)))
+            eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         val stale = client.assign("stale-user", "checkout")
         assertEquals("B", stale.variant)
         val valid = client.assignSupported("valid-user", "checkout", setOf("A"))
@@ -212,7 +245,7 @@ class LocalEvaluationClientTest {
         assertNull(client.assignSupported("stale-user", "checkout", setOf("A")).variant)
         assertFalse(client.trackConversion(stale, "purchase"))
         assertFalse(client.trackConversion("stale-user", "checkout", "purchase"))
-        config.set(ConfigResponse("b".repeat(64), emptyList(), revision = 1))
+        config.set(testConfig("b".repeat(64), emptyList(), revision = 1))
         assertTrue(client.refreshConfig())
         assertTrue(client.trackConversion(valid, "purchase"))
         assertTrue(client.flush())
@@ -244,11 +277,17 @@ class LocalEvaluationClientTest {
     }
 
     @Test
-    fun `events without analysis metadata preserve the pre-upgrade canonical payload`() {
+    fun `ordinary exposures round trip without analysis metadata`() {
         val event = ClientEvent("10000000-0000-0000-0000-000000000001", "exposure", "u", "checkout", "A",
             "2026-09-13T00:00:00Z", "a".repeat(64))
-        val legacy = """{"eventId":"10000000-0000-0000-0000-000000000001","type":"exposure","userId":"u","experimentKey":"checkout","variant":"A","timestamp":"2026-09-13T00:00:00Z","configVersion":"${"a".repeat(64)}","eventName":null,"exposureEventId":null}"""
-        assertEquals(legacy, mapper.writeValueAsString(event))
+        val body = mapper.writeValueAsString(event)
+        val json = mapper.readTree(body)
+        val requiredFields = mapOf("eventId" to event.eventId, "type" to event.type, "userId" to event.userId,
+            "experimentKey" to event.experimentKey, "variant" to event.variant, "timestamp" to event.timestamp,
+            "configVersion" to event.configVersion)
+        requiredFields.forEach { (name, value) -> assertEquals(value, json.path(name).textValue(), name) }
+        assertFalse(json.has("analysis"))
+        assertEquals(event, mapper.readValue<ClientEvent>(body))
     }
 
     @Test
@@ -265,18 +304,32 @@ class LocalEvaluationClientTest {
     }
 
     @Test
+    fun `a newer revision with identical contents prevents a delayed activation`() {
+        val paused = testConfig("b".repeat(64), emptyList(), revision = 1)
+        config.set(paused)
+        create()
+        assertTrue(client.refreshConfig())
+        config.set(paused.copy(revision = 3))
+        assertTrue(client.refreshConfig())
+        assertEquals(3L, client.diagnostics.configuration!!.revision)
+        config.set(configuration().copy(revision = 2))
+        assertFalse(client.refreshConfig())
+        assertNull(client.evaluate("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant)
+    }
+
+    @Test
     fun `configuration revisions cannot regress and a configured holdout cannot be replaced`() {
-        config.set(configuration().copy(revision = 2, holdout = HoldoutConfig("permanent", 0, true)))
+        config.set(configuration().copy(revision = 2, holdout = testHoldout("permanent", 0, true)))
         create()
         assertTrue(client.refreshConfig())
         assertEquals(false, client.isInHoldout("u"))
-        val changed = ConfigResponse("b".repeat(64), emptyList(), HoldoutConfig("permanent", 0, true), 1)
+        val changed = testConfig("b".repeat(64), emptyList(), testHoldout("permanent", 0, true), 1)
         config.set(changed)
         assertFalse(client.refreshConfig())
         assertEquals("A", client.evaluate("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant)
-        config.set(changed.copy(revision = 3, holdout = HoldoutConfig("permanent", 500, true)))
+        config.set(changed.copy(revision = 3, holdout = testHoldout("permanent", 500, true)))
         assertFalse(client.refreshConfig())
-        config.set(changed.copy(revision = 3, holdout = HoldoutConfig()))
+        config.set(changed.copy(revision = 3, holdout = testHoldout()))
         assertFalse(client.refreshConfig())
         config.set(changed.copy(revision = 3))
         assertTrue(client.refreshConfig())
@@ -288,11 +341,11 @@ class LocalEvaluationClientTest {
         create()
         assertNotNull(client.evaluate("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant)
         val first = configuration().experiments.single().copy(targetingRules = emptyList(), layer = LayerConfig("checkout", 0, 6000))
-        config.set(ConfigResponse("b".repeat(64), listOf(first, first.copy(key = "other", layer = LayerConfig("checkout", 5000, 10000)))))
+        config.set(testConfig("b".repeat(64), listOf(first, first.copy(key = "other", layer = LayerConfig("checkout", 5000, 10000)))))
         assertFalse(client.refreshConfig())
         assertNull(client.evaluate("u", "other").variant)
         assertNotNull(client.evaluate("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant)
-        config.set(ConfigResponse("c".repeat(64), emptyList(), HoldoutConfig(basisPoints = 500)))
+        config.set(testConfig("c".repeat(64), emptyList(), testHoldout(basisPoints = 500)))
         assertFalse(client.refreshConfig())
     }
 
@@ -319,7 +372,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `cached configuration stops evaluation at its deadline during a config outage`() {
         val end = java.time.Instant.now().plusSeconds(2)
-        config.set(ConfigResponse("a".repeat(64), listOf(ExperimentConfig("checkout", "ACTIVE",
+        config.set(testConfig("a".repeat(64), listOf(testExperiment("checkout", "ACTIVE",
             listOf(VariantConfig("A", 100)), endsAt = end.toString()))))
         create()
         assertEquals("A", client.evaluate("u", "checkout").variant)
@@ -335,7 +388,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `capacity has a distinct assignment failure and boolean registration counts rejections`() {
         create(PrismClientOptions(exposureDedupCapacity = 1, configSyncInterval = Duration.ofHours(1),
-            eventFlushInterval = Duration.ofHours(1)))
+            eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         val attributes = mapOf("age" to 25, "country" to "KR")
         assertEquals(0, client.exposureDedupCount)
         assertNotNull(client.assign("u", "checkout", attributes).variant)
@@ -362,7 +415,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `queue saturation and unavailable configuration are not dedup capacity failures`() {
         create(PrismClientOptions(eventBatchSize = 1, eventQueueCapacity = 1, exposureDedupCapacity = 2,
-            configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1)))
+            configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         eventGate = CountDownLatch(1)
         val attributes = mapOf("age" to 25, "country" to "KR")
         assertNotNull(client.assign("u", "checkout", attributes).variant)
@@ -373,7 +426,7 @@ class LocalEvaluationClientTest {
         client.close()
         failConfig.set(true)
         create(PrismClientOptions(initializationTimeout = Duration.ZERO,
-            configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1)))
+            configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         assertFalse(client.refreshConfig())
         assertEquals(SdkResponseCode.CLIENT_ERROR.code, client.assign("u", "checkout", attributes).resultCode)
         assertEquals(0L, client.exposureDedupRejectedCount)
@@ -382,9 +435,9 @@ class LocalEvaluationClientTest {
 
     @Test
     fun `population and experiment dedup usage and rejection counters are independent`() {
-        config.set(configuration().copy(holdout = HoldoutConfig("permanent", 0, true)))
+        config.set(configuration().copy(holdout = testHoldout("permanent", 0, true)))
         create(PrismClientOptions(exposureDedupCapacity = 1, configSyncInterval = Duration.ofHours(1),
-            eventFlushInterval = Duration.ofHours(1)))
+            eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         assertTrue(client.refreshConfig())
         assertEquals(0, client.populationExposureDedupCount)
         assertTrue(client.recordPopulationExposure("u"))
@@ -406,7 +459,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `permanent rejection releases dedup usage and preserves capacity rejection totals`() {
         create(PrismClientOptions(exposureDedupCapacity = 1, configSyncInterval = Duration.ofHours(1),
-            eventFlushInterval = Duration.ofHours(1)))
+            eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         val attributes = mapOf("age" to 25, "country" to "KR")
         val first = client.assign("u", "checkout", attributes)
         client.assign("new", "checkout", attributes)
@@ -421,7 +474,7 @@ class LocalEvaluationClientTest {
 
     @Test
     fun `remote mode exposes zero local dedup diagnostics`() {
-        create(PrismClientOptions(evaluationMode = EvaluationMode.REMOTE))
+        create(PrismClientOptions(evaluationMode = EvaluationMode.REMOTE, apiKey = SDK_TEST_KEY))
         assertEquals(0, client.exposureDedupCount)
         assertEquals(0, client.populationExposureDedupCount)
         assertEquals(0L, client.exposureDedupRejectedCount)
@@ -431,7 +484,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `lifetime dedup capacity rejects new identities without evicting prior exposures`() {
         create(PrismClientOptions(exposureDedupCapacity = 1, configSyncInterval = Duration.ofHours(1),
-            eventFlushInterval = Duration.ofHours(1)))
+            eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         val attributes = mapOf("age" to 25, "country" to "KR")
         val first = client.assign("u", "checkout", attributes)
         assertTrue(client.flush())
@@ -445,7 +498,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `dedup survives acknowledgement cache pressure and unrelated configuration changes`() {
         create(PrismClientOptions(configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            exposureCacheMaximumSize = 1))
+            exposureCacheMaximumSize = 1, apiKey = SDK_TEST_KEY))
         val attributes = mapOf("age" to 25, "country" to "KR")
         val first = client.assign("u", "checkout", attributes)
         assertTrue(client.flush())
@@ -488,7 +541,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `full queue allows already recorded exposure but does not remember failed admissions`() {
         create(PrismClientOptions(eventBatchSize = 1, eventQueueCapacity = 1,
-            configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1)))
+            configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         retryUser.set("u")
         val attributes = mapOf("age" to 25, "country" to "KR")
         val first = client.assign("u", "checkout", attributes)
@@ -505,15 +558,15 @@ class LocalEvaluationClientTest {
         fun evaluate() = client.evaluate("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant
         assertEquals("A", evaluate())
         assertTrue(client.refreshConfig())
-        assertEquals("\"${"a".repeat(64)}\"", etags.last())
+        assertEquals("\"0-${"a".repeat(64)}\"", etags.last())
         failConfig.set(true)
         assertFalse(client.refreshConfig())
         assertEquals("A", evaluate())
         failConfig.set(false)
-        config.set(ConfigResponse("b".repeat(64), listOf(ExperimentConfig("checkout", "ACTIVE", listOf(VariantConfig("B", 90))))))
+        config.set(testConfig("b".repeat(64), listOf(testExperiment("checkout", "ACTIVE", listOf(VariantConfig("B", 90))))))
         assertFalse(client.refreshConfig())
         assertEquals("A", evaluate())
-        config.set(ConfigResponse("c".repeat(64), emptyList()))
+        config.set(testConfig("c".repeat(64), emptyList()))
         assertTrue(client.refreshConfig())
         assertNull(evaluate())
     }
@@ -549,7 +602,7 @@ class LocalEvaluationClientTest {
     fun `batch size triggers delivery and queue rejects overflow without creating an exposure`() {
         eventGate = CountDownLatch(1)
         create(PrismClientOptions(configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            eventBatchSize = 2, eventQueueCapacity = 2, shutdownTimeout = Duration.ofSeconds(1)))
+            eventBatchSize = 2, eventQueueCapacity = 2, shutdownTimeout = Duration.ofSeconds(1), apiKey = SDK_TEST_KEY))
         assertEquals("A", client.assign("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant)
         assertTrue(client.trackConversion("u", "checkout", "purchase"))
         assertTrue(eventArrived.await(2, TimeUnit.SECONDS))
@@ -563,7 +616,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `zero initialization wait fails safely and later synchronization recovers`() {
         failConfig.set(true)
-        create(PrismClientOptions(initializationTimeout = Duration.ZERO, configSyncInterval = Duration.ofHours(1)))
+        create(PrismClientOptions(initializationTimeout = Duration.ZERO, configSyncInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))
         assertNull(client.assign("u", "checkout").variant)
         assertEquals(0, client.pendingEventCount)
         failConfig.set(false)
@@ -584,7 +637,7 @@ class LocalEvaluationClientTest {
 
     @Test
     fun `periodic event delivery continues while a background config request is blocked`() {
-        create(PrismClientOptions(configSyncInterval = Duration.ofMillis(25), eventFlushInterval = Duration.ofMillis(50)))
+        create(PrismClientOptions(configSyncInterval = Duration.ofMillis(25), eventFlushInterval = Duration.ofMillis(50), apiKey = SDK_TEST_KEY))
         assertEquals("A", client.evaluate("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant)
         configGate = CountDownLatch(1)
         assertTrue(configBlocked.await(2, TimeUnit.SECONDS))
@@ -598,7 +651,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `normal flush uses its own budget even with a short shutdown timeout`() {
         create(PrismClientOptions(configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            flushTimeout = Duration.ofMillis(900), shutdownTimeout = Duration.ofMillis(50)))
+            flushTimeout = Duration.ofMillis(900), shutdownTimeout = Duration.ofMillis(50), apiKey = SDK_TEST_KEY))
         client.assign("u", "checkout", mapOf("age" to 25, "country" to "KR"))
         eventGate = CountDownLatch(1)
         val pool = Executors.newSingleThreadExecutor()
@@ -615,7 +668,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `close can deliver an event retained after the shorter normal flush budget expires`() {
         create(PrismClientOptions(configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            flushTimeout = Duration.ofMillis(50), shutdownTimeout = Duration.ofMillis(900)))
+            flushTimeout = Duration.ofMillis(50), shutdownTimeout = Duration.ofMillis(900), apiKey = SDK_TEST_KEY))
         client.assign("u", "checkout", mapOf("age" to 25, "country" to "KR"))
         eventGate = CountDownLatch(1)
         assertFalse(client.flush())
@@ -634,7 +687,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `close respects its total timeout when the collector does not respond`() {
         create(PrismClientOptions(configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            shutdownTimeout = Duration.ofMillis(100)))
+            shutdownTimeout = Duration.ofMillis(100), apiKey = SDK_TEST_KEY))
         client.assign("u", "checkout", mapOf("age" to 25, "country" to "KR"))
         eventGate = CountDownLatch(1)
         val pool = Executors.newSingleThreadExecutor()
@@ -667,7 +720,7 @@ class LocalEvaluationClientTest {
     @Test
     fun `close timeout includes a stalled response body after headers arrive`() {
         create(PrismClientOptions(configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            shutdownTimeout = Duration.ofMillis(100)))
+            shutdownTimeout = Duration.ofMillis(100), apiKey = SDK_TEST_KEY))
         client.assign("u", "checkout", mapOf("age" to 25, "country" to "KR"))
         delayEventBody.set(true)
         val pool = Executors.newSingleThreadExecutor()
@@ -698,7 +751,7 @@ class LocalEvaluationClientTest {
         val wrapper = PrismExperimentClient(client)
         val original = wrapper.assign("u", "checkout", mapOf("age" to 25, "country" to "KR"))
         assertEquals("A", original.variant)
-        config.set(ConfigResponse("b".repeat(64), listOf(ExperimentConfig("checkout", "ACTIVE", listOf(VariantConfig("B", 100))))))
+        config.set(testConfig("b".repeat(64), listOf(testExperiment("checkout", "ACTIVE", listOf(VariantConfig("B", 100))))))
         assertTrue(client.refreshConfig())
         assertEquals("B", wrapper.assign("u", "checkout").variant)
         assertTrue(wrapper.track(original, "purchase"))
@@ -715,7 +768,7 @@ class LocalEvaluationClientTest {
         retryUser.set("retry")
         eventGate = CountDownLatch(1)
         create(PrismClientOptions(configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            eventBatchSize = 2, shutdownTimeout = Duration.ofSeconds(2)))
+            eventBatchSize = 2, shutdownTimeout = Duration.ofSeconds(2), apiKey = SDK_TEST_KEY))
         fun assign(user: String) = client.assign(user, "checkout", mapOf("age" to 25, "country" to "KR"))
         assertNotNull(assign("retry").variant)
         assertNotNull(assign("healthy-1").variant)

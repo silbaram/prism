@@ -86,8 +86,7 @@
                 </td>
                 <td class="prism-list-goal" role="cell">
                     <span class="prism-mobile-label" aria-hidden="true">목표 이벤트</span>
-                    <code th:if="${!#strings.isEmpty(exp.goalEventName)}" th:text="${exp.goalEventName}"></code>
-                    <span th:if="${#strings.isEmpty(exp.goalEventName)}" class="text-muted">미설정</span>
+                    <code th:text="${exp.goalEventName}"></code>
                 </td>
                 <td class="prism-list-status" role="cell"><span th:replace="~{layout/status :: badge(${exp.status})}"></span></td>
                 <td class="prism-list-date" role="cell">

@@ -7,7 +7,4 @@ interface TargetingEvaluator {
     fun evaluate(rule: TargetingRule, context: UserContext): Boolean
 }
 
-/** Optional SPI for existing, unversioned SpEL expressions. Only one provider may be installed. */
-interface LegacyTargetingEvaluator : TargetingEvaluator
-
 class UnsupportedTargetingRuleException(message: String) : IllegalArgumentException(message)

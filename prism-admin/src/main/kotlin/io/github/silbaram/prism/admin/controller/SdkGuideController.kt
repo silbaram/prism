@@ -17,7 +17,7 @@ class SdkGuideController(private val experiments: ExperimentService, private val
     @GetMapping
     fun index(@PathVariable id: Long, @RequestParam(required = false) eventName: String?, model: Model): String {
         val experiment = experiments.getExperimentById(id)
-        val selected = eventName ?: experiment.goalEventName.orEmpty()
+        val selected = eventName ?: experiment.goalEventName
         require(selected.isEmpty() || (selected.isNotBlank() && selected.length <= 255)) { "이벤트 이름은 1–255자여야 합니다." }
         model.addAttribute("experiment", experiment)
         model.addAttribute("eventName", selected)

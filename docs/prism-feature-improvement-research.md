@@ -20,7 +20,7 @@
 | 측정·귀속 | 평가와 노출 분리, 선행 노출 참조, 이벤트 ID·중복 처리, 고유 사용자 CVR | 수집 실패·지연·거절을 확인하는 기능 보강 |
 | 분석 | SRM, 종료 후 전체 검정, 사전 분석 계획, 순차·베이지안, 제한적 CUPED·세그먼트 | 표본 설계·목표 지표 확장·판단 안내 보강 |
 | 사용자 여정 | 순서형 퍼널, 저장된 퍼널, 타임라인, 경로 패턴과 사용자 조회 | 대량 조회와 결과 공유를 보강; 기본 여정 기능은 구현됨 |
-| JVM 도입 | Spring 없는 기본 SDK, 선택적 SpEL 모듈, Spring 스타터, Java 소비자 검증 | 관리자 코드 생성과 배포·릴리스 흐름까지 독립 SDK 지원 확대 |
+| JVM 도입 | Spring 없는 기본 SDK, 사용자 정의 평가기 주입, Spring 스타터, Java 소비자 검증 | 관리자 코드 생성과 배포·릴리스 흐름까지 독립 SDK 지원 확대 |
 | 수집 파이프라인 | DIRECT/Kafka, inbox/outbox, 재시도, DLQ·warehouse 출력 | 존재하는 재처리 기반을 진단·운영 화면과 연결 |
 | 관리자 보호 | ADMIN/VIEWER, CSRF, BCrypt, 변경 이력, 실험 설정 잠금 | 프로젝트·환경·팀 단위 운영으로 확장 필요 |
 
@@ -83,7 +83,7 @@ SDK의 큐 등록, Kafka의 `QUEUED`, DB의 `ACCEPTED`/`DUPLICATE`를 같은 성
 
 - 속성 카탈로그에 이름·설명·자료형을 등록하고, 문자열·숫자·불리언과 현재 지원하는 연산자부터 제공한다.
 - 편집기는 `prism:v1:` 규칙을 생성한다. 목록·그룹·깊이 제한과 숫자 정밀도는 코어 평가기 계약을 따른다.
-- 편집기와 고급 입력을 오갈 때 의미를 보존하고, 해석할 수 없는 기존 규칙을 덮어쓰지 않는다. SpEL은 고급 입력과 호환 모듈의 기존 권한 경계를 따른다.
+- 편집기와 고급 입력을 오갈 때 데이터 규칙의 의미와 숫자 정밀도를 보존한다. 고급 입력은 `prism:v1:` JSON을 사용하며 지원하지 않는 규칙은 저장 시 오류를 표시한다.
 - 미리보기는 같은 타기팅 평가기로 샘플 속성을 평가한다. 타기팅 대상 여부와 기간·참여율·레이어·홀드아웃에 따른 최종 참여 여부를 구분한다.
 - 초안 가정의 미리보기와 실제 상태를 반영한 점검을 구분한다. 배정 유지 저장소까지 조회하지 않는 경우 그 범위를 표시하고, 실제 노출·전환은 만들지 않는다.
 - 시작·예약·분석 계획 등록으로 잠긴 설계는 기존 변경 제한을 유지한다. 편집기를 추가했다고 실행 중 실험을 재설계할 수 있게 하지 않는다.
@@ -126,14 +126,14 @@ MySQL/Kafka 통합 검증과 DB 업그레이드 자동화는 첫 단계부터 �
 | [로컬 SDK](../prism-sdk/src/main/kotlin/io/github/silbaram/prism/sdk/LocalEvaluationClient.kt#L92) | 설정 유지·갱신, 메모리 큐, ACK·거절·재시도 처리 |
 | [공개 SDK 진단](../prism-sdk/src/main/kotlin/io/github/silbaram/prism/sdk/PrismClient.kt#L108) | refresh, 큐 크기, 타기팅 오류·중복 제거 카운터가 이미 존재 |
 | [시뮬레이터](../prism-admin/src/main/kotlin/io/github/silbaram/prism/admin/service/SimulatorService.kt#L21)·[화면 안내](../prism-admin/src/main/resources/templates/simulator/index.html) | 빈 타기팅 규칙·빈 사용자 속성 사용, 실제 상태·저장 배정과의 차이를 안내 |
-| [타기팅 입력](../prism-admin/src/main/resources/templates/experiment/form.html#L169)·[규칙 계약](framework-independent-sdk.md) | 문자열 입력, 독립 규칙과 기존 SpEL 지원 범위 |
+| [타기팅 입력](../prism-admin/src/main/resources/templates/experiment/form.html#L169)·[규칙 계약](framework-independent-sdk.md) | 시각 편집, 고급 JSON 입력과 기본 평가기의 지원 범위 |
 | [코드 생성](../prism-admin/src/main/kotlin/io/github/silbaram/prism/admin/service/SdkGuideService.kt) | Java/Kotlin 예제가 Spring 서비스와 주입을 전제 |
 | [분석 계획](../prism-admin/src/main/kotlin/io/github/silbaram/prism/admin/service/AnalysisPlanService.kt#L12)·[고급 분석](../prism-admin/src/main/kotlin/io/github/silbaram/prism/admin/service/AdvancedAnalysisService.kt) | 관측 기간·대조군·CUPED·세그먼트와 SRM 기반 추론 차단 구현 |
 | [이벤트 집계](../prism-admin/src/main/kotlin/io/github/silbaram/prism/admin/service/AnalyticsService.kt#L46)·[이벤트 계약](../prism-common/src/main/kotlin/io/github/silbaram/prism/common/rest/dto/event/Events.kt) | 전환·가드레일 이벤트 집계, 확장 필드와 숫자형 목표 지표 계약의 차이 |
 | [파이프라인](../prism-api/src/main/kotlin/io/github/silbaram/prism/api/pipeline/PipelineStorage.kt) | inbox 재시도·DLQ·outbox ACK 처리 기반 존재 |
 | [API 인증](../prism-api/src/main/kotlin/io/github/silbaram/prism/api/security/ApiSecurityConfiguration.kt#L24)·[관리자 인증](../prism-admin/src/main/kotlin/io/github/silbaram/prism/admin/security/AdminSecurityConfiguration.kt#L17) | 환경별 범위 없는 SDK 키 목록, 관리자·조회자 계정 |
 | [경로 집계](../prism-admin/src/main/kotlin/io/github/silbaram/prism/admin/service/JourneyPatternService.kt#L114) | 최대 이벤트 200,000개, 서로 다른 경로 5,000개 제한 |
-| [실환경 테스트 작업](../prism-api/build.gradle.kts#L12)·[DB 업그레이드](../README.md#db-업그레이드) | MySQL/Kafka 테스트는 일반 test와 별도, DB 변경은 수동 적용 |
+| [실환경 테스트 작업](../prism-api/build.gradle.kts#L12)·[DB 업그레이드](../README.md#db-초기화) | MySQL/Kafka 테스트는 일반 test와 별도, DB 변경은 수동 적용 |
 
 이번 조사 시점에 추적된 `.github` 등의 CI 설정과 열린 GitHub 이슈는 없었다. 기존 테스트가 제공된다는 사실과 해당 환경에서 운영 검증을 수행했다는 사실은 구분한다. 이번 조사는 테스트를 실행하지 않았으며, 이전 결과와 제한은 [기존 성숙도 평가](prism-maturity-comparison.md)와 [독립 SDK 검증 문서](framework-independent-sdk.md)에 기록되어 있다.
 

@@ -1,6 +1,13 @@
 package io.github.silbaram.prism.common.rest.dto.event
 
 import com.fasterxml.jackson.annotation.*
+import java.time.Instant
+
+private val earliestEventTime = Instant.ofEpochSecond(1)
+private val latestEventTime = Instant.ofEpochSecond(Int.MAX_VALUE.toLong())
+
+/** UTC range accepted by the event store. */
+fun isValidEventTime(time: Instant): Boolean = time >= earliestEventTime && time <= latestEventTime
 
 /** IDs are canonical UUID strings; timestamps are ISO-8601 instants in UTC. */
 data class ClientEvent @JvmOverloads @JsonCreator(mode = JsonCreator.Mode.DISABLED) constructor(

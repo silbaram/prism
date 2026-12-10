@@ -30,7 +30,6 @@ class UserJourneyController(private val experiments: ExperimentService, private 
             userId?.takeUnless(String::isEmpty), variant?.takeUnless(String::isEmpty), goalState, size)
         val experiment = experiments.getExperimentById(id)
         model.addAttribute("experiment", experiment)
-        model.addAttribute("hasGoal", !experiment.goalEventName.isNullOrBlank())
         model.addAttribute("query", query)
         model.addAttribute("users", journeys.users(id, query, afterUser, afterVariant))
         model.addAttribute("navigation", JourneyNavigation(JourneyListSource.USERS, query.userId != null,
@@ -67,7 +66,6 @@ class UserJourneyController(private val experiments: ExperimentService, private 
         model.addAttribute("patternUsersReturnTo", returnLocation?.takeIf { source.listSource == JourneyListSource.PATTERN_USERS })
         val experiment = experiments.getExperimentById(id)
         model.addAttribute("experiment", experiment)
-        model.addAttribute("hasGoal", !experiment.goalEventName.isNullOrBlank())
         model.addAttribute("query", query)
         model.addAttribute("timeline", details.timeline)
         model.addAttribute("funnelUser", details.funnelUser)

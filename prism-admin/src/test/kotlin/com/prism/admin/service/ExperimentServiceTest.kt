@@ -39,7 +39,7 @@ class ExperimentServiceTest : FunSpec({
     val changes = mockk<ExperimentChangeRepository>(relaxed = true)
     val impressions = mockk<ImpressionLogRepository>(relaxed = true)
     val experimentService = ExperimentService(experimentRepository, changes, impressions, mockk<io.github.silbaram.prism.admin.service.PopulationService>(relaxed = true),
-        mockk<io.github.silbaram.prism.admin.service.FeatureDefinitionService>())
+        mockk<io.github.silbaram.prism.admin.service.FeatureDefinitionService>(), mockk(relaxed = true), mockk(relaxed = true))
 
     beforeTest {
         clearMocks(experimentRepository, changes, impressions)
@@ -91,7 +91,7 @@ class ExperimentServiceTest : FunSpec({
         every { experimentRepository.findForUpdate(1) } returns entity
         val dto = io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto(
             "e", "after", "signup", ExperimentStatus.ACTIVE, listOf(VariantDto("A", 20)))
-        shouldThrow<InvalidVariantWeightException> { experimentService.updateExperiment(1, dto) }
+        shouldThrow<InvalidVariantWeightException> { experimentService.updateExperiment(1, entity.editVersion, dto) }
         entity.description shouldBe "before"
         entity.goalEventName shouldBe "purchase"
         verify(exactly = 0) { experimentRepository.save(any()) }
@@ -111,10 +111,10 @@ class ExperimentServiceTest : FunSpec({
         shouldThrow<IllegalArgumentException> {
             experimentService.createExperiment(ExperimentCreateDto("e", "", "  ", listOf(VariantDto("A", 100))))
         }
-        val entity = ExperimentEntity(id = 1, key = "e", description = "")
+        val entity = ExperimentEntity(id = 1, key = "e", description = "", goalEventName = "purchase")
         every { experimentRepository.findForUpdate(1) } returns entity
         every { experimentRepository.save(any()) } answers { firstArg() }
-        val updated = experimentService.updateExperiment(1,
+        val updated = experimentService.updateExperiment(1, entity.editVersion,
             io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto(
                 "e", "", "purchase", ExperimentStatus.DRAFT, listOf(VariantDto("A", 100))))
         updated.goalEventName shouldBe "purchase"
@@ -133,12 +133,12 @@ class ExperimentServiceTest : FunSpec({
     }
 
     test("update rejects duplicate names before changing a managed experiment") {
-        val entity = ExperimentEntity(id = 1, key = "e", description = "before").apply {
+        val entity = ExperimentEntity(id = 1, key = "e", description = "before", goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "A", weight = 100))
         }
         every { experimentRepository.findForUpdate(1) } returns entity
         shouldThrow<IllegalArgumentException> {
-            experimentService.updateExperiment(1, io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto(
+            experimentService.updateExperiment(1, entity.editVersion, io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto(
                 "e", "after", "purchase", ExperimentStatus.ACTIVE, listOf(VariantDto("B", 50), VariantDto("B", 50))))
         }
         entity.description shouldBe "before"
@@ -148,7 +148,7 @@ class ExperimentServiceTest : FunSpec({
     }
 
     test("starting an invalid historical experiment does not activate it") {
-        val entity = ExperimentEntity(id = 1, key = "e", description = "").apply {
+        val entity = ExperimentEntity(id = 1, key = "e", description = "", goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "B", weight = 50))
             addVariant(VariantEntity(name = "B", weight = 50))
         }

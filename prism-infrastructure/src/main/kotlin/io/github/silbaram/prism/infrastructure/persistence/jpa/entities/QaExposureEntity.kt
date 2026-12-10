@@ -26,8 +26,8 @@ class QaExposureEntity(
     @OnDelete(action = OnDeleteAction.CASCADE)
     val variant: VariantEntity,
 
-    @Column(name = "goal_event_name")
-    val goalEventName: String?,
+    @Column(name = "goal_event_name", nullable = false)
+    val goalEventName: String,
 
     @Convert(converter = UtcLogTimestampConverter::class)
     @Column(name = "exposed_at", nullable = false, columnDefinition = "DATETIME(6)")

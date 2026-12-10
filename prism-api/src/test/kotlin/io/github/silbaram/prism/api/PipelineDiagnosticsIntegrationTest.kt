@@ -53,7 +53,7 @@ class PipelineDiagnosticsIntegrationTest {
             PipelineInboxEntity("done", "event3", "private-user-payload", status = "DONE"),
             PipelineInboxEntity("rejected", "event4", "private-user-payload", status = "REJECTED")))
         outbox.saveAll(listOf(PipelineOutboxEntity("warehouse", "WAREHOUSE", "private-user-payload", now.minusSeconds(60)),
-            PipelineOutboxEntity("dead-letter", "DEAD_LETTER", "private-user-payload", null)))
+            PipelineOutboxEntity("dead-letter", "DEAD_LETTER", "private-user-payload", now)))
         val response = get()
         assertEquals(200, response.statusCode(), response.body())
         val json = mapper.readTree(response.body())
@@ -68,8 +68,7 @@ class PipelineDiagnosticsIntegrationTest {
         assertEquals(2, json["outbox"]["pendingCount"].asInt())
         assertEquals(1, json["outbox"]["deadLetterPendingCount"].asInt())
         assertEquals(1, json["outbox"]["warehousePendingCount"].asInt())
-        assertEquals(1, json["outbox"]["unknownAgeCount"].asInt())
-        assertTrue(json["outbox"]["oldestKnownPendingAgeSeconds"].asLong() in 60..70)
+        assertTrue(json["outbox"]["oldestPendingAgeSeconds"].asLong() in 60..70)
         assertFalse(response.body().contains("private-"))
     }
 
@@ -79,6 +78,6 @@ class PipelineDiagnosticsIntegrationTest {
         val json = mapper.readTree(response.body())
         assertEquals(0, json["inbox"]["pendingCount"].asInt())
         assertTrue(json["inbox"]["oldestPendingAgeSeconds"].isNull)
-        assertTrue(json["outbox"]["oldestKnownPendingAgeSeconds"].isNull)
+        assertTrue(json["outbox"]["oldestPendingAgeSeconds"].isNull)
     }
 }

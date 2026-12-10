@@ -54,15 +54,15 @@ data class JourneyPatternPath(val groups: List<List<String>>, val truncated: Boo
     }
 }
 data class JourneyPatternRow(val path: JourneyPatternPath, val users: Long, val goals: Long,
-    val sharePercent: Double, val goalPercent: Double?, val sampleUsers: List<String>)
+    val sharePercent: Double, val goalPercent: Double, val sampleUsers: List<String>)
 data class JourneyPatternVariant(val variant: String, val users: Long, val excludedUsers: Long,
     val patternCount: Int, val unlistedUsers: Long, val patterns: List<JourneyPatternRow>)
-data class JourneyPatternReport(val groups: List<JourneyPatternVariant>, val events: Int, val goalEventName: String?)
+data class JourneyPatternReport(val groups: List<JourneyPatternVariant>, val events: Int, val goalEventName: String)
 data class JourneyPatternUser(val userId: String, val variant: String, val firstAt: LocalDateTime,
     val lastAt: LocalDateTime, val events: Long, val hasGoal: Boolean, val path: JourneyPatternPath?,
     internal val afterCursor: Boolean = true)
 data class JourneyPatternUsers(val items: List<JourneyPatternUser>, val nextUser: String?, val totalUsers: Long,
-    val goalUsers: Long?, val matchedUsers: Long, val path: JourneyPatternPath?, val goalEventName: String?)
+    val goalUsers: Long, val matchedUsers: Long, val path: JourneyPatternPath?, val goalEventName: String)
 
 @Service
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -71,7 +71,7 @@ class JourneyPatternService(private val experiments: ExperimentRepository, priva
         query.validate()
         val experiment = experiments.findById(id).orElseThrow { ExperimentNotFoundException(id) }
         val variants = experiment.variants.map { it.name }.filter { query.variant == null || it == query.variant }
-        val accumulator = JourneyPatternAccumulator(query, experiment.goalEventName?.takeIf(String::isNotBlank), variants)
+        val accumulator = JourneyPatternAccumulator(query, experiment.goalEventName, variants)
         scan(experiment.key, query) { accumulator.accept(it) }
         return accumulator.finish()
     }
@@ -85,8 +85,7 @@ class JourneyPatternService(private val experiments: ExperimentRepository, priva
         require(size in 1..100) { "페이지 크기는 1–100이어야 합니다." }
         require(goalState in setOf("ALL", "REACHED", "NOT_REACHED")) { "목표 발생 조건을 확인하세요." }
         val experiment = experiments.findById(id).orElseThrow { ExperimentNotFoundException(id) }
-        val goal = experiment.goalEventName?.takeIf(String::isNotBlank)
-        require(goal != null || goalState == "ALL") { "목표 이벤트가 없는 실험에서는 목표 발생 조건으로 필터링할 수 없습니다." }
+        val goal = experiment.goalEventName
         val selected = JourneyPatternUserAccumulator(pathKey, goal, goalState, size)
         val classifier = JourneyPatternClassifier(query.depth, goal, consume = selected::accept)
         scan(experiment.key, query, afterUser) { classifier.accept(it) }
@@ -111,7 +110,7 @@ class JourneyPatternService(private val experiments: ExperimentRepository, priva
 }
 
 /** The report and full user lists share one bounded classifier, including goals beyond a displayed prefix. */
-internal class JourneyPatternClassifier(private val depth: Int, private val goal: String?, private val maxEvents: Int = 200_000,
+internal class JourneyPatternClassifier(private val depth: Int, private val goal: String, private val maxEvents: Int = 200_000,
     private val consume: (JourneyPatternUser) -> Unit) {
     var events = 0
         private set
@@ -175,7 +174,7 @@ internal class JourneyPatternClassifier(private val depth: Int, private val goal
 }
 
 /** Retains at most depth names per current user and three example IDs per pattern. */
-internal class JourneyPatternAccumulator(private val query: JourneyPatternQuery, private val goal: String?, variants: List<String>,
+internal class JourneyPatternAccumulator(private val query: JourneyPatternQuery, private val goal: String, variants: List<String>,
     maxEvents: Int = 200_000, private val maxPatterns: Int = 5_000) {
     private class Count {
         var users = 0L
@@ -213,7 +212,7 @@ internal class JourneyPatternAccumulator(private val query: JourneyPatternQuery,
             // Stable ties retain the database's first-user order; names are never joined to create a key.
             val rows = group.paths.entries.sortedByDescending { it.value.users }.take(query.top).map { (path, count) ->
                 JourneyPatternRow(path, count.users, count.goals, count.users.toDouble() / group.users * 100,
-                    goal?.let { count.goals.toDouble() / count.users * 100 }, count.examples.toList())
+                    count.goals.toDouble() / count.users * 100, count.examples.toList())
             }
             JourneyPatternVariant(variant, group.users, group.excluded, group.paths.size,
                 group.users - group.excluded - rows.sumOf { it.users }, rows)
@@ -222,7 +221,7 @@ internal class JourneyPatternAccumulator(private val query: JourneyPatternQuery,
 }
 
 /** Keep complete totals for one path but retain only a single page plus the next-user sentinel. */
-internal class JourneyPatternUserAccumulator(private val pathKey: String, private val goal: String?,
+internal class JourneyPatternUserAccumulator(private val pathKey: String, private val goal: String,
     private val goalState: String, private val size: Int) {
     private val items = mutableListOf<JourneyPatternUser>()
     private var total = 0L
@@ -243,6 +242,6 @@ internal class JourneyPatternUserAccumulator(private val pathKey: String, privat
     fun finish(): JourneyPatternUsers {
         val page = items.take(size)
         return JourneyPatternUsers(page, page.lastOrNull()?.userId?.takeIf { items.size > size },
-            total, goals.takeIf { goal != null }, matched, path, goal)
+            total, goals, matched, path, goal)
     }
 }

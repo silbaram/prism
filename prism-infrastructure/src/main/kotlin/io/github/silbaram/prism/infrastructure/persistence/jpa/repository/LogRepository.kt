@@ -24,15 +24,13 @@ interface ImpressionLogRepository : JpaRepository<ImpressionLogEntity, Long> {
     fun findFirstByUserIdAndExperimentKeyOrderByTimestampDescEventIdDescIdDesc(userId: String, experimentKey: String): ImpressionLogEntity?
 }
 
-// New events reference the exposure validated when the event was accepted, regardless of clock skew.
-// Historical rows have no reference; retain their conservative timestamp check.
-// EXISTS avoids multiplying conversions by repeated exposures and validates attribution identities.
+// Check the linked exposure by primary key, including identity and variant despite clock skew.
 internal const val ATTRIBUTED_CONVERSION = """
     EXISTS (
         SELECT i.id FROM ImpressionLogEntity i
         WHERE i.experimentKey = c.experimentKey AND i.variant = c.variant
           AND i.userId = c.userId
-          AND (i.id = c.impressionId OR (c.impressionId IS NULL AND i.timestamp <= c.timestamp)))
+          AND i.id = c.impressionId)
 """
 private const val ELIGIBLE_CONVERSION = "c.experimentKey = :experimentKey AND " + ATTRIBUTED_CONVERSION
 
@@ -55,6 +53,13 @@ interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
         "c.eventName, c.variant, COUNT(DISTINCT c.userId), COUNT(c), MAX(c.timestamp)) FROM ConversionLogEntity c WHERE " +
         ELIGIBLE_CONVERSION + " AND (:eventName IS NULL OR c.eventName = :eventName) GROUP BY c.eventName, c.variant ORDER BY c.eventName, c.variant")
     fun eventMetrics(experimentKey: String, eventName: String?): List<EventMetricRow>
+
+    // Both arms see the same database snapshot, including a concurrently arriving exposure and its event.
+    @Query("SELECT i.variant AS variant, cast(null as String) AS eventName, COUNT(DISTINCT i.userId) AS users " +
+        "FROM ImpressionLogEntity i WHERE i.experimentKey = :experimentKey GROUP BY i.variant UNION ALL " +
+        "SELECT c.variant AS variant, c.eventName AS eventName, COUNT(DISTINCT c.userId) AS users FROM ConversionLogEntity c WHERE " +
+        ELIGIBLE_CONVERSION + " AND c.eventName IN :names GROUP BY c.variant, c.eventName")
+    fun guardrailUsers(experimentKey: String, names: Collection<String>): List<GuardrailUsers>
 
     // Read projections with a keyset cursor: never retain every user's event history in memory.
     @Query("SELECT new io.github.silbaram.prism.infrastructure.persistence.jpa.repository.FunnelEventRow(" +
@@ -108,3 +113,9 @@ data class JourneyPatternEventRow(val id: Long, val userId: String, val variant:
 
 data class EventObservationRow(val eventName: String, val events: Long, val experiments: Long, val lastOccurredAt: LocalDateTime)
 data class EventMetricRow(val eventName: String, val variant: String, val users: Long, val events: Long, val lastOccurredAt: LocalDateTime)
+
+interface GuardrailUsers {
+    val eventName: String?
+    val variant: String
+    val users: Long
+}

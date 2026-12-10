@@ -40,7 +40,6 @@ tasks.register<Test>("mysqlTest") {
 
 dependencies {
     implementation(project(":prism-core"))
-    implementation(project(":prism-targeting-spel"))
     implementation(project(":prism-common"))
     implementation(project(":prism-infrastructure"))
 

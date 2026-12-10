@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 class ReliabilityStatisticsTest {
     private val weights = listOf("A" to 50, "B" to 50)
     private fun srm(a: Long, b: Long) = sampleRatioMismatch(weights, mapOf("A" to a, "B" to b), a + b)
-    private fun group(name: String, users: Long, converted: Long?) = VariantStats(name, users, converted, null, null)
+    private fun group(name: String, users: Long, converted: Long) = VariantStats(name, users, converted, null, null)
 
     @Test
     fun `SRM uses chi square tails for two and multiple unequal weight variants`() {
@@ -77,7 +77,7 @@ class ReliabilityStatisticsTest {
         assertEquals(ComparisonStatus.NOT_ENDED, compareConversionRates(groups, srm(100, 100), false).status)
         assertEquals(ComparisonStatus.BLOCKED, compareConversionRates(groups, srm(700, 300), true).status)
         assertEquals(ComparisonStatus.BLOCKED,
-            compareConversionRates(listOf(group("A", 100, null), group("B", 100, null)), srm(100, 100), true).status)
+            compareConversionRates(listOf(group("A", 100, -1), group("B", 100, 0)), srm(100, 100), true).status)
         listOf(0L, 1L, 100L).forEach { converted ->
             assertEquals(ComparisonStatus.INSUFFICIENT_DATA,
                 compareConversionRates(listOf(group("A", 100, converted), group("B", 100, converted)), srm(100, 100), true).status)

@@ -14,7 +14,7 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.boot.WebApplicationType
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.core.io.ClassPathResource
@@ -32,15 +32,15 @@ import java.util.concurrent.*
 /** Run with :prism-api:mysqlTest. Creates and drops only its own uniquely named databases. */
 @Tag("mysql")
 class MySqlMetricIntegrityTest {
-    @ParameterizedTest(name = "migrate existing database = {0}, JVM zone = {1}")
-    @CsvSource("false,UTC", "false,Asia/Seoul", "true,UTC", "true,Asia/Seoul")
-    fun `fresh and migrated MySQL schemas preserve exact identities and exposure attribution`(migrate: Boolean, zone: String) {
+    @ParameterizedTest(name = "JVM zone = {0}")
+    @ValueSource(strings = ["UTC", "Asia/Seoul"])
+    fun `MySQL schema preserves exact identities and exposure attribution`(zone: String) {
         val originalZone = TimeZone.getDefault()
         TimeZone.setDefault(TimeZone.getTimeZone(zone))
-        try { verifySchema(migrate) } finally { TimeZone.setDefault(originalZone) }
+        try { verifySchema() } finally { TimeZone.setDefault(originalZone) }
     }
 
-    private fun verifySchema(migrate: Boolean) {
+    private fun verifySchema() {
         val baseUrl = requireNotNull(System.getenv("PRISM_TEST_MYSQL_URL"))
         val username = System.getenv("PRISM_TEST_MYSQL_USERNAME") ?: "root"
         val password = System.getenv("PRISM_TEST_MYSQL_PASSWORD") ?: ""
@@ -55,53 +55,23 @@ class MySqlMetricIntegrityTest {
             }
             try {
                 DriverManager.getConnection(url, username, password).use { connection ->
-                    if (migrate) {
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("mysql/pre-027-schema.sql"))
-                        seedHistoricalEvents(connection)
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/027_metric_integrity.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/028_exact_identity_and_attribution.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/029_local_evaluation_events.sql"))
-                        connection.createStatement().use { sql ->
-                            sql.executeUpdate("INSERT INTO experiments (experiment_key, description, status) VALUES " +
-                                "('exposed-draft', '', 'DRAFT'), ('exposed-draft ', '', 'DRAFT'), " +
-                                "('paused', '', 'PAUSED'), ('ended', '', 'ENDED')")
-                            sql.executeUpdate("INSERT INTO log_impression (experiment_key, variant, user_id) " +
-                                "VALUES ('exposed-draft', 'A', 'u')")
-                        }
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/030_experiment_reliability.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/031_experiment_operations.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/032_experiment_scale.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/033_advanced_analysis.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/034_analysis_finalization_retry.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/035_event_catalog.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/036_user_journeys.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/037_saved_funnels.sql"))
-                        connection.createStatement().use { it.executeUpdate("INSERT INTO pipeline_outbox (id, kind, payload) VALUES ('historical', 'DEAD_LETTER', '{}')") }
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/038_pipeline_diagnostics_targeting.sql"))
-                        connection.createStatement().use {
-                            it.executeUpdate("INSERT INTO analysis_plans (experiment_id, control_variant, outcome_hours, lateness_hours, segments_json, cuped_enabled, created_at) " +
-                                "SELECT id, 'A', 24, 24, '{}', FALSE, UTC_TIMESTAMP(6) FROM experiments WHERE experiment_key = 'ended'")
-                        }
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/039_sample_design.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/040_qa_assignments.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/041_feature_settings.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/042_qa_exposures.sql"))
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("migrations/043_experiment_page_views.sql"))
-                        assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM analysis_plans WHERE sample_design_json IS NULL AND control_variant = 'A'"))
-                        assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM pipeline_outbox WHERE id = 'historical' AND created_at IS NULL"))
-                        connection.createStatement().use { it.executeUpdate("DELETE FROM pipeline_outbox WHERE id = 'historical'") }
-                        assertEquals(1L, scalar(connection, "SELECT configuration_locked FROM experiments WHERE experiment_key = 'exposed-draft'"))
-                        assertEquals(0L, scalar(connection, "SELECT configuration_locked FROM experiments WHERE experiment_key = 'exposed-draft '"))
-                        assertEquals(2L, scalar(connection, "SELECT COUNT(*) FROM experiments WHERE experiment_key IN ('paused', 'ended') AND configuration_locked = TRUE"))
-                        assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM log_conversion_unattributed_archive"))
-                        assertEquals(3L, scalar(connection, "SELECT COUNT(*) FROM log_conversion WHERE impression_id IS NULL"))
-                    } else {
-                        ScriptUtils.executeSqlScript(connection, ClassPathResource("schema.sql"))
-                    }
+                    ScriptUtils.executeSqlScript(connection, ClassPathResource("schema.sql"))
                     connection.createStatement().use { statement ->
-                        statement.executeUpdate("INSERT INTO feature_definitions VALUES ('checkout.summary', 'Summary', '{}')")
-                        statement.executeUpdate("INSERT INTO experiments (experiment_key, description, status, feature_key) VALUES " +
-                            "('first-settings', '', 'ACTIVE', 'checkout.summary'), ('second-settings', '', 'DRAFT', 'checkout.summary')")
+                        assertThrows(SQLException::class.java) {
+                            statement.executeUpdate("INSERT INTO experiments (experiment_key, description, status) VALUES ('missing-goal', '', 'DRAFT')")
+                        }
+                        assertThrows(SQLException::class.java) {
+                            statement.executeUpdate("INSERT INTO experiments (experiment_key, description, status, goal_event_name) VALUES ('blank-goal', '', 'DRAFT', '  ')")
+                        }
+                        assertThrows(SQLException::class.java) {
+                            statement.executeUpdate("INSERT INTO experiment_changes (experiment_id, experiment_key, action) VALUES (1, 'audit', 'CREATE')")
+                        }
+                        assertThrows(SQLException::class.java) {
+                            statement.executeUpdate("INSERT INTO experiment_changes (experiment_id, experiment_key, action, actor) VALUES (1, 'audit', 'CREATE', ' ')")
+                        }
+                        statement.executeUpdate("INSERT INTO feature_definitions (feature_key, description, parameters_json) VALUES ('checkout.summary', 'Summary', '{}')")
+                        statement.executeUpdate("INSERT INTO experiments (experiment_key, description, goal_event_name, status, feature_key) VALUES " +
+                            "('first-settings', '', 'purchase', 'ACTIVE', 'checkout.summary'), ('second-settings', '', 'purchase', 'DRAFT', 'checkout.summary')")
                         assertThrows(SQLException::class.java) {
                             statement.executeUpdate("UPDATE experiments SET status = 'SCHEDULED' WHERE experiment_key = 'second-settings'")
                         }
@@ -111,6 +81,11 @@ class MySqlMetricIntegrityTest {
                         statement.executeUpdate("DELETE FROM feature_definitions WHERE feature_key = 'checkout.summary'")
                     }
                     assertExactCollations(connection)
+                    assertEquals(3L, scalar(connection, """SELECT COUNT(*) FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE() AND IS_NULLABLE = 'NO' AND
+                        ((TABLE_NAME = 'log_conversion' AND COLUMN_NAME = 'impression_id') OR
+                         (TABLE_NAME = 'experiment_qa_exposures' AND COLUMN_NAME = 'goal_event_name') OR
+                         (TABLE_NAME = 'pipeline_outbox' AND COLUMN_NAME = 'created_at'))"""))
                     assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'analysis_plans' AND COLUMN_NAME = 'sample_design_json' AND IS_NULLABLE = 'YES'"))
                     assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pipeline_outbox' AND COLUMN_NAME = 'created_at' AND DATETIME_PRECISION = 6"))
                     assertEquals(1L, scalar(connection, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'targeting_attributes' AND COLUMN_NAME = 'attribute_name' AND COLLATION_NAME = 'utf8mb4_0900_bin'"))
@@ -213,6 +188,21 @@ class MySqlMetricIntegrityTest {
                     assertFalse(experiments.findScheduleCandidates(scheduleStart.minusSeconds(1)).contains(scheduled.id))
                     assertTrue(experiments.findScheduleCandidates(scheduleStart).contains(scheduled.id))
                     val tx = org.springframework.transaction.support.TransactionTemplate(context.getBean(org.springframework.transaction.PlatformTransactionManager::class.java))
+                    val rules = context.getBean(GuardrailRuleRepository::class.java)
+                    val alerts = context.getBean(GuardrailAlertRepository::class.java)
+                    val monitored = rules.save(GuardrailRuleEntity(experiment = scheduled, eventName = "error", controlVariant = "A",
+                        minimumUsers = 100, thresholdPoints = java.math.BigDecimal.ONE, recipient = "oncall", enabled = true))
+                    fun incident() = GuardrailAlertEntity(rule = monitored, variant = "B", controlVariant = "A",
+                        controlUsers = 0, controlExposed = 100, variantUsers = 1, variantExposed = 100, minimumUsers = 100,
+                        thresholdPoints = java.math.BigDecimal.ONE, recipient = "oncall", openedAt = scheduleStart)
+                    val previous = alerts.save(incident())
+                    tx.executeWithoutResult {
+                        assertEquals(0, alerts.closeOpen(-1L, scheduleStart, "감시 종료"))
+                        assertEquals(1, alerts.closeOpen(scheduled.id!!, scheduleStart, "운영자 일시중지"))
+                    }
+                    assertEquals(scheduleStart, alerts.findById(previous.id!!).orElseThrow().closedAt)
+                    val next = alerts.save(incident()) // Closing releases MySQL's unique slot for the next episode.
+                    assertEquals(next.id, alerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(scheduled.id!!).single().id)
                     tx.executeWithoutResult {
                         val stored = experiments.findById(scheduled.id!!).orElseThrow()
                         assertEquals(5, stored.trafficAllocation)
@@ -229,7 +219,7 @@ class MySqlMetricIntegrityTest {
                     val largeSnapshot = "{\"targetingRules\":[\"${"x".repeat(40_000)}\",\"${"y".repeat(40_000)}\"]}"
                     val largeChange = changes.save(ExperimentChangeEntity(experimentId = 987654321L,
                         experimentKey = "audit-large", action = "UPDATE", beforeSnapshot = largeSnapshot,
-                        afterSnapshot = largeSnapshot))
+                        afterSnapshot = largeSnapshot, actor = "test"))
                     assertEquals(largeSnapshot, changes.findById(largeChange.id!!).orElseThrow().afterSnapshot)
                     DriverManager.getConnection(url, username, password).use { connection ->
                         connection.createStatement().use { statement ->
@@ -248,12 +238,6 @@ class MySqlMetricIntegrityTest {
                     fun track(user: String, key: String = "checkout", event: String = "purchase") =
                         tracker.trackConversion(TrackConversionCommand(userId = user, experimentKey = key, eventName = event))
 
-                    if (migrate) {
-                        assertNull(experiments.findByKey("legacy")!!.goalEventName)
-                        assertTrue(experiments.findByKey("legacy")!!.configurationLocked)
-                        assertEquals(1L, conversions.countConversionsByVariant("legacy", "purchase").single()[1])
-                        assertEquals(1L, conversions.countEventsByVariant("legacy").single()[3])
-                    }
                     val keys = listOf("checkout", "Checkout", "chéckout", "checkout ")
                     keys.forEach { key ->
                         experiments.save(ExperimentEntity(key = key, description = "exact identity", goalEventName = "purchase").apply {
@@ -272,7 +256,7 @@ class MySqlMetricIntegrityTest {
                         assertNull(lookup.loadLatestImpression("User-1", key))
                         assertInstanceOf(TrackConversionResult.Rejected::class.java, track("User-1", key))
                     }
-                    assertEquals(if (migrate) 3L else 0L, conversions.count())
+                    assertEquals(0L, conversions.count())
                     impressions.save(ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = "user-1", timestamp = ahead))
                     assertInstanceOf(TrackConversionResult.Recorded::class.java, track("User-1"))
                     assertEquals(2L, impressions.countImpressionsByVariant("checkout").single()[1])
@@ -288,6 +272,10 @@ class MySqlMetricIntegrityTest {
                     }
                     assertEquals(3L, conversions.countConversionsByVariant("checkout", "purchase").single()[1])
                     assertEquals(4, conversions.countEventsByVariant("checkout").size)
+                    val guardrailCounts = conversions.guardrailUsers("checkout", listOf("purchase", "purchase "))
+                        .associate { (it.eventName to it.variant) to it.users }
+                    assertEquals(mapOf((null to "A") to 4L, ("purchase" to "A") to 3L, ("purchase " to "A") to 1L), guardrailCounts)
+
 
                     listOf("a", "A ").forEach { variant ->
                         val latest = impressions.save(ImpressionLogEntity(experimentKey = "checkout", variant = variant,
@@ -318,8 +306,8 @@ class MySqlMetricIntegrityTest {
     private fun verifySavedFunnels(context: org.springframework.context.ConfigurableApplicationContext) {
         val experiments = context.getBean(ExperimentRepository::class.java)
         val funnels = context.getBean(SavedFunnelRepository::class.java)
-        val experiment = experiments.saveAndFlush(ExperimentEntity(key = "native-funnels", description = ""))
-        val other = experiments.saveAndFlush(ExperimentEntity(key = "native-funnels-other", description = ""))
+        val experiment = experiments.saveAndFlush(ExperimentEntity(key = "native-funnels", description = "", goalEventName = "purchase"))
+        val other = experiments.saveAndFlush(ExperimentEntity(key = "native-funnels-other", description = "", goalEventName = "purchase"))
         val experimentId = experiment.id!!
         val otherId = other.id!!
         val at = LocalDateTime.of(2026, 9, 13, 2, 3, 4, 123456000)
@@ -429,7 +417,7 @@ class MySqlMetricIntegrityTest {
         for (name in names) for (variant in variants) {
             val shown = impressions.saveAndFlush(ImpressionLogEntity(experimentKey = "native-journey", userId = name, variant = variant, timestamp = at))
             conversions.saveAndFlush(ConversionLogEntity(experimentKey = "native-journey", userId = name, variant = variant,
-                eventName = "purchase", timestamp = at, impressionId = shown.id))
+                eventName = "purchase", timestamp = at, impressionId = shown.id!!))
         }
         val rows = journeys.users("native-journey", at, at.plusDays(1), "purchase", null, null, "ALL", null, null, 100)
         assertEquals(names.size * variants.size, rows.size)
@@ -573,7 +561,7 @@ class MySqlMetricIntegrityTest {
         layers.saveAndFlush(ExperimentLayerEntity("checkout-layer", "Native layer"))
         val experiments = context.getBean(ExperimentRepository::class.java)
         val layered = experiments.saveAndFlush(ExperimentEntity(key = "native-layer", description = "",
-            layerKey = "checkout-layer", layerStart = 0, layerEnd = 5000, stickyBucketing = true))
+            layerKey = "checkout-layer", layerStart = 0, layerEnd = 5000, stickyBucketing = true, goalEventName = "purchase"))
         assertEquals(5000, experiments.findById(layered.id!!).orElseThrow().layerAllocation()!!.end)
         val sticky = context.getBean(io.github.silbaram.prism.api.traffic.application.service.StickyAssignmentService::class.java)
         val pool = Executors.newFixedThreadPool(4)
@@ -691,26 +679,14 @@ class MySqlMetricIntegrityTest {
         } finally { pool.shutdownNow() }
     }
 
-    private fun seedHistoricalEvents(connection: Connection) {
-        connection.createStatement().use { sql ->
-            sql.executeUpdate("INSERT INTO experiments (experiment_key, description, status) VALUES ('legacy', '', 'ACTIVE')")
-            sql.executeUpdate("INSERT INTO log_impression (experiment_key, variant, user_id, timestamp) VALUES ('legacy', 'A', 'u', '2020-01-01 12:00:00')")
-            sql.executeUpdate("""
-                INSERT INTO log_conversion (experiment_key, variant, user_id, event_name, timestamp) VALUES
-                ('legacy', 'A', 'u', 'purchase', '2020-01-01 12:01:00'),
-                ('legacy', 'A', 'u', 'purchase', '2020-01-01 11:59:00'),
-                ('legacy', 'A', 'ghost', 'purchase', '2020-01-01 12:01:00'),
-                ('legacy', NULL, 'unknown', 'purchase', '2020-01-01 12:01:00')
-            """.trimIndent())
-        }
-    }
-
     private fun assertExactCollations(connection: Connection) {
         val expected = mapOf("experiments" to setOf("experiment_key", "goal_event_name", "layer_key"),
             "variants" to setOf("name"), "log_impression" to setOf("experiment_key", "variant", "user_id", "event_id"),
             "log_conversion" to setOf("experiment_key", "variant", "user_id", "event_name", "event_id"),
             "event_receipts" to setOf("event_id", "payload_hash", "config_version"),
             "experiment_changes" to setOf("experiment_key"), "experiment_guardrails" to setOf("event_name"),
+            "guardrail_rules" to setOf("event_name", "control_variant"),
+            "guardrail_alerts" to setOf("variant", "control_variant", "open_variant"),
             "event_definitions" to setOf("event_name"),
             "saved_funnels" to setOf("name"),
             "analysis_plans" to setOf("control_variant"), "analysis_observations" to setOf("id", "user_id", "variant"),

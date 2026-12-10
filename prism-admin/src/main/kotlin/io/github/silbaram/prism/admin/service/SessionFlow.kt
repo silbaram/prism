@@ -12,6 +12,7 @@ data class SessionFlowNode(
     val labels: List<String>,
     val note: String?,
     val sessions: Int,
+    val shownSessions: Int,
     val recentVisits: List<ObservedSession>
 ) {
     val visibleLabels: List<String> get() = labels.take(3)
@@ -30,8 +31,8 @@ data class SessionFlow(
     val shownSessions: Int,
     val recentVisits: List<ObservedSession>
 ) {
-    val widestStage: Int get() = stages.maxOf { it.nodes.size }
-    val maxEdgeSessions: Int get() = edges.maxOf { it.sessions }
+    val widestStage: Int get() = stages.maxOfOrNull { it.nodes.size } ?: 0
+    val maxEdgeSessions: Int get() = edges.maxOfOrNull { it.sessions } ?: 1
 }
 
 private data class FlowStop(
@@ -42,22 +43,81 @@ private data class FlowStop(
     val sourceKey: Pair<SessionAcquisition, SessionLocation>? = null
 )
 
-internal fun sessionFlow(sessions: List<ObservedSession>): SessionFlow {
-    val routes = sessions.groupBy(::flowStops).entries.sortedByDescending { it.value.size }.take(VISIBLE_PATHS)
+data class TransitionRate(val variant: String, val moved: Int, val reached: Int, val recentVisits: List<ObservedSession>) {
+    val visitIds: String get() = recentVisits.joinToString(",") { it.id.toString() }
+    val percent: Double? get() = if (reached > 0) 100.0 * moved / reached else null
+}
+
+data class FlowComparison(val edge: SessionFlowEdge, val rates: List<TransitionRate>, val reference: String?) {
+    private val referencePercent = rates.firstOrNull { it.variant == reference }?.percent
+    fun difference(rate: TransitionRate): Double? {
+        val percent = rate.percent ?: return null
+        return referencePercent?.let { percent - it }
+    }
+}
+
+private class VisitTally {
+    var count = 0
+    var samples = emptyList<ObservedSession>()
+
+    fun add(size: Int, recent: List<ObservedSession>) {
+        count += size
+        samples = recentVisits(samples + recent)
+    }
+}
+
+private class TransitionCounts {
+    val reached = mutableMapOf<Int, VisitTally>()
+    val moved = mutableMapOf<Pair<Int, Int>, VisitTally>()
+}
+
+internal class ComparedSessionFlows(cohorts: Map<String, List<ObservedSession>>, reference: String?) {
+    val flows: Map<String, SessionFlow>
+    val comparisons: List<FlowComparison>
+
+    init {
+        // Stage and full path identity are shared across panels, even if a route falls outside a panel's top five.
+        val stopIds = mutableMapOf<FlowStop, Int>()
+        val totals = cohorts.keys.associateWith { TransitionCounts() }
+        flows = cohorts.mapValues { (variant, visits) ->
+            val routes = visits.groupBy(::flowStops)
+            val counts = totals.getValue(variant)
+            for ((stops, sessions) in routes) {
+                val ids = stops.map { stop -> stopIds.getOrPut(stop) { stopIds.size } }
+                val recent = recentVisits(sessions)
+                for (id in ids) counts.reached.getOrPut(id, ::VisitTally).add(sessions.size, recent)
+                for (edge in ids.zipWithNext()) counts.moved.getOrPut(edge, ::VisitTally).add(sessions.size, recent)
+            }
+            visibleFlow(routes.entries.sortedByDescending { it.value.size }.take(VISIBLE_PATHS), stopIds, counts)
+        }
+        comparisons = flows.values.flatMap { it.edges }.distinctBy { it.from.id to it.to.id }.map { edge ->
+            val key = edge.from.id to edge.to.id
+            val rates = totals.map { (variant, counts) ->
+                val moved = counts.moved[key]
+                TransitionRate(variant, moved?.count ?: 0, counts.reached[edge.from.id]?.count ?: 0, moved?.samples.orEmpty())
+            }
+            FlowComparison(edge, rates, reference)
+        }
+    }
+}
+
+private fun visibleFlow(
+    routes: List<Map.Entry<List<FlowStop>, List<ObservedSession>>>,
+    stopIds: Map<FlowStop, Int>,
+    totals: TransitionCounts
+): SessionFlow {
     val counts = linkedMapOf<FlowStop, Int>()
-    val recentByStop = mutableMapOf<FlowStop, MutableList<ObservedSession>>()
     val transitions = linkedMapOf<Pair<FlowStop, FlowStop>, Int>()
     for ((stops, visits) in routes) {
-        val recent = recentVisits(visits)
         for (stop in stops) {
             counts.merge(stop, visits.size, Int::plus)
-            recentByStop.getOrPut(stop, ::mutableListOf).addAll(recent)
         }
         for (edge in stops.zipWithNext()) transitions.merge(edge, visits.size, Int::plus)
     }
-    val nodes = counts.entries.withIndex().associate { (id, entry) ->
-        val (stop, count) = entry
-        stop to SessionFlowNode(id, stop.kind, stop.labels, stop.note, count, recentVisits(recentByStop.getValue(stop)))
+    val nodes = counts.entries.associate { (stop, count) ->
+        val id = stopIds.getValue(stop)
+        val all = totals.reached.getValue(id)
+        stop to SessionFlowNode(id, stop.kind, stop.labels, stop.note, all.count, count, all.samples)
     }
     val stages = nodes.keys.groupBy(FlowStop::position).toSortedMap().map { (position, stops) ->
         val title = when (position) {

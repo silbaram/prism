@@ -45,6 +45,15 @@ class AdvancedAnalysisIntegrationTest {
     @Autowired lateinit var changes: ExperimentChangeRepository
     @Autowired lateinit var environment: Environment
 
+    @Autowired lateinit var transactionManager: org.springframework.transaction.PlatformTransactionManager
+
+    private fun finalizerWithFailedLookup(id: Long): AnalysisFinalizer {
+        val repository = io.mockk.mockk<ExperimentRepository>()
+        io.mockk.every { repository.findById(any()) } answers { experiments.findById(firstArg()) }
+        io.mockk.every { repository.findById(id) } throws IllegalStateException("Experiment lookup unavailable")
+        return AnalysisFinalizer(observations, repository, conversions, transactionManager, true)
+    }
+
     @BeforeEach fun reset() {
         observations.deleteAll(); plans.deleteAll(); conversions.deleteAll(); impressions.deleteAll()
         receipts.deleteAll(); experiments.deleteAll(); changes.deleteAll()
@@ -59,10 +68,10 @@ class AdvancedAnalysisIntegrationTest {
         val exposure = ClientEvent(UUID.randomUUID().toString(), "exposure", "slow-batch", "advanced", "A",
             Instant.now().minusSeconds(14400).toString(), "a".repeat(64))
         assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(exposure)).results.single().status)
-        experiments.save(experiments.findById(experiment.id!!).orElseThrow().apply { goalEventName = null })
+        val unavailable = finalizerWithFailedLookup(experiment.id!!)
         val before = LocalDateTime.now(ZoneOffset.UTC)
         // Represents a cutoff captured before earlier rows spent two minutes processing.
-        assertEquals(0, finalizer.finalizeDue(before.minusMinutes(2)))
+        assertEquals(0, unavailable.finalizeDue(before.minusMinutes(2)))
         val failed = observations.findAll().single()
         assertNull(failed.finalizedAt)
         assertTrue(failed.finalizationRetryAt!! >= before.plusSeconds(30), failed.finalizationRetryAt.toString())
@@ -87,11 +96,10 @@ class AdvancedAnalysisIntegrationTest {
         events.chunked(100).forEach { batch ->
             assertTrue(ingestion.ingest(batch).results.all { it.status == EventStatus.ACCEPTED })
         }
-        // Simulate a corrupt legacy row. Only this experiment's finalization should fail.
-        experiments.save(experiments.findById(broken.id!!).orElseThrow().apply { goalEventName = null })
+        val unavailable = finalizerWithFailedLookup(broken.id!!)
         val now = LocalDateTime.ofInstant(start.plusSeconds(10800), ZoneOffset.UTC)
-        assertEquals(0, finalizer.finalizeDue(now)) // The first page contains 500 broken rows.
-        assertEquals(1, finalizer.finalizeDue(now)) // Backoff makes room for the 501st, healthy row.
+        assertEquals(0, unavailable.finalizeDue(now)) // The first page contains 500 broken rows.
+        assertEquals(1, unavailable.finalizeDue(now)) // Backoff makes room for the 501st, healthy row.
         val failed = observations.findAll().single { it.userId == "broken-0" }
         assertNull(failed.finalizedAt)
         assertNull(failed.converted)
@@ -100,7 +108,6 @@ class AdvancedAnalysisIntegrationTest {
         assertNotNull(observations.findAll().single { it.userId == "healthy-500" }.finalizedAt)
         assertEquals(0, finalizer.finalizeDue(now))
         assertEquals(1, observations.findById(failed.id).orElseThrow().finalizationAttempts)
-        experiments.save(experiments.findById(broken.id!!).orElseThrow().apply { goalEventName = "purchase" })
         assertEquals(0, finalizer.finalizeDue(now.plusSeconds(29)))
         assertEquals(500, finalizer.finalizeDue(now.plusSeconds(30)))
         val repaired = observations.findById(failed.id).orElseThrow()
@@ -177,12 +184,12 @@ class AdvancedAnalysisIntegrationTest {
         planService.create(experiment.id!!, AnalysisPlanInput("A"))
         val update = ExperimentUpdateDto("advanced", "reviewed description", "purchase", ExperimentStatus.DRAFT,
             listOf(VariantDto("A", 50), VariantDto("B", 50)))
-        val saved = experimentService.updateExperiment(experiment.id!!, update)
+        val saved = experimentService.updateExperiment(experiment.id!!, experiments.findById(experiment.id!!).orElseThrow().editVersion, update)
         assertEquals(ExperimentStatus.DRAFT, saved.status)
         assertEquals("reviewed description", saved.description)
         assertTrue(saved.configurationLocked)
         assertThrows(IllegalArgumentException::class.java) {
-            experimentService.updateExperiment(experiment.id!!, update.copy(goalEventName = "changed-goal"))
+            experimentService.updateExperiment(experiment.id!!, experiments.findById(experiment.id!!).orElseThrow().editVersion, update.copy(goalEventName = "changed-goal"))
         }
         withAdmin { http, url ->
             val page = http.send(HttpRequest.newBuilder(URI.create("$url/admin/experiments/${experiment.id}/edit")).GET().build(), HttpResponse.BodyHandlers.ofString())
@@ -192,7 +199,7 @@ class AdvancedAnalysisIntegrationTest {
             assertFalse(option.contains("disabled"), option)
         }
         experimentService.startExperiment(experiment.id!!)
-        assertThrows(IllegalArgumentException::class.java) { experimentService.updateExperiment(experiment.id!!, update) }
+        assertThrows(IllegalArgumentException::class.java) { experimentService.updateExperiment(experiment.id!!, experiments.findById(experiment.id!!).orElseThrow().editVersion, update) }
     }
 
     @Test fun `reports include every finalized page and finalization leaves its remaining batch pending`() {
@@ -386,7 +393,7 @@ class AdvancedAnalysisIntegrationTest {
 
         experiments.save(experiments.findById(id).orElseThrow().apply { status = ExperimentStatus.ENDED })
         fun end(at: LocalDateTime) = changes.save(ExperimentChangeEntity(experimentId = id, experimentKey = "advanced",
-            action = "UPDATE", beforeSnapshot = """{"status":"ACTIVE"}""", afterSnapshot = """{"status":"ENDED"}""", changedAt = at))
+            action = "UPDATE", beforeSnapshot = """{"status":"ACTIVE"}""", afterSnapshot = """{"status":"ENDED"}""", changedAt = at, actor = "test"))
         val early = end(start.plusDays(1))
         val stopped = sampleProgress.get(id, start.plusDays(3))!!
         assertFalse(stopped.minimumDaysReached)

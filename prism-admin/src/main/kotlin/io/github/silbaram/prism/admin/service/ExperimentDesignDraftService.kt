@@ -42,12 +42,8 @@ class ExperimentDesignDraftService(private val catalog: EventCatalogService, pri
                 .thenByDescending { it.registered && it.events > 0 }
                 .thenByDescending { it.events > 0 }.thenByDescending { it.lastOccurredAt })
             .take(MAX_CANDIDATES).map { DesignEvent(it.name, it.registered, it.events > 0) }
-        val selection = if (ai.configured) propose(subject, candidates, schema) else null
-        val source = when {
-            selection != null -> ExplanationSource.AI_ASSISTED
-            ai.configured -> ExplanationSource.MODEL_UNAVAILABLE
-            else -> ExplanationSource.LOCAL
-        }
+        val selection = if (ai.status.ready) propose(subject, candidates, schema) else null
+        val source = ai.status.source(selection != null)
         return ExperimentDesignDraft(source, selection?.hypothesis ?: subject, selection?.goal,
             selection?.guardrails.orEmpty(), candidates, events.truncated || events.items.size > MAX_CANDIDATES,
             selection?.settings?.let { DesignVariantSettings(featureKey, it) })

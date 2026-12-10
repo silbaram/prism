@@ -30,22 +30,50 @@ import java.time.Duration
 internal val RESULT_AI_TIMEOUT: Duration = Duration.ofSeconds(8)
 internal const val RESULT_AI_MAX_RESPONSE_BYTES = 32_768
 
-internal enum class ResultAiProvider(val label: String, val defaultModel: String, val defaultEndpoint: String) {
-    OPENAI("OpenAI 호환", "gpt-4.1-mini", "https://api.openai.com/v1/chat/completions"),
-    ANTHROPIC("Anthropic", "claude-haiku-4-5-20251001", "https://api.anthropic.com"),
-    GEMINI("Google Gemini", "gemini-3.5-flash", "https://generativelanguage.googleapis.com"),
-    DISABLED("", "", "");
+enum class AiAvailability(val fallback: ExplanationSource) {
+    LOCAL_ONLY(ExplanationSource.LOCAL),
+    INVALID(ExplanationSource.CONFIGURATION_ERROR),
+    READY(ExplanationSource.MODEL_UNAVAILABLE)
+}
 
-    fun connect(apiKey: String, model: String, endpoint: String): ResultAiClient {
-        val selectedModel = model.ifBlank { defaultModel }
-        val uri = URI.create(endpoint.ifBlank { defaultEndpoint })
-        require(uri.host != null && uri.userInfo == null && uri.query == null && uri.fragment == null)
-        require(uri.scheme == "https" || (uri.scheme == "http" && uri.host in setOf("localhost", "127.0.0.1", "[::1]")))
-        return when (this) {
-            OPENAI -> OpenAiCompatibleResultClient(apiKey, selectedModel, uri)
-            ANTHROPIC -> anthropicResultClient(apiKey, selectedModel, uri)
-            GEMINI -> geminiResultClient(apiKey, selectedModel, uri)
-            DISABLED -> error("Result AI is disabled")
+/** Safe to expose in the Admin model. Credentials and endpoint details stay on the server. */
+data class ResultAiStatus(val availability: AiAvailability, val providerLabel: String? = null) {
+    val ready: Boolean get() = availability == AiAvailability.READY
+    fun source(assisted: Boolean) = if (assisted) ExplanationSource.AI_ASSISTED else availability.fallback
+}
+
+internal class ResolvedResultAi(val status: ResultAiStatus, val createClient: (() -> ResultAiClient)? = null)
+
+internal enum class ResultAiProvider(
+    private val label: String,
+    private val defaultModel: String,
+    private val defaultEndpoint: String,
+    private val settings: (ResultAiProperties) -> ResultAiProperties.Connection,
+    private val connect: (String, String, URI) -> ResultAiClient
+) {
+    OPENAI("OpenAI 호환", "gpt-4.1-mini", "https://api.openai.com/v1/chat/completions",
+        ResultAiProperties::openai, ::OpenAiCompatibleResultClient),
+    ANTHROPIC("Anthropic", "claude-haiku-4-5-20251001", "https://api.anthropic.com",
+        ResultAiProperties::anthropic, ::anthropicResultClient),
+    GEMINI("Google Gemini", "gemini-3.5-flash", "https://generativelanguage.googleapis.com",
+        ResultAiProperties::gemini, ::geminiResultClient);
+
+    companion object {
+        fun resolve(properties: ResultAiProperties): ResolvedResultAi {
+            val name = properties.provider.trim()
+            if (name.equals("disabled", ignoreCase = true)) return ResolvedResultAi(ResultAiStatus(AiAvailability.LOCAL_ONLY))
+            val provider = entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                ?: return ResolvedResultAi(ResultAiStatus(AiAvailability.INVALID))
+            val settings = provider.settings(properties)
+            val uri = try { URI.create(settings.endpoint.ifBlank { provider.defaultEndpoint }) }
+                catch (_: IllegalArgumentException) { null }
+            val loopback = uri?.scheme == "http" && uri.host in setOf("localhost", "127.0.0.1", "[::1]")
+            if (uri?.host == null || uri.userInfo != null || uri.query != null || uri.fragment != null ||
+                (uri.port != -1 && uri.port !in 1..65535) || (uri.scheme != "https" && !loopback)) return ResolvedResultAi(ResultAiStatus(AiAvailability.INVALID))
+            if (settings.apiKey.isBlank()) return ResolvedResultAi(ResultAiStatus(AiAvailability.LOCAL_ONLY))
+            return ResolvedResultAi(ResultAiStatus(AiAvailability.READY, provider.label)) {
+                provider.connect(settings.apiKey, settings.model.ifBlank { provider.defaultModel }, uri)
+            }
         }
     }
 }

@@ -37,14 +37,14 @@ class AnalyticsServiceTest : FunSpec({
         result.stats.last().confidenceInterval shouldBe null
     }
 
-    test("legacy experiment without a goal shows no invented zero conversion rate") {
-        every { experiments.findByKey("e") } returns ExperimentEntity(key = "e", description = "")
+    test("exposed users with no goal events have a measured zero conversion rate") {
+        every { experiments.findByKey("e") } returns ExperimentEntity(key = "e", description = "", goalEventName = "purchase")
         every { impressions.countImpressionsByVariant("e") } returns listOf(arrayOf("A", 100L))
+        every { conversions.countConversionsByVariant("e", "purchase") } returns emptyList()
         val stat = service.getExperimentStats("e").stats.single()
-        stat.conversions shouldBe null
-        stat.cvr shouldBe null
-        stat.confidenceInterval shouldBe null
-        verify { conversions wasNot Called }
+        stat.conversions shouldBe 0L
+        stat.cvr shouldBe 0.0
+        stat.confidenceInterval shouldBe wilsonInterval(0L, 100L)
     }
 
     test("Wilson interval handles zero and all conversions without a winner threshold") {

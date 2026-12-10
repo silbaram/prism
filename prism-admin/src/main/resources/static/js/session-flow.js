@@ -14,8 +14,14 @@
         });
     }
 
+    const movements = Array.from(comparison.querySelectorAll('template[data-flow-movement]'));
+    const visits = new Map(Array.from(comparison.querySelectorAll('template[data-flow-visit]'), item => [item.dataset.flowVisit, item]));
+    function visitDetails(ids) {
+        return ids.split(',').map(id => visits.get(id).content.cloneNode(true));
+    }
     for (const panel of comparison.querySelectorAll('[data-session-flow]')) {
         const surface = panel.querySelector('[data-flow-surface]');
+        if (!surface) continue;
         const scroller = surface.parentElement;
         const scrollHint = panel.querySelector('[data-flow-scroll-hint]');
         const canvas = panel.querySelector('[data-flow-canvas]');
@@ -30,10 +36,24 @@
         const selection = panel.querySelector('[data-flow-selection]');
         const status = panel.querySelector('[data-flow-status]');
         const selectedEdges = panel.querySelector('[data-flow-selected-edges]');
+        const movementSelect = panel.querySelector('[data-flow-move]');
+        const rateTable = panel.querySelector('[data-flow-rates]');
+        let availableMovements = [];
+        function showRates() {
+            const template = availableMovements[movementSelect.selectedIndex];
+            rateTable.replaceChildren();
+            if (!template) return;
+            const details = template.content.cloneNode(true);
+            for (const list of details.querySelectorAll('[data-move-visits]')) {
+                list.replaceChildren(...visitDetails(list.dataset.moveVisits));
+            }
+            rateTable.append(details);
+        }
+        movementSelect.addEventListener('change', showRates);
+
         const visitHeading = panel.querySelector('[data-flow-visit-heading]');
         const selectedVisits = panel.querySelector('[data-flow-selected-visits]');
         const clearSelection = panel.querySelector('[data-flow-clear]');
-        const visits = new Map(Array.from(panel.querySelectorAll('[data-flow-visit]'), item => [item.dataset.flowVisit, item]));
         let selected = null;
         let frame = 0;
 
@@ -120,7 +140,8 @@
                 button.toggleAttribute('data-flow-connected', connected.has(button));
             }
             if (selected) {
-                status.textContent = selected.dataset.flowLabel + ' · ' + selected.dataset.flowSessions + '세션';
+                status.textContent = selected.dataset.flowLabel + ' · 전체 도달 ' + selected.dataset.flowSessions +
+                    '세션 · 그래프 표시 ' + selected.dataset.flowShown + '세션';
                 selectedEdges.replaceChildren(...adjacent.map(edge => {
                     const item = document.createElement('li');
                     const movement = document.createElement('span');
@@ -130,7 +151,13 @@
                     item.append(movement, count);
                     return item;
                 }));
-                const samples = selected.dataset.flowVisits.split(',').map(id => visits.get(id).content.cloneNode(true));
+                const id = selected.dataset.flowNode;
+                availableMovements = movements.filter(move => move.dataset.origin === id)
+                    .concat(movements.filter(move => move.dataset.destination === id));
+                movementSelect.replaceChildren(...availableMovements.map(move =>
+                    new Option((move.dataset.origin === id ? '다음 · ' : '이전 · ') + move.dataset.label)));
+                showRates();
+                const samples = visitDetails(selected.dataset.flowVisits);
                 visitHeading.textContent = '이 노드를 거친 최근 세션 ' + samples.length + '개';
                 selectedVisits.replaceChildren(...samples);
                 if (samples.length === 1) selectedVisits.querySelector('details').open = true;

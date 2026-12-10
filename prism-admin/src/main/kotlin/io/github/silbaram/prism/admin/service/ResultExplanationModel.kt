@@ -10,15 +10,14 @@ import java.util.Optional
 
 @Service
 class ResultExplanationModel(private val ai: ExperimentAiClient) {
-    val configured get() = ai.configured
-    val providerLabel get() = ai.providerLabel
+    val status get() = ai.status
     private val mapper = jacksonObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
     private val cache = Caffeine.newBuilder().maximumSize(128).expireAfterWrite(Duration.ofMinutes(10))
         .build<ExplanationInput, Optional<ExplanationSelection>>()
 
     internal fun prioritize(input: ExplanationInput): ExplanationSelection? {
-        if (!configured) return null
+        if (!status.ready) return null
         val selection = cache.get(input) { Optional.ofNullable(requestSelection(it)) } ?: return null
         if (selection.isEmpty) cache.asMap().remove(input, selection)
         return selection.orElse(null)

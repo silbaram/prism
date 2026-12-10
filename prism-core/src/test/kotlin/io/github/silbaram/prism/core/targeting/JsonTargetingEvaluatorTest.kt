@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test
 
 class JsonTargetingEvaluatorTest {
     private fun rule(json: String) = TargetingRule(JsonTargetingEvaluator.PREFIX + json)
-    private fun matches(json: String, attributes: Map<String, Any>) = RuleEvaluator.evaluate(rule(json), UserContext(attributes))
+    private fun matches(json: String, attributes: Map<String, Any>) = JsonTargetingEvaluator.evaluate(rule(json), UserContext(attributes))
 
     @Test fun `portable compound rule targets eligible users without a legacy provider`() {
         val json = """{"all":[{"attribute":"age","op":"gte","value":20},{"attribute":"country","op":"eq","value":"KR"}]}"""
@@ -20,6 +20,16 @@ class JsonTargetingEvaluatorTest {
         val experiment = Experiment("checkout", listOf(Variant("A", 100)), listOf(rule(json)))
         assertEquals("A", TrafficSplitter.assign(experiment, "u", UserContext(mapOf("age" to 25, "country" to "KR")))?.name)
         assertNull(TrafficSplitter.assign(experiment, "u", UserContext(mapOf("age" to 10, "country" to "KR"))))
+    }
+
+    @Test fun `targeting editor and evaluator share decimal boundaries`() {
+        val cases = com.fasterxml.jackson.databind.ObjectMapper().readTree(
+            requireNotNull(javaClass.getResourceAsStream("/targeting-number-literals.json")).use { it.readBytes() })
+        for ((kind, literals) in cases.properties()) for (literal in literals) {
+            val condition = rule("""{"attribute":"n","op":"eq","value":${literal.asText()}}""").condition
+            if (kind == "valid") assertDoesNotThrow { JsonTargetingEvaluator.validateSyntax(condition) }
+            else assertThrows(IllegalArgumentException::class.java) { JsonTargetingEvaluator.validateSyntax(condition) }
+        }
     }
 
     @Test fun `numeric comparisons retain decimal and large integer precision`() {
@@ -67,23 +77,25 @@ class JsonTargetingEvaluatorTest {
             """{"all":[]}""", """{"any":[]}""", """{"not":null}""",
             """{"all":[{"attribute":"age","op":"eq","value":20},{"method":"execute"}]}"""
         )
-        for (json in invalid) assertThrows(IllegalArgumentException::class.java) { RuleEvaluator.validateSyntax(rule(json).condition) }
+        for (json in invalid) assertThrows(IllegalArgumentException::class.java) { JsonTargetingEvaluator.validateSyntax(rule(json).condition) }
     }
 
     @Test fun `syntax complexity is bounded`() {
         var json = """{"attribute":"age","op":"eq","value":20}"""
         repeat(17) { json = """{"not":$json}""" }
-        assertThrows(IllegalArgumentException::class.java) { RuleEvaluator.validateSyntax(rule(json).condition) }
-        assertThrows(IllegalArgumentException::class.java) { RuleEvaluator.validateSyntax(JsonTargetingEvaluator.PREFIX + " ".repeat(10_001)) }
+        assertThrows(IllegalArgumentException::class.java) { JsonTargetingEvaluator.validateSyntax(rule(json).condition) }
+        assertThrows(IllegalArgumentException::class.java) { JsonTargetingEvaluator.validateSyntax(JsonTargetingEvaluator.PREFIX + " ".repeat(10_001)) }
         assertThrows(IllegalArgumentException::class.java) { JsonTargetingEvaluator.validateSyntax(" ".repeat(10_001)) }
     }
 
     @Test fun `legacy expressions and unknown versions fail explicitly without an adapter`() {
-        assertThrows(UnsupportedTargetingRuleException::class.java) { RuleEvaluator.validateSyntax("age >= 20") }
-        assertThrows(UnsupportedTargetingRuleException::class.java) { RuleEvaluator.evaluate(TargetingRule("true"), UserContext(emptyMap())) }
-        assertThrows(UnsupportedTargetingRuleException::class.java) { RuleEvaluator.validateSyntax("prism:v2:{}") }
-        RuleEvaluator.validateSyntax("")
-        assertTrue(RuleEvaluator.evaluate(TargetingRule(""), UserContext(emptyMap())))
+        assertThrows(UnsupportedTargetingRuleException::class.java) { JsonTargetingEvaluator.validateSyntax("age >= 20") }
+        assertThrows(UnsupportedTargetingRuleException::class.java) { JsonTargetingEvaluator.evaluate(TargetingRule("true"), UserContext(emptyMap())) }
+        assertThrows(UnsupportedTargetingRuleException::class.java) { JsonTargetingEvaluator.validateSyntax("prism:v2:{}") }
+        for (blank in listOf("", "  ", "\t")) {
+            assertThrows(UnsupportedTargetingRuleException::class.java) { JsonTargetingEvaluator.validateSyntax(blank) }
+            assertThrows(UnsupportedTargetingRuleException::class.java) { JsonTargetingEvaluator.evaluate(TargetingRule(blank), UserContext(emptyMap())) }
+        }
     }
 
     @Test fun `an explicitly injected evaluator is used by the splitter`() {

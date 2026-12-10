@@ -43,7 +43,7 @@ class ScaleIntegrationTest {
         status = ExperimentStatus.ACTIVE, configurationLocked = true).apply { addVariant(VariantEntity(name = "A", weight = 100)) })
     private fun mutate(key: String, change: (ExperimentEntity) -> Unit) = TransactionTemplate(manager).executeWithoutResult {
         change(experiments.findByKey(key)!!)
-        changes.save(ExperimentChangeEntity(experimentId = 1, experimentKey = key, action = "TEST", beforeSnapshot = null, afterSnapshot = "{}"))
+        changes.save(ExperimentChangeEntity(experimentId = 1, experimentKey = key, action = "TEST", beforeSnapshot = null, afterSnapshot = "{}", actor = "test"))
     }
     private fun await(condition: () -> Boolean) {
         val until = System.nanoTime() + Duration.ofSeconds(12).toNanos()

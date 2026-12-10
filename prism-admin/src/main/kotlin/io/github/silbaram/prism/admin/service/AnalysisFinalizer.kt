@@ -27,7 +27,7 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
                     if (row.finalizedAt != null || row.maturesAt > now || row.finalizationRetryAt?.let { it > now } == true) return@execute false
                     val experiment = experiments.findById(row.experimentId).orElseThrow()
                     row.converted = conversions.countWindowConversions(experiment.key, row.userId, row.variant,
-                        requireNotNull(experiment.goalEventName), row.exposedAt, row.outcomeEndsAt) > 0
+                        experiment.goalEventName, row.exposedAt, row.outcomeEndsAt) > 0
                     row.finalizedAt = now
                     row.finalizationRetryAt = null
                     row.finalizationAttempts = 0

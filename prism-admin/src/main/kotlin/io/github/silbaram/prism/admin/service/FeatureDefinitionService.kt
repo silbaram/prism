@@ -14,11 +14,13 @@ class FeatureDefinitionService(private val features: FeatureDefinitionRepository
     fun list(): List<FeatureDefinitionEntity> = features.findAll(Sort.by("key"))
 
     @Transactional(readOnly = true)
-    fun fields(key: String): Map<String, FeatureField> {
+    fun definition(key: String): FeatureDefinitionEntity {
         require(FeatureSettings.validKey(key)) { "기능 키 형식을 확인하세요." }
-        val feature = features.findById(key).orElseThrow { IllegalArgumentException("등록된 기능을 선택하세요.") }
-        return FeatureSettings.fields(feature.parametersJson)
+        return features.findById(key).orElseThrow { IllegalArgumentException("등록된 기능을 선택하세요.") }
     }
+
+    @Transactional(readOnly = true)
+    fun fields(key: String): Map<String, FeatureField> = FeatureSettings.fields(definition(key).parametersJson)
 
     @Transactional
     fun register(key: String, description: String, parameters: String) {

@@ -112,15 +112,13 @@ class SdkGuideService {
         """.trimIndent())
     }
 
-    fun qaExample(experimentKey: String, goalEventName: String?): String = buildString {
+    fun qaExample(experimentKey: String, goalEventName: String): String = buildString {
         appendLine("val preview = prism.evaluateQa(qaUserId, ${literal(experimentKey, true)})")
         appendLine("if (preview != null) {")
         appendLine("    // preview.variant 또는 preview.settings로 QA 경험을 표시합니다.")
         appendLine("    prism.recordQaExposure(preview)")
-        if (!goalEventName.isNullOrBlank()) {
-            appendLine("    // 목표 행동이 성공한 다음 같은 preview를 전달합니다.")
-            appendLine("    prism.trackQaConversion(preview, ${literal(goalEventName, true)})")
-        }
+        appendLine("    // 목표 행동이 성공한 다음 같은 preview를 전달합니다.")
+        appendLine("    prism.trackQaConversion(preview, ${literal(goalEventName, true)})")
         append("}")
     }
 

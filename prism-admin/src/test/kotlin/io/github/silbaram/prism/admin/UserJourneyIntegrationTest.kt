@@ -47,15 +47,15 @@ class UserJourneyIntegrationTest {
     }
     private fun expose(user: String, variant: String = "A", at: LocalDateTime = start.minusHours(1), key: String = experiment.key) =
         impressions.saveAndFlush(ImpressionLogEntity(experimentKey = key, variant = variant, userId = user, timestamp = at))
-    private fun event(user: String, name: String, at: LocalDateTime, shown: ImpressionLogEntity?, variant: String = "A", key: String = experiment.key) =
+    private fun event(user: String, name: String, at: LocalDateTime, shown: ImpressionLogEntity, variant: String = "A", key: String = experiment.key) =
         conversions.saveAndFlush(ConversionLogEntity(experimentKey = key, variant = variant, userId = user,
-            eventName = name, timestamp = at, impressionId = shown?.id))
+            eventName = name, timestamp = at, impressionId = shown.id!!))
 
-    @Test fun `patterns count exact identities and only valid period events including legacy and clock skew`() {
+    @Test fun `patterns count exact identities and only valid period events including repeated exposures and clock skew`() {
         val shown = expose("u", at = start.plusMinutes(1))
-        expose("u", at = start.minusHours(1)) // Repeated exposure must not multiply events.
+        val earlier = expose("u", at = start.minusHours(1)) // Repeated exposure must not multiply events.
         event("u", "cart", start, shown)
-        event("u", "purchase", start.plusSeconds(1), null) // Legacy earlier exposure.
+        event("u", "purchase", start.plusSeconds(1), earlier)
         event("u", "excluded-end", query.until, shown)
         event("u", "excluded-start", start.minusSeconds(1), shown)
         event("u", "purchase", start.plusSeconds(2), expose("other")) // Wrong identity.
@@ -63,7 +63,7 @@ class UserJourneyIntegrationTest {
         event("U", "cart", start, expose("U"))
         event("u ", "cart", start, expose("u "))
         event("u", "cart", start, expose("u", "A "), "A ")
-        event("orphan", "purchase", start, null)
+        event("orphan", "purchase", start, expose("other", at = start.minusDays(10)))
         expose("exposure-only", at = start)
         event("u", "cart", start, expose("u", key = "other"), key = "other")
         val filter = JourneyPatternQuery(query.from, query.until)
@@ -84,9 +84,9 @@ class UserJourneyIntegrationTest {
         val oversized = expose("0")
         val long = expose("1")
         conversions.saveAllAndFlush((0..1004).map { ConversionLogEntity(experimentKey = experiment.key,
-            userId = "0", variant = "A", eventName = "cart", timestamp = start, impressionId = oversized.id) } +
+            userId = "0", variant = "A", eventName = "cart", timestamp = start, impressionId = oversized.id!!) } +
             (0..993).map { ConversionLogEntity(experimentKey = experiment.key, userId = "1", variant = "A",
-                eventName = "cart", timestamp = start.plusSeconds(it.toLong()), impressionId = long.id) })
+                eventName = "cart", timestamp = start.plusSeconds(it.toLong()), impressionId = long.id!!) })
         // The next simultaneous pair straddles the 2,000-row boundary.
         for (user in listOf("2", "한글", "\uE000", "\uD83D\uDE00")) {
             val shown = expose(user)
@@ -144,9 +144,6 @@ class UserJourneyIntegrationTest {
             }
             assertEquals(404, get(client, "/admin/experiments/999999999/journeys/patterns").statusCode())
         }
-        experiment.goalEventName = null; experiments.saveAndFlush(experiment)
-        assertTrue(patterns.report(experiment.id!!, JourneyPatternQuery(query.from, query.until)).groups
-            .flatMap { it.patterns }.all { it.goalPercent == null })
     }
 
     @Test fun `user summaries preserve exact identities periods variants and valid goal attribution`() {
@@ -159,7 +156,7 @@ class UserJourneyIntegrationTest {
         event("u", "cart", start, b, "B")
         event("U", "purchase", start, expose("U"))
         event("u ", "Purchase", start, expose("u "))
-        event("orphan", "purchase", start, null)
+        event("orphan", "purchase", start, expose("other", at = start.minusDays(10)))
         expose("only-exposure", at = start)
         val other = expose("u", key = "other")
         event("u", "purchase", start, other, key = "other")
@@ -181,12 +178,12 @@ class UserJourneyIntegrationTest {
         assertEquals(users.map { it.userId to it.variant }, paged)
     }
 
-    @Test fun `timeline keeps retries repeated actions ties legacy attribution and invalid diagnostic rows across pages`() {
+    @Test fun `timeline keeps retries repeated actions ties exact attribution and invalid diagnostic rows across pages`() {
         val shown = expose("u", at = start.plusMinutes(1))
         event("u", "clock-skew", start, shown)
         event("u", "checkout", shown.timestamp, shown)
         event("u", "checkout", shown.timestamp, shown)
-        event("u", "legacy", start.plusMinutes(2), null)
+        event("u", "details", start.plusMinutes(2), shown)
         event("u", "purchase", start.plusMinutes(3), expose("different"))
         event("u", "purchase", start.plusMinutes(4), shown)
         event("u", "excluded-end", query.until, shown)
@@ -202,12 +199,12 @@ class UserJourneyIntegrationTest {
         } while (cursor != null)
         assertEquals(7, entries.size)
         assertEquals(7, entries.map { it.log.kind to it.log.id }.distinct().size)
-        assertEquals(listOf("clock-skew", null, "checkout", "checkout", "legacy", "purchase", "purchase"), entries.map { it.log.eventName })
+        assertEquals(listOf("clock-skew", null, "checkout", "checkout", "details", "purchase", "purchase"), entries.map { it.log.eventName })
         assertTrue(entries.first().log.clockSkew)
         assertEquals(1, entries.first().log.attribution)
         assertTrue(entries[2].simultaneous); assertTrue(entries[3].simultaneous)
         assertEquals("0.000000초", entries[2].elapsed)
-        assertEquals(2, entries[4].log.attribution)
+        assertEquals(1, entries[4].log.attribution)
         assertEquals(0, entries[5].log.attribution)
         assertThrows(AdminValidationException::class.java) {
             journeys.timeline(experiment.id!!, detail.copy(userId = "other"), JourneyCursor(shown.timestamp, 0, shown.id!!))
@@ -251,27 +248,25 @@ class UserJourneyIntegrationTest {
         assertEquals(setOf("drop-two", "window-edge"), funnels.users(experiment.id!!, funnel, "A", 3, FunnelSelection.MISSING).items.map { it.userId }.toSet())
     }
 
-    @Test fun `legacy goal and empty histories remain explicitly unmeasured`() {
-        experiment.goalEventName = null
-        experiments.saveAndFlush(experiment)
+    @Test fun `exposed users without goal events remain searchable and unknown timelines stay empty`() {
         expose("u", at = start)
         assertEquals(0, journeys.users(experiment.id!!, query).items.single().goals)
-        assertThrows(AdminValidationException::class.java) { journeys.users(experiment.id!!, query.copy(goalState = "REACHED")) }
+        assertTrue(journeys.users(experiment.id!!, query.copy(goalState = "REACHED")).items.isEmpty())
         assertNull(journeys.timeline(experiment.id!!, query.copy(userId = "unknown", variant = "A")).summary)
         loggedIn("admin").use { client ->
             val page = get(client, "/admin/experiments/${experiment.id}/journeys?" +
                 params(mapOf("from" to query.from.toString(), "until" to query.until.toString())))
             assertEquals(200, page.statusCode())
             val goalFilter = Regex("<select id=\"goalState\"[^>]+>").find(page.body())!!.value
-            assertTrue(goalFilter.contains("disabled"), "Do not offer a goal filter that always returns HTTP 400")
-            assertTrue(page.body().contains("목표 미설정"))
+            assertFalse(goalFilter.contains("disabled"))
+            assertTrue(page.body().contains("발생 확인 안 됨"))
         }
     }
 
     @Test fun `funnel user pages finish histories spanning storage pages before returning a cursor`() {
         val first = expose("Case ")
         conversions.saveAllAndFlush((0..1004).map { ConversionLogEntity(experimentKey = experiment.key,
-            userId = first.userId, variant = "A", eventName = "cart", timestamp = start, impressionId = first.id) })
+            userId = first.userId, variant = "A", eventName = "cart", timestamp = start, impressionId = first.id!!) })
         event(first.userId, "checkout", start.plusSeconds(1), first)
         event(first.userId, "purchase", start.plusSeconds(2), first)
         for (user in listOf("case", "한글", "\uE000", "\uD83D\uDE00")) {

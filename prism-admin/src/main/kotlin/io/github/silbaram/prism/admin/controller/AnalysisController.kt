@@ -42,7 +42,7 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
                 sampleDesignEnabled = draftHypothesis != null, hypothesis = draftHypothesis.orEmpty()))
         }
         model.addAttribute("experiment", experiment)
-        model.addAttribute("supportsSampleDesign", positive.size == 2 && !experiment.goalEventName.isNullOrBlank())
+        model.addAttribute("supportsSampleDesign", positive.size == 2)
         model.addAttribute("sampleProgress", samples.get(id))
         model.addAttribute("report", service.report(id))
         model.addAttribute("locked", experiments.isConfigurationLocked(id))

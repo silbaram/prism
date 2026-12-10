@@ -13,7 +13,7 @@
         <h3>1. 의존성과 연결 설정</h3>
         <p>SDK와 스타터 아티팩트를 사용하는 Maven 저장소에 먼저 게시해야 합니다. 공개 저장소에 이 버전이 게시되어 있다고 가정하지 않습니다.
             로컬 개발에서는 Prism 저장소에서 다음 명령을 실행하세요.</p>
-        <pre class="border p-2"><code>./gradlew :prism-common:publishToMavenLocal :prism-core:publishToMavenLocal :prism-sdk:publishToMavenLocal :prism-spring-boot-starter:publishToMavenLocal</code></pre>
+        <pre class="border p-2"><code>./gradlew publishSdkToMavenLocal</code></pre>
         <p>소비 애플리케이션의 <code>build.gradle.kts</code>에 추가합니다. 사내 저장소를 사용하면 <code>mavenLocal()</code>을 해당 저장소 설정으로 바꾸세요.</p>
         <pre class="border p-2"><code th:text="${'repositories { mavenLocal(); mavenCentral() }' + '&#10;' + 'dependencies {' + '&#10;' + '    implementation(&quot;io.github.silbaram.prism:prism-spring-boot-starter:' + sdkVersion + '&quot;)' + '&#10;' + '}'}"></code></pre>
         <p><code>application.yml</code>에 연결할 API 주소와 키를 환경 변수로 전달합니다. API 서버가 허용하는 키를 사용하세요.</p>
@@ -28,7 +28,7 @@
         <p>QA 배정에 등록한 사용자 ID로 검증 환경에서 호출하세요. 서비스가 사용하는 서버 SDK의 <code>PrismClient</code>를 사용합니다.</p>
         <p>QA 경험을 표시한 뒤 노출을 기록하고, 목표 행동이 성공하면 같은 QA 참조로 전환을 기록하세요.</p>
         <pre class="border p-2"><code th:text="${qaExample}"></code></pre>
-        <a th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">실험 시작 전 점검으로 이동</a>
+        <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">실험 시작 전 점검으로 이동</a>
     </section>
     <section class="card p-3 mb-3">
         <h3>2. 실험과 이벤트 코드</h3>
@@ -50,7 +50,7 @@
         </div>
         <ul th:if="${experiment.featureKey != null}">
             <li><code>prepare()</code>로 받은 값을 사용해 화면을 표시한 뒤 <code>exposed()</code>를 호출합니다.</li>
-            <li>실제로 배정된 실험이 없으면 서비스 기본값이 사용됩니다.</li>
+            <li>배정된 실험이 없으면 기능 키에 채택된 운영값을 사용합니다. 운영값이 없거나 설정 항목과 자료형이 맞지 않으면 서비스 기본값을 사용합니다.</li>
             <li>업무 처리 성공과 트랜잭션 커밋 뒤 <code>recordEvent()</code>에 원래 노출 참조를 넘기세요. 실제 수집은 배치 전송 후 확인합니다.</li>
         </ul>
         <ul th:if="${experiment.featureKey == null}">
@@ -87,6 +87,7 @@ prism.trackPageView(exposure, PageViewContext(
     utmMedium = "cpc"
 ))</code></pre>
         <p><code>AssignmentOutcome</code>을 반환하는 서비스에서는 <code>PrismExperimentClient.trackPageView(outcome, page)</code>를 사용합니다. 로그인 세션 키와 전체 URL 대신 분석용 ID, 경로 템플릿, 참조 호스트만 전달하세요.</p>
+        <p>페이지 이동을 나중에 전송할 때는 <code>trackPageView(exposure, page, occurredAt)</code>에 실제 표시 시각을 <code>java.time.Instant</code>로 전달하세요.</p>
         <a th:href="@{/admin/experiments/{id}/journeys/sessions(id=${experiment.id})}">세션 경로 분석 보기</a>
     </section>
     <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>

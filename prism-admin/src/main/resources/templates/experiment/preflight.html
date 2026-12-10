@@ -37,13 +37,8 @@
     </section>
 
     <div class="prism-preflight-layout">
-        <aside class="prism-panel prism-preflight-advice" aria-labelledby="preflight-advice-title"
-               th:with="priorities=${advice != null ? advice.checks : report.pending}">
-            <header class="prism-preflight-advice-head">
-                <h3 id="preflight-advice-title" tabindex="-1">다음 조치</h3>
-                <span th:if="${advice != null and advice.source.name() == 'AI_ASSISTED'}"
-                      class="prism-preflight-ai-source" th:text="${'AI 추천 · ' + advice.provider}"></span>
-            </header>
+        <aside class="prism-panel prism-preflight-advice" aria-labelledby="preflight-advice-title" th:with="priorities=${report.pending}">
+            <h3 id="preflight-advice-title">다음 조치</h3>
             <p th:if="${priorities.empty}" class="prism-preflight-complete mb-0">추가 확인할 항목이 없습니다.</p>
             <ol th:unless="${priorities.empty}" class="prism-preflight-priorities">
                 <li th:each="check : ${priorities}">
@@ -55,13 +50,6 @@
                     </a>
                 </li>
             </ol>
-            <p th:if="${advice != null and advice.source.name() == 'MODEL_UNAVAILABLE'}"
-               class="prism-assist-notice" data-tone="caution" role="status">AI 추천을 가져오지 못해 기본 조치 순서를 표시합니다.</p>
-            <form th:if="${canPrioritize}" method="post" data-preflight-prioritize
-                  th:action="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/preflight')}}">
-                <button class="btn btn-outline-primary" type="submit">AI 우선순위 보기</button>
-                <p class="prism-preflight-loading" role="status"></p>
-            </form>
         </aside>
 
         <div class="prism-preflight-checks" aria-label="점검 항목">
@@ -76,6 +64,13 @@
                 <p th:if="${check.evidence != null}" class="prism-preflight-evidence" th:text="${check.evidence}"></p>
 
                 <dl th:if="${check.qaCoverage != null}" class="prism-preflight-qa" th:with="coverage=${check.qaCoverage}">
+                    <div class="prism-preflight-qa-completed">
+                        <dt>QA 완료</dt>
+                        <dd>
+                            <span data-qa-completed th:text="${coverage.completed + '/' + coverage.total + '개 변형'}"></span>
+                            <progress th:value="${coverage.completed}" th:max="${coverage.total}" aria-label="QA를 완료한 변형"></progress>
+                        </dd>
+                    </div>
                     <div>
                         <dt>QA 노출</dt>
                         <dd>
@@ -86,8 +81,8 @@
                     <div>
                         <dt>목표 전환</dt>
                         <dd>
-                            <span data-qa-conversion th:text="${coverage.converted == null ? '목표 이벤트 필요' : coverage.converted + '/' + coverage.total + '개 변형'}"></span>
-                            <progress th:if="${coverage.converted != null}" th:value="${coverage.converted}"
+                            <span data-qa-conversion th:text="${coverage.converted + '/' + coverage.total + '개 변형'}"></span>
+                            <progress th:value="${coverage.converted}"
                                       th:max="${coverage.total}" aria-label="QA 목표 전환이 확인된 변형"></progress>
                         </dd>
                     </div>
@@ -104,6 +99,7 @@
                                 <span class="prism-preflight-state prism-preflight-qa-stage"
                                       th:attr="data-qa-stage=${variant.stage.name()}" th:text="${variant.stage.label}"></span>
                             </div>
+                            <p th:if="${variant.stage.nextAction != null}" class="prism-preflight-next-step" th:text="${variant.stage.nextAction}"></p>
                             <dl>
                                 <div>
                                     <dt>유효한 배정</dt>
@@ -122,8 +118,7 @@
                                     <dd>
                                         <time th:if="${variant.lastConversionAt != null}" th:datetime="${variant.lastConversionAt.toString() + 'Z'}"
                                               th:text="${#temporals.format(variant.lastConversionAt, 'yyyy-MM-dd HH:mm') + ' UTC'}"></time>
-                                        <span th:unless="${variant.lastConversionAt != null}" class="prism-preflight-qa-unseen"
-                                              th:text="${coverage.goalConfigured ? '미수집' : '목표 이벤트 필요'}"></span>
+                                        <span th:unless="${variant.lastConversionAt != null}" class="prism-preflight-qa-unseen">미수집</span>
                                     </dd>
                                 </div>
                             </dl>
@@ -139,10 +134,7 @@
                            th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">SDK 적용 가이드 <span aria-hidden="true">↗</span></a>
                     </th:block>
                     <th:block th:case="'GOAL_EVENT'">
-                        <a th:if="${check.finding.name() == 'GOAL_MISSING'}"
-                           th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit') + '#experiment-basics'}}">목표 이벤트 설정 <span aria-hidden="true">↗</span></a>
-                        <a th:unless="${check.finding.name() == 'GOAL_MISSING'}"
-                           th:href="@{/admin/events(q=${experiment.goalEventName})}">이벤트 카탈로그 <span aria-hidden="true">↗</span></a>
+                        <a th:href="@{/admin/events(q=${experiment.goalEventName})}">이벤트 카탈로그 <span aria-hidden="true">↗</span></a>
                     </th:block>
                     <th:block th:case="'QA'">
                         <a th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}">QA 배정 확인 <span aria-hidden="true">↗</span></a>
@@ -158,6 +150,5 @@
             </section>
         </div>
     </div>
-    <script th:if="${canPrioritize}" th:src="@{/js/preflight.js}" defer></script>
 </div>
 </html>

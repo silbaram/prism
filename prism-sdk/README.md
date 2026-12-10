@@ -2,13 +2,13 @@
 
 JDK 21 이상에서 사용하는 Java/Kotlin SDK입니다. 기본 `LOCAL` 모드는 활성 실험 설정을 받아 `prism-core`로 할당과 데이터 규칙 타기팅을 평가합니다. 첫 설정 수신 이후 `assign()`은 HTTP 요청 없이 동작하며, 노출·전환 이벤트는 메모리 큐에 넣어 배치 전송합니다.
 
-기본 SDK는 Spring 실행 라이브러리·Spring Boot BOM을 전이 의존하지 않습니다. 기존 SpEL 규칙은 `runtimeOnly("io.github.silbaram.prism:prism-targeting-spel:0.0.1-SNAPSHOT")`를 추가하면 유지됩니다. Spring 스타터에는 이 모듈이 포함됩니다. Gradle 모듈 메타데이터와 Maven POM 모두 해석된 버전을 제공합니다. [규칙 형식·평가기 확장·업그레이드](../docs/framework-independent-sdk.md)를 확인하세요.
+기본 SDK는 Spring 실행 라이브러리·Spring Boot BOM을 전이 의존하지 않습니다. Spring 스타터에는 이 모듈이 포함됩니다. Gradle 모듈 메타데이터와 Maven POM 모두 해석된 버전을 제공합니다. [규칙 형식·평가기 확장](../docs/framework-independent-sdk.md)를 확인하세요.
 
 ## 시작하기
 
-Spring Boot 4 사용자는 Admin의 실험 상세 → **SDK 적용 가이드**에서 스타터 설정과 실험·이벤트 이름이 반영된 Java/Kotlin 코드를 복사할 수 있습니다. SDK 아티팩트는 먼저 로컬 또는 사내 Maven 저장소에 게시해야 합니다. 이벤트 카탈로그 등록은 선택 사항이며, 이벤트 이름의 대소문자와 앞뒤 공백은 SDK·관리자 설정에서 일치해야 합니다.
+Spring Boot 4 사용자는 Admin의 실험 상세 → **SDK 적용 가이드**에서 스타터 설정과 실험·이벤트 이름이 반영된 Java/Kotlin 코드를 복사할 수 있습니다. 로컬 개발에서는 Prism 저장소에서 `./gradlew publishSdkToMavenLocal`을 실행하고 소비 프로젝트의 저장소에 `mavenLocal()`을 추가하세요. 이벤트 카탈로그 등록은 선택 사항이며, 이벤트 이름의 대소문자와 앞뒤 공백은 SDK·관리자 설정에서 일치해야 합니다.
 
-Admin의 **사용자 여정 보기**에서 같은 사용자 ID의 노출·중간 행동·실패·재시도·목표 이벤트를 확인할 수 있습니다. 구매만 추적하면 구매 전 경로는 알 수 없으므로 필요한 각 행동을 기존 이벤트 API로 기록하세요. 실제 반복 행동은 각각 추적하고, 동일 전송의 재시도는 원래 이벤트 ID를 유지합니다. 여정 조회를 위해 SDK를 새 형식으로 변경할 필요는 없습니다.
+Admin 실험 상세의 **행동 분석 → 사용자 여정 보기**에서 같은 사용자 ID의 노출·중간 행동·실패·재시도·목표 이벤트를 확인할 수 있습니다. 구매만 추적하면 구매 전 경로는 알 수 없으므로 필요한 각 행동을 기존 이벤트 API로 기록하세요. 실제 반복 행동은 각각 추적하고, 동일 전송의 재시도는 원래 이벤트 ID를 유지합니다. 여정 조회를 위해 SDK를 새 형식으로 변경할 필요는 없습니다.
 
 ```kotlin
 implementation("io.github.silbaram.prism:prism-sdk:0.0.1-SNAPSHOT")
@@ -91,6 +91,8 @@ val client = PrismClient(
 
 첫 설정 수신 전 평가는 `initializationTimeout`까지 기다린 뒤 실패 결과를 반환합니다. `Duration.ZERO`면 기다리지 않습니다. 동기화 실패·잘못된 설정은 마지막 정상 설정을 보존하며, 정상적인 빈 설정은 기존 활성 실험을 모두 제거합니다. 설정 변경은 서버 캐시 TTL(기본 5초)과 SDK 폴링 주기 내에 반영되므로 즉시 중단 스위치로 사용할 수 없습니다. 기본값은 마지막 정상 설정을 만료 없이 유지합니다. `maxConfigAge`와 `staleConfigPolicy = StaleConfigPolicy.BLOCK_NEW_ASSIGNMENTS`를 설정하면 기한 초과 시 새 배정·노출을 차단할 수 있습니다.
 
+고정 기능 키를 연동한 서비스는 `evaluateFeature(userId, featureKey, defaults)`로 설정을 읽습니다. 활성 실험에 배정되면 변형 설정을, 그 밖에는 Admin에서 마지막으로 채택한 운영값을 받습니다. 운영값이 없거나 호출자가 넘긴 항목·자료형과 호환되지 않으면 `defaults`를 받습니다. 엄격한 만료 정책으로 설정이 차단된 경우에도 `defaults`를 사용합니다. 채택과 복구는 설정 갱신 뒤 적용됩니다. `recordFeatureExposure`는 운영값이나 서비스 기본값만 제공한 경우 `null`을 반환합니다.
+
 `client.diagnostics` (Java: `getDiagnostics()`)로 설정 상태·동기화 결과·전송 큐·서버 ACK별 카운터를 조회합니다. 유지 기한이 없으면 `UNBOUNDED`, 기한을 넘기면 `STALE`로 표시합니다. 차단 정책의 만료 응답은 `9996`이며, 이미 정상 노출된 사용자의 지연 전환은 기존 귀속 규칙을 따릅니다. [진단 필드·설정 예제·장애와 복구 계약](../docs/sdk-diagnostics.md)을 확인하세요.
 
 메모리 큐가 가득 차면 새 이벤트를 거절합니다. `assign()`도 노출을 큐에 넣지 못하면 실패를 반환하므로 기본 경험으로 처리할 수 있습니다. 재시도는 주기적인 배치 전송에서 동일한 ID와 payload로 이루어집니다. 일부 이벤트의 영구 거부는 로그를 남기고 해당 이벤트를 제거하며, 거부된 노출을 참조하는 대기 전환도 제거합니다.
@@ -107,11 +109,11 @@ val client = PrismClient(
 
 로컬 모드의 전환은 기록하거나 읽기 전용 조회로 확인한 최근 노출의 `exposureEventId`를 참조합니다. 전환 시점에 실험을 새로 할당하지 않습니다. 서버는 노출의 사용자·실험·변형·설정 버전이 일치하는지 확인하고, 노출이 아직 도착하지 않았다면 재시도를 요청합니다. 설정 변경 전의 버퍼 이벤트도 재평가하지 않고 원래 변형으로 기록합니다.
 
-다른 요청·스레드에서 같은 client를 공유하면 추적할 수 있습니다. 다른 프로세스·재시작·캐시 만료·퇴출로 참조가 없으면 `GET /v1/assignments?order=OCCURRED_AT`에서 이미 커밋된 노출의 이벤트 ID와 설정 버전을 조회합니다. 배치 도착 순서 대신 발생 시각을 비교하며, 같은 마이크로초의 노출은 이벤트 ID 역순으로 선택합니다. SDK 호스트의 시계 동기화가 필요합니다. 원래 노출이 다른 프로세스의 큐에만 있거나 조회된 구버전 로그에 이벤트 ID가 없으면 전환은 false를 반환합니다. 구버전 노출을 사용하는 흐름은 `REMOTE` 모드를 유지하세요. 조회가 필요한 전환 호출에는 HTTP 대기가 발생할 수 있습니다.
+다른 요청·스레드에서 같은 client를 공유하면 추적할 수 있습니다. 다른 프로세스·재시작·캐시 만료·퇴출로 참조가 없으면 `GET /v1/assignments?order=OCCURRED_AT`에서 이미 커밋된 노출의 이벤트 ID와 설정 버전을 조회합니다. 배치 도착 순서 대신 발생 시각을 비교하며, 같은 마이크로초의 노출은 이벤트 ID 역순으로 선택합니다. SDK 호스트의 시계 동기화가 필요합니다. 원래 노출이 다른 프로세스의 큐에만 있거나 조회된 노출에 이벤트 ID가 없으면 전환은 false를 반환합니다. 조회가 필요한 전환 호출에는 HTTP 대기가 발생할 수 있습니다.
 
 노출 ID가 포함된 할당 결과를 다른 인스턴스에 명시적으로 전달하면, 원래 노출이 아직 전송되지 않았어도 전환을 큐에 넣을 수 있습니다. 수집 서버는 노출 도착 전에는 `RETRY`를 반환하고, 도착 후 같은 전환 ID를 한 번만 저장합니다.
 
-성공한 노출 참조는 최대 10,000개 캐시하며, 기본 TTL은 30초입니다. `PrismExperimentClient`의 `assignmentCacheTtl`은 내부 노출 참조 조회에도 적용됩니다. `PrismClient`를 직접 사용하면 `getAssignment`와 `trackConversion`의 `exposureCacheTtl` 인자로 조정할 수 있습니다. TTL이 0이면 서버에서 매번 조회합니다. 단, 같은 client에서 아직 전송 중인 로컬 노출은 TTL·캐시 퇴출과 관계없이 ACK까지 보존하여 전환을 연결합니다. `assignmentCacheMaximumSize`는 래퍼 캐시 크기이며, 평가 결과를 캐시해 설정 변경을 무시하는 기능은 아닙니다. 동시 조회는 진행 중인 요청을 공유하고, HTTP 조회 중에도 로컬 할당은 진행할 수 있습니다.
+성공한 노출 참조는 최대 10,000개 캐시하며, 기본 TTL은 30초입니다. `PrismExperimentClient`의 `assignmentCacheTtl`은 내부 노출 참조 조회에도 적용됩니다. `PrismClient`를 직접 사용하면 `getAssignment`와 `trackConversion`의 `exposureCacheTtl` 인자로 조정할 수 있습니다. TTL이 0이면 서버에서 매번 조회합니다. SDK 전송 큐에 있는 노출은 조회 없이 전환에 연결합니다. Kafka 접수(`QUEUED`) 후에는 TTL이 지나면 서버를 다시 조회합니다. 조회 결과가 없거나 로컬 노출보다 이전이면 해당 로컬 참조를 사용합니다. 서버에서 같은 노출이나 더 최근 노출을 확인하면 서버 결과를 사용합니다. 비교에는 UTC 발생 시각(마이크로초)과 이벤트 ID를 사용합니다. `assignmentCacheMaximumSize`는 래퍼 캐시 크기이며, 평가 결과를 캐시해 설정 변경을 무시하는 기능은 아닙니다. 동시 조회는 진행 중인 요청을 공유하고, HTTP 조회 중에도 로컬 할당은 진행할 수 있습니다.
 
 ## 세션 페이지뷰
 
@@ -131,47 +133,51 @@ prism.trackPageView(exposure, page)
 ```
 
 - `PageViewContext`는 `io.github.silbaram.prism.common.rest.dto.event`에 있습니다. 기존 포트가 `AssignmentOutcome`을 반환하면 `PrismExperimentClient.trackPageView(outcome, page)`를 사용합니다.
+- 비동기로 전달할 때는 `trackPageView(exposure, page, occurredAt)`의 세 번째 인자에 실제 페이지 표시 시각(`java.time.Instant`)을 전달하세요. 생략하면 SDK 호출 시각을 사용합니다. 저장 정밀도는 마이크로초입니다.
 - 같은 방문에서는 별도로 발급한 분석용 UUID를 사용하고, 30분 이상 활동이 없다가 다시 방문하면 새 UUID를 발급합니다. 최초 방문 전에 확보한 진입 경로와 UTM 정보는 해당 방문의 페이지뷰에 유지합니다.
 - `path`와 `entryPath`는 `/products/{productId}` 같은 애플리케이션 경로를 사용합니다. 쿼리 문자열·프래그먼트·로그인 세션 키 대신 경로 템플릿과 참조 호스트를 전달하세요.
 - `true`는 SDK 큐에 들어갔음을 뜻합니다. API와 Admin을 함께 업데이트한 뒤 **세션 경로 분석**에서 수집을 확인합니다. 브라우저에서 페이지 이동을 감지해야 하는 서비스는 서버 연동으로 전달합니다.
 
-## 기존 원격 모드
+## 원격 모드
 
 ```kotlin
 val client = PrismClient(
     "http://localhost:8080",
-    options = PrismClientOptions(evaluationMode = EvaluationMode.REMOTE)
+    options = PrismClientOptions(
+        apiKey = requireNotNull(System.getenv("PRISM_CLIENT_API_KEY")),
+        evaluationMode = EvaluationMode.REMOTE
+    )
 )
 ```
 
-`REMOTE`는 기존 `GET /v1/assign`, `GET /v1/assignments`, `POST /v1/conversions`를 사용합니다. 할당은 노출 저장 후 반환하고, 전환 `true`는 서버가 수락했다는 뜻입니다. 원격 전환은 자동 재시도하지 않습니다. 사용자 속성을 전달한 원격 할당은 지원하지 않아 실패를 반환합니다. `evaluate()`와 `recordExposure()`는 로컬 전용입니다.
+배정 조회 API를 직접 호출할 때는 `userId`, `experimentKey`, `order`가 모두 필수입니다. SDK는 모드에 맞는 순서를 자동으로 지정합니다.
 
-전략 선택용 `assignSupported(userId, experimentKey, supportedVariants)`는 양수 비중의 모든 변형이 구현되었는지 노출 등록 전에 검사합니다. 지원되는 실험군만 재배정하지 않으며, 누락되면 전체 배정을 거부합니다. 이 메서드로 등록한 전략 제약은 같은 client의 전환에도 적용되어 과거 노출을 잘못 전환으로 집계하지 않습니다. 0% 변형의 기존 sticky 배정도 실제 전략이 없으면 거부합니다. 전략 목록은 client 수명 동안 고정이며 여러 목록을 등록하면 교집합을 사용합니다. LOCAL은 확인한 정의를 보관해 중지/종료 후에도 정상적인 지연 전환을 허용합니다. REMOTE는 `POST /v1/assign/supported`와 `POST /v1/conversions/supported`를 사용하므로 API를 먼저 업그레이드하세요. 구버전 API가 404를 반환하면 실패하며 기존 배정/전환 경로로 재시도하지 않습니다.
+`REMOTE`는 `POST /v1/assign`, `GET /v1/assignments?order=RECORDED`, `POST /v1/conversions`를 사용합니다. 할당은 노출 저장 후 반환하고, 전환 `true`는 서버가 수락했다는 뜻입니다. `track(outcome, eventName)`과 `trackConversion(assignment, eventName)`은 할당 응답의 `remoteImpressionId`를 `POST /v1/conversions/exposure`로 보내 같은 사용자에게 새 노출이 생겨도 원래 노출에 귀속합니다. REMOTE 할당·조회 응답에 양의 정수 노출 ID가 없거나 사용자·실험이 요청과 다르거나 변형이 등록한 전략 범위를 벗어나면 SDK는 할당 실패를 반환합니다. `trackIfAssigned`와 사용자 ID·실험 키로 호출하는 전환은 가장 최근에 저장된 노출을 사용합니다. 원격 전환은 자동 재시도하지 않습니다. 사용자 속성을 전달한 원격 할당은 지원하지 않아 실패를 반환합니다. `evaluate()`와 `recordExposure()`는 로컬 전용입니다.
 
-등록한 제약은 일반 `assign()`·`evaluate()`·`recordExposure()`에도 적용됩니다. 전략 이름은 공백뿐일 수 없고 255자 이하, 목록은 1–1000개여야 합니다. 빈 목록이나 잘못된 이름을 등록하면 해당 client의 해당 실험 배정·노출·전환을 차단하며, 이후 목록을 다시 넣어도 제한을 완화하지 않습니다. 목록을 수정한 뒤 client를 재시작하세요. 전략을 등록하지 않은 실험의 기존 SDK 경로는 유지합니다.
+전략 선택용 `assignSupported(userId, experimentKey, supportedVariants)`는 양수 비중의 모든 변형이 구현되었는지 노출 등록 전에 검사합니다. 지원되는 실험군만 재배정하지 않으며, 누락되면 전체 배정을 거부합니다. 이 메서드로 등록한 전략 제약은 같은 client의 전환에도 적용되어 과거 노출을 잘못 전환으로 집계하지 않습니다. 0% 변형의 기존 sticky 배정도 실제 전략이 없으면 거부합니다. 전략 목록은 client 수명 동안 고정이며 여러 목록을 등록하면 교집합을 사용합니다. LOCAL은 확인한 정의를 보관해 중지/종료 후에도 정상적인 지연 전환을 허용합니다. REMOTE는 배정·전환 요청 본문의 `supportedVariants`에 등록한 전략 이름을 담습니다.
 
-기존 두 API(`/v1/assign`, `/v1/conversions`)는 deprecated 상태로 하위 호환을 유지합니다. 구버전 API에 새 SDK를 연결할 때는 `REMOTE`를 명시해야 합니다.
+등록한 제약은 일반 `assign()`·`evaluate()`·`recordExposure()`에도 적용됩니다. 전략 이름은 공백뿐일 수 없고 255자 이하, 목록은 1–1000개여야 합니다. 빈 목록이나 잘못된 이름을 등록하면 해당 client의 해당 실험 배정·노출·전환을 차단하며, 이후 목록을 다시 넣어도 제한을 완화하지 않습니다. 목록을 수정한 뒤 client를 재시작하세요.
 
 ## 지표 해석
 
-Admin CVR은 **목표 이벤트 발생 고유 사용자 / 노출 고유 사용자 × 100**입니다. `page_viewed`, `payment_failed` 등의 보조 이벤트도 저장할 수 있으나 목표와 다른 이름을 사용하세요. 보조 이벤트는 별도 이벤트 화면에서 확인합니다. 목표 미설정 또는 노출 0명일 때는 CVR이 표시되지 않습니다.
+Admin CVR은 **목표 이벤트 발생 고유 사용자 / 노출 고유 사용자 × 100**입니다. `page_viewed`, `payment_failed` 등의 보조 이벤트도 저장할 수 있으나 목표와 다른 이름을 사용하세요. 보조 이벤트는 별도 이벤트 화면에서 확인합니다. 노출 0명일 때는 CVR이 표시되지 않습니다.
 
-## 업그레이드와 검증
+## 빌드와 검증
 
-[DB 업그레이드](../README.md#db-업그레이드)에 따라 스키마와 API를 먼저 배포한 뒤 SDK/스타터 소비자를 다시 빌드하세요. 기본 모드와 전환 Boolean의 의미가 바뀌므로 기존 애플리케이션은 `REMOTE`를 명시하거나 로컬 동작에 맞게 이전해야 합니다.
+[DB 초기화](../README.md#db-초기화)에 따라 스키마와 API를 먼저 배포한 뒤 SDK/스타터 소비자를 다시 빌드하세요. 동기식 원격 할당을 쓰는 애플리케이션은 `REMOTE`를 명시하세요.
 
 ```bash
 ./gradlew :prism-sdk:test
 ./gradlew :prism-sdk:verifySdkPublication
 ```
 
-`verifySdkPublication`은 common·core·SDK·SpEL 호환 모듈을 빌드 디렉터리의 임시 Maven 저장소에 게시합니다. 독립 Java 프로젝트가 기본 SDK와 SpEL 호환 구성을 각각 Gradle 모듈 메타데이터·POM으로 소비해 배정·타기팅·이벤트 배치를 실행합니다. 기본 구성에 Spring 런타임 의존성이 없는지도 검사합니다. `check`와 `build`에 포함됩니다.
+`verifySdkPublication`은 기본 SDK와 Spring Boot 스타터를 독립 Java 프로젝트에서 Gradle 모듈 메타데이터와 Maven POM으로 각각 검증합니다. 기본 SDK의 Spring 독립성, 스타터의 빈 생성, 데이터 규칙 평가와 측정 흐름을 확인합니다.
 
-Phase 3 서버는 모든 HTTP 경로에 API 키를 요구합니다. `PrismClientOptions.apiKey` 또는 Java의 `new PrismClient(url, apiKey)`를 사용하세요. 참여 비율과 UTC 기간은 동기화된 설정으로 로컬에서 검사하며, 알고 있는 종료 시각 이후에는 설정 서버 장애 중에도 할당하지 않습니다. 운영 기능 사용 전 모든 SDK를 갱신해야 합니다. [인증 정책](../README.md#인증)을 참고하세요.
+SDK는 생성 시 API 키를 검증합니다. 키는 쉼표와 공백을 제외한 ASCII 출력 문자 32–512자로 설정하세요. `PrismClientOptions.apiKey` 또는 Java의 `new PrismClient(url, apiKey)`를 사용하세요. 참여 비율과 UTC 기간은 동기화된 설정으로 로컬에서 검사하며, 알고 있는 종료 시각 이후에는 설정 서버 장애 중에도 할당하지 않습니다. 운영 기능 사용 전 모든 SDK를 갱신해야 합니다. [인증 정책](../README.md#인증)을 참고하세요.
 
 ## 레이어, 홀드아웃, 배정 유지와 실시간 설정
 
-서버에서 지정한 레이어와 전역 홀드아웃을 로컬 평가에 적용합니다. `PrismClientOptions(configStreaming = true)`로 SSE 설정 전파를 켜면 기존 폴링과 함께 동작합니다. `stickyAssignmentStore = FileStickyAssignmentStore(Path.of("/var/lib/my-app/prism-prod"))`로 동일 호스트의 재시작 간 최초 배정을 유지할 수 있습니다. 기본 저장소는 client 수명의 메모리 저장소입니다. Windows 기본 파일시스템에서도 파일 동기화와 원자적 이동을 수행합니다. 디렉터리 동기화는 지원되지 않아 생략하므로 전원 장애 직전의 디렉터리 변경까지 내구성을 보장하지는 않습니다. 파일 쓰기·이동 실패는 계속 호출자에게 전달됩니다.
+서버에서 지정한 레이어와 전역 홀드아웃을 로컬 평가에 적용합니다. `PrismClientOptions(apiKey = apiKey, configStreaming = true)`로 SSE 설정 전파를 켜면 기존 폴링과 함께 동작합니다. `stickyAssignmentStore = FileStickyAssignmentStore(Path.of("/var/lib/my-app/prism-prod"))`로 동일 호스트의 재시작 간 최초 배정을 유지할 수 있습니다. 기본 저장소는 client 수명의 메모리 저장소입니다. Windows 기본 파일시스템에서도 파일 동기화와 원자적 이동을 수행합니다. 디렉터리 동기화는 지원되지 않아 생략하므로 전원 장애 직전의 디렉터리 변경까지 내구성을 보장하지는 않습니다. 파일 쓰기·이동 실패는 계속 호출자에게 전달됩니다.
 
 `recordPopulationExposure(userId)`를 공통 서비스 진입 시 모든 사용자에게 실행하고, 전환 시 `trackPopulationConversion(userId, eventName)`을 호출하면 홀드아웃/실험 참여 가능 집단의 누적 결과를 별도 계측합니다. LOCAL 모드 전용이며 같은 client에서 선행 모집단 노출이 필요합니다. `isInHoldout(userId)`는 정책을 모르면 null을 반환합니다.
 
@@ -179,4 +185,4 @@ Kafka 모드에서 `flush()` 성공은 Kafka 수신 확인(`QUEUED`)까지이며
 
 ## Phase 5 고급 분석 계측
 
-LOCAL의 `assign(userId, experimentKey, attributes, analysis)` 또는 `recordExposure(evaluation, analysis)`에 `ExposureAnalysisContext`를 전달하면 최초 노출의 사전 세그먼트와 CUPED 지표를 기록합니다. 기존 호출은 그대로 사용할 수 있습니다. 타기팅 속성은 자동 전송되지 않습니다. 먼저 [DB 업그레이드](../README.md#db-업그레이드)와 API/Admin 배포를 완료하고, 실험 시작 전에 분석 계획을 고정하세요. [계측 예시와 분석 계약](../README.md#고급-분석)을 참고하세요.
+LOCAL의 `assign(userId, experimentKey, attributes, analysis)` 또는 `recordExposure(evaluation, analysis)`에 `ExposureAnalysisContext`를 전달하면 최초 노출의 사전 세그먼트와 CUPED 지표를 기록합니다. 기존 호출은 그대로 사용할 수 있습니다. 타기팅 속성은 자동 전송되지 않습니다. 먼저 [DB 초기화](../README.md#db-초기화)와 API/Admin 배포를 완료하고, 실험 시작 전에 분석 계획을 고정하세요. [계측 예시와 분석 계약](../README.md#고급-분석)을 참고하세요.

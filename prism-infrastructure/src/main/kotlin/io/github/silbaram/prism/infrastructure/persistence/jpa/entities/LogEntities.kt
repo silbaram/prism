@@ -47,9 +47,8 @@ class ConversionLogEntity(
     @Column(nullable = false)
     val eventName: String,
 
-    // Null only for historical events whose exposure was not recorded explicitly.
-    @Column(name = "impression_id")
-    val impressionId: Long? = null,
+    @Column(name = "impression_id", nullable = false)
+    val impressionId: Long,
 
     @Column(nullable = false)
     @Convert(converter = UtcLogTimestampConverter::class)

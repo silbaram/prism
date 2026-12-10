@@ -1,6 +1,6 @@
 # SDK 진단과 설정 신선도 정책
 
-기본 JVM SDK에서 Spring 없이 설정 동기화와 로컬 이벤트 전송을 관측한다. SDK/스타터 소비자는 재컴파일해야 한다. 서버 API·DB 스키마 변경은 없다.
+기본 JVM SDK에서 Spring 없이 설정 동기화와 로컬 이벤트 전송을 관측한다.
 
 ## 설정 예제
 
@@ -27,12 +27,13 @@ Spring 스타터는 같은 옵션을 제공한다.
 prism:
   client:
     url: https://prism.example.com
+    api-key: ${PRISM_CLIENT_API_KEY}
     config-sync-interval: 30s
     max-config-age: 5m
     stale-config-policy: BLOCK_NEW_ASSIGNMENTS
 ```
 
-API 키는 기존 `prism.client.api-key` 설정과 안전한 비밀 값 주입 경로를 사용한다. Java 소비자는 `client.getDiagnostics()`로 동일한 불변 객체와 getter에 접근한다.
+Java 소비자는 `client.getDiagnostics()`로 동일한 불변 객체와 getter에 접근한다.
 
 ## 기본값과 상태
 
@@ -45,6 +46,8 @@ API 키는 기존 `prism.client.api-key` 설정과 안전한 비밀 값 주입 �
 | `FRESH` | 지정한 기한 미만의 설정. 모든 실험의 규칙 지원이나 이벤트 전송 정상까지 의미하지 않음 |
 | `STALE` | 마지막 정상 설정 확인으로부터 기한 이상 경과 |
 | REMOTE 모드 | configuration·events·exposureDedup은 null. 로컬 상태를 정상적인 0으로 표시하지 않음 |
+
+폴링과 SSE 모두 필수 필드가 빠진 설정을 거부한다. 예를 들어 홀드아웃 정책, 설정 리비전, 참여 비율이 누락되면 `INVALID_RESPONSE`를 기록한다. 최초 정상 설정을 받기 전에는 새 배정을 만들지 않는다. 이미 정상 설정이 있으면 그 설정과 마지막 확인 시각을 유지하며, 경과 시간에 따라 만료 정책이 적용된다.
 
 설정 상태와 `lastSyncResult`는 별개다. 최근 동기화가 실패해도 기한 전에는 `FRESH`일 수 있다. 기한 없는 `UNBOUNDED`도 최근 서버 연결이 정상이라는 뜻은 아니다. `closed`는 종료 여부이며 위 설정 상태와 별도로 확인한다.
 
@@ -94,7 +97,7 @@ SSE의 검증된 config 프레임도 신선도를 갱신한다. 주석 heartbeat
 
 `close()` 후에도 스냅샷을 조회할 수 있다. 남은 이벤트가 있다면 closed=true와 pendingCount로 확인한다. 메모리 큐이므로 프로세스 종료 후 복구되지는 않는다. 서버의 inbox/outbox backlog·DLQ 처리 결과, 관리자 통합 화면, 중앙 진단 수집, 영속 큐는 후속 개발 범위다.
 
-## 구현 검증
+## 2026-10-19 검증 기록
 
 2026-10-19, `feature/sdk-diagnostics-config-freshness`의 로컬 변경 기준으로 다음 명령을 실행했다.
 

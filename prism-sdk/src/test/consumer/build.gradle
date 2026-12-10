@@ -20,25 +20,28 @@ repositories {
     mavenCentral { content { excludeGroup 'io.github.silbaram.prism' } }
 }
 
+def mode = providers.gradleProperty('consumerType').get()
+if (mode == 'starter') sourceSets.main.java.srcDirs = ['src/starter/java']
+
+def prismVersion = providers.gradleProperty('prismVersion').get()
+def artifact = mode == 'starter' ? 'prism-spring-boot-starter' : 'prism-sdk'
+
 dependencies {
-    implementation "io.github.silbaram.prism:prism-sdk:${providers.gradleProperty('prismVersion').get()}"
-    if (providers.gradleProperty('targetingCompatibility').get() == 'spel') {
-        runtimeOnly "io.github.silbaram.prism:prism-targeting-spel:${providers.gradleProperty('prismVersion').get()}"
-    }
+    implementation "io.github.silbaram.prism:${artifact}:${prismVersion}"
 }
 
 // Recheck freshly published SNAPSHOT artifacts on every verification run.
 configurations.configureEach { resolutionStrategy.cacheChangingModulesFor 0, 'seconds' }
 
-application { mainClass = 'SdkConsumer' }
+application { mainClass = mode == 'starter' ? 'StarterConsumer' : 'SdkConsumer' }
 
 tasks.register('verifyRuntimeBoundary') {
     doLast {
         def springComponents = configurations.runtimeClasspath.incoming.resolutionResult.allComponents.findAll {
             it.moduleVersion?.group?.startsWith('org.springframework')
         }
-        if (providers.gradleProperty('targetingCompatibility').get() == 'spel') {
-            assert springComponents.any { it.moduleVersion.name == 'spring-expression' }
+        if (mode != '') {
+            assert springComponents.any { it.moduleVersion.name == 'spring-context' }
         } else {
             assert springComponents.empty : "Default SDK imported Spring: ${springComponents}"
         }
@@ -47,5 +50,4 @@ tasks.register('verifyRuntimeBoundary') {
 
 tasks.named('run') {
     dependsOn 'verifyRuntimeBoundary'
-    systemProperty 'prism.consumer.legacy', providers.gradleProperty('targetingCompatibility').get() == 'spel'
 }

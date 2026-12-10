@@ -2,6 +2,8 @@ package io.github.silbaram.prism.admin.service
 
 import io.github.silbaram.prism.admin.exception.requireValidInput as require
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PageViewEntity
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.AnalysisPlanRepository
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.PageViewRepository
 import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Service
@@ -22,6 +24,9 @@ data class SessionJourneyQuery(
     val source: String? = null,
     val exitPath: String? = null
 ) {
+    val narrowerFrom: LocalDateTime? get() = from.plus(Duration.between(from, until).dividedBy(2))
+        .truncatedTo(java.time.temporal.ChronoUnit.MICROS).takeIf { it > from }
+
     fun validate() {
         validateJourneyPeriod(from, until)
         require(Duration.between(from, until) <= Duration.ofDays(30)) { "세션 분석의 조회 기간은 최대 30일입니다." }
@@ -96,6 +101,10 @@ data class SessionPath(
 
 data class SessionPattern(val path: SessionPath, val sessions: Int, val sharePercent: Double)
 
+data class PageViewCoverage(val exposed: Long, val linked: Long, val lastPageAt: LocalDateTime?) {
+    val percent: Double? get() = if (exposed > 0) 100.0 * linked / exposed else null
+}
+
 data class SessionVariantReport(
     val variant: String,
     val sessions: Int,
@@ -110,9 +119,14 @@ data class SessionVariantReport(
 
 data class SessionJourneyReport(
     val variants: List<SessionVariantReport>,
-    val recent: List<ObservedSession>
+    val recent: List<ObservedSession>,
+    val comparisons: List<FlowComparison>,
+    val collection: Map<String, PageViewCoverage>,
+    val detailLimited: Boolean
 ) {
     private val flowColumns: List<Int> = variants.flatMap { group -> group.flow.stages.map(SessionFlowStage::position) }.distinct().sorted()
+    val sampleVisits: List<ObservedSession> get() = (variants.flatMap { it.flow.recentVisits } +
+        comparisons.flatMap { move -> move.rates.flatMap { it.recentVisits } }).distinctBy { it.id }
     val flowColumnCount: Int get() = flowColumns.size
     val recentCount: Int get() = recent.size
     val maxFlowSessions: Int get() = variants.maxOfOrNull { it.flow.maxEdgeSessions } ?: 1
@@ -121,20 +135,42 @@ data class SessionJourneyReport(
 }
 
 @Service
-class SessionJourneyService(private val pageViews: PageViewRepository) {
+class SessionJourneyService(
+    private val pageViews: PageViewRepository,
+    private val experiments: ExperimentRepository,
+    private val plans: AnalysisPlanRepository
+) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun report(experimentKey: String, query: SessionJourneyQuery): SessionJourneyReport {
         query.validate()
         // The lookback distinguishes a session that began before the selected period from a new visit.
-        val rows = pageViews.readWindow(experimentKey, query.from.minusMinutes(INACTIVITY_MINUTES), query.until,
-            query.variant, query.userId, PageRequest.of(0, MAX_PAGE_VIEWS + 1))
-        require(rows.size <= MAX_PAGE_VIEWS) { "페이지뷰가 10,000건을 넘었습니다. 기간을 줄이거나 사용자 ID를 지정하세요." }
-
+        val lookback = query.from.minusMinutes(INACTIVITY_MINUTES)
+        val window = pageViews.windowStats(experimentKey, lookback, query.until, query.variant, query.userId)
+        val lastPages = window.filter { it.lastAt >= query.from }.associate { it.variant to it.lastAt }
+        val coverage = pageViews.coverage(experimentKey, query.from, query.until, query.variant, query.userId)
+            .associateBy { it.variant }
+        val experiment = experiments.findByKey(experimentKey)
+        val configured = experiment?.variants.orEmpty()
+        val names = (configured.map { it.name } + (coverage.keys + lastPages.keys).sorted())
+            .distinct().filter { query.variant == null || query.variant == it }
+        val collection = names.associateWith { name ->
+            PageViewCoverage(coverage[name]?.exposed ?: 0, coverage[name]?.linked ?: 0, lastPages[name])
+        }
+        if (window.sumOf { it.pageCount } > MAX_PAGE_VIEWS) {
+            return SessionJourneyReport(emptyList(), emptyList(), emptyList(), collection, detailLimited = true)
+        }
+        val rows = pageViews.readWindow(experimentKey, lookback, query.until, query.variant, query.userId,
+            PageRequest.of(0, MAX_PAGE_VIEWS))
         val sessions = rows.groupBy { Triple(it.variant, it.userId, it.sessionId) }.values
             .flatMap { split(it, query) }
             .filter { (query.source == null || it.source.matches(query.source)) &&
                 (query.exitPath == null || it.exitPath == query.exitPath) }
-        val groups = sessions.groupBy(ObservedSession::variant).toSortedMap().map { (variant, cohort) ->
+        val observed = sessions.groupBy(ObservedSession::variant)
+        val cohorts = names.associateWith { observed[it].orEmpty() }
+        val reference = experiment?.id?.let { plans.findById(it).orElse(null)?.controlVariant }
+            ?: configured.firstOrNull { it.weight > 0 }?.name ?: names.firstOrNull()
+        val analysis = ComparedSessionFlows(cohorts, reference?.takeIf { it in names })
+        val groups = cohorts.map { (variant, cohort) ->
             val ended = cohort.filter(ObservedSession::ended)
             val patterns = cohort.groupingBy { session ->
                 SessionPath(session.steps.take(PATTERN_DEPTH).map(SessionStep::paths), session.entry, session.last,
@@ -152,9 +188,9 @@ class SessionJourneyService(private val pageViews: PageViewRepository) {
                 })
             )
             SessionVariantReport(variant, cohort.size, cohort.map(ObservedSession::userId).toSet().size,
-                ended.size, breakdowns, patterns, sessionFlow(cohort))
+                ended.size, breakdowns, patterns, analysis.flows.getValue(variant))
         }
-        return SessionJourneyReport(groups, sessions.sortedByDescending(ObservedSession::lastAt).take(20))
+        return SessionJourneyReport(groups, sessions.sortedByDescending(ObservedSession::lastAt).take(20), analysis.comparisons, collection, detailLimited = false)
     }
 
     private fun split(rows: List<PageViewEntity>, query: SessionJourneyQuery): List<ObservedSession> = buildList {

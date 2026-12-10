@@ -22,7 +22,6 @@ class AnalysisPlanService(private val population: PopulationService, private val
     fun previewSampleDesign(id: Long, input: SampleDesignInput, control: String, outcomeHours: Int, latenessHours: Int): SampleDesign {
         val experiment = experiments.findById(id).orElseThrow { io.github.silbaram.prism.admin.exception.ExperimentNotFoundException(id) }
         validateDraft(experiment, id)
-        require(!experiment.goalEventName.isNullOrBlank()) { "목표 이벤트가 필요합니다." }
         return calculateSampleDesign(input, experiment.variants.filter { it.weight > 0 }.map { it.name to it.weight },
             control, outcomeHours, latenessHours)
     }
@@ -33,7 +32,6 @@ class AnalysisPlanService(private val population: PopulationService, private val
         validateDraft(experiment, id)
         val groups = experiment.variants.filter { it.weight > 0 }
         require(groups.size in 2..8 && groups.any { it.name == input.controlVariant }) { "양수 가중치 변형 2–8개와 유효한 대조군이 필요합니다." }
-        require(!experiment.goalEventName.isNullOrBlank()) { "목표 이벤트가 필요합니다." }
         require(input.outcomeHours in 1..720 && input.latenessHours in 0..168) { "관측 기간은 1–720시간, 지연 허용은 0–168시간입니다." }
         require(input.segments.size <= 5 && input.segments.all { (key, values) ->
             key.matches(Regex("[A-Za-z][A-Za-z0-9_]{0,63}")) && values.size in 1..20 && values.distinct().size == values.size &&

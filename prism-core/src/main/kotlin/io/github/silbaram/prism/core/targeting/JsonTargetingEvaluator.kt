@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.core.targeting
 
+import com.github.benmanes.caffeine.cache.Caffeine
 import com.fasterxml.jackson.core.JsonFactory
 import com.fasterxml.jackson.core.StreamReadConstraints
 import com.fasterxml.jackson.core.StreamReadFeature
@@ -20,30 +21,24 @@ object JsonTargetingEvaluator : TargetingEvaluator {
 
     private class Predicate(val matches: (UserContext) -> Boolean)
     private class Budget(var nodes: Int = 0)
-    private val cache = object : LinkedHashMap<String, Predicate>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Predicate>?) = size > 256
-    }
+    private val cache = Caffeine.newBuilder().maximumSize(256).build<String, Predicate>(::compile)
 
     override fun validateSyntax(condition: String) {
         require(condition.length <= 10_000) { "Targeting rule exceeds 10,000 characters" }
-        if (condition.isNotBlank()) compile(condition)
+        cache.get(condition)
     }
     override fun evaluate(rule: TargetingRule, context: UserContext): Boolean {
         require(rule.condition.length <= 10_000) { "Targeting rule exceeds 10,000 characters" }
-        return rule.condition.isBlank() || compile(rule.condition).matches(context)
+        return cache.get(rule.condition).matches(context)
     }
 
-    @Synchronized
     private fun compile(condition: String): Predicate {
         require(condition.length <= 10_000) { "Targeting rule exceeds 10,000 characters" }
         if (!condition.startsWith(PREFIX)) throw UnsupportedTargetingRuleException("Expected prism:v1 data rule")
-        cache[condition]?.let { return it }
-        val predicate = try {
+        return try {
             parse(mapper.readTree(condition.substring(PREFIX.length)), 0, Budget())
         } catch (exception: IllegalArgumentException) { throw exception }
         catch (_: Exception) { throw IllegalArgumentException("Invalid prism:v1 targeting rule") }
-        cache[condition] = predicate
-        return predicate
     }
 
     private fun parse(node: JsonNode?, depth: Int, budget: Budget): Predicate {

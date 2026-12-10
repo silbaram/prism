@@ -1,16 +1,17 @@
 package io.github.silbaram.prism.api.event
 
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import jakarta.persistence.EntityManager
+import jakarta.persistence.PersistenceException
 import org.springframework.dao.DataAccessException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.TransactionException
 import org.springframework.transaction.support.TransactionTemplate
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -34,7 +35,7 @@ class EventIngestionService(
     private val transaction = TransactionTemplate(transactionManager).apply {
         propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
     }
-    private val mapper = jacksonObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+    private val mapper = EventPayload.mapper
 
     fun ingest(events: List<ClientEvent>): EventsResponse {
         // Same-batch events can precede their exposure on the wire.
@@ -47,14 +48,19 @@ class EventIngestionService(
         try { validate(event) } catch (e: IllegalArgumentException) {
             return EventResult(event.eventId, EventStatus.REJECTED, e.message)
         }
-        val digest = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(event))
-            .joinToString("") { "%02x".format(it) }
+        return materialize(event, EventPayload.sha256(EventPayload.encode(event)))
+    }
+
+    /** receive() validated and keyed these immutable bytes before committing the inbox row. */
+    internal fun ingestFromInbox(payload: String, payloadHash: String): EventResult =
+        materialize(mapper.readValue<ClientEvent>(payload), payloadHash, payload)
+
+    private fun materialize(event: ClientEvent, payloadHash: String, inboxPayload: String? = null): EventResult {
         return try {
             requireNotNull(transaction.execute {
-                val previous = receipts.findById(event.eventId).orElse(null)
-                if (previous != null) return@execute duplicate(event, digest, previous)
+                existingResult(event.eventId, payloadHash)?.let { return@execute it }
                 // persist (not merge) reserves the global ID. A racing insert rolls this transaction back.
-                entityManager.persist(EventReceiptEntity(event.eventId, digest, event.configVersion))
+                entityManager.persist(EventReceiptEntity(event.eventId, payloadHash, event.configVersion))
                 entityManager.flush()
                 val time = LocalDateTime.ofInstant(Instant.parse(event.timestamp), ZoneOffset.UTC)
                 if (event.type.startsWith("population_")) {
@@ -86,12 +92,12 @@ class EventIngestionService(
                     } else {
                         val recorded = conversions.saveAndFlush(ConversionLogEntity(experimentKey = event.experimentKey,
                             variant = event.variant, userId = event.userId, eventName = requireNotNull(event.eventName),
-                            impressionId = exposure.id, timestamp = time, eventId = event.eventId))
+                            impressionId = exposure.id!!, timestamp = time, eventId = event.eventId))
                         analysis.conversion(recorded)
                     }
                 }
                 if (pipeline.mode == io.github.silbaram.prism.api.pipeline.PipelineMode.KAFKA) entityManager.persist(PipelineOutboxEntity(
-                    event.eventId, "WAREHOUSE", mapper.writeValueAsString(event)))
+                    event.eventId, "WAREHOUSE", inboxPayload ?: EventPayload.encode(event).decodeToString()))
                 EventResult(event.eventId, EventStatus.ACCEPTED)
             })
         } catch (_: MissingExposure) {
@@ -99,18 +105,26 @@ class EventIngestionService(
         } catch (e: IllegalArgumentException) {
             EventResult(event.eventId, EventStatus.REJECTED, e.message)
         } catch (e: RuntimeException) {
-            if (e !is DataAccessException && e !is jakarta.persistence.PersistenceException &&
-                e !is org.springframework.transaction.TransactionException) throw e
-            // A concurrent retry may already have committed. Read only after the failed transaction ended.
-            val previous = try { receipts.findById(event.eventId).orElse(null) } catch (_: DataAccessException) { null }
-            if (previous == null) EventResult(event.eventId, EventStatus.RETRY, "Storage temporarily unavailable")
-            else duplicate(event, digest, previous)
+            if (!isStorageFailure(e)) throw e
+            // A competing insert may have won. Read its committed receipt after rollback.
+            val result = try {
+                transaction.execute { existingResult(event.eventId, payloadHash) }
+            } catch (readError: RuntimeException) {
+                if (!isStorageFailure(readError)) throw readError
+                null
+            }
+            result ?: EventResult(event.eventId, EventStatus.RETRY, "Storage temporarily unavailable")
         }
     }
 
-    private fun duplicate(event: ClientEvent, hash: String, previous: EventReceiptEntity): EventResult =
-        if (hash == previous.payloadHash) EventResult(event.eventId, EventStatus.DUPLICATE)
-        else EventResult(event.eventId, EventStatus.REJECTED, "Event ID already used with a different payload")
+    private fun isStorageFailure(error: RuntimeException) =
+        error is DataAccessException || error is PersistenceException || error is TransactionException
+
+    private fun existingResult(eventId: String, payloadHash: String): EventResult? {
+        val previous = receipts.findPayloadHashByEventId(eventId) ?: return null
+        return if (previous == payloadHash) EventResult(eventId, EventStatus.DUPLICATE)
+        else EventResult(eventId, EventStatus.REJECTED, "Event ID already used with a different payload")
+    }
 
     fun validate(event: ClientEvent) {
         if (event.extensions.isNotEmpty()) {
@@ -130,7 +144,7 @@ class EventIngestionService(
         val time = try { Instant.parse(event.timestamp) } catch (_: Exception) {
             throw IllegalArgumentException("Invalid UTC timestamp")
         }
-        require(time >= Instant.ofEpochSecond(1) && time <= Instant.ofEpochSecond(Int.MAX_VALUE.toLong())) {
+        require(isValidEventTime(time)) {
             "Timestamp outside MySQL TIMESTAMP range"
         }
         event.analysis?.let { require(event.type == "exposure") { "Analysis context is only allowed on experiment exposures" }; it.validate() }

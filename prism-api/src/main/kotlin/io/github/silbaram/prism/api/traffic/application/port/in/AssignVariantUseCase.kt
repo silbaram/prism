@@ -53,15 +53,17 @@ data class AssignVariantResult(
     val experimentKey: String,
     val variantName: String?,
     val success: Boolean,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val impressionId: Long? = null
 ) {
     companion object {
-        fun success(userId: String, experimentKey: String, variantName: String) =
+        fun success(userId: String, experimentKey: String, variantName: String, impressionId: Long) =
             AssignVariantResult(
                 userId = userId,
                 experimentKey = experimentKey,
                 variantName = variantName,
-                success = true
+                success = true,
+                impressionId = impressionId
             )
 
         fun experimentNotFound(userId: String, experimentKey: String) =

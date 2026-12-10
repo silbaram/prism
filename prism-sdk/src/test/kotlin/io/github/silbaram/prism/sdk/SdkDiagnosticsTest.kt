@@ -37,6 +37,7 @@ class SdkDiagnosticsTest {
     private val eventReply = AtomicReference(EventReply.NORMAL)
     private val eventStatus = AtomicReference<(ClientEvent) -> EventStatus>({ EventStatus.ACCEPTED })
     private val config = AtomicReference(configuration())
+    private val rawConfig = AtomicReference<String?>()
     private val batches = CopyOnWriteArrayList<List<ClientEvent>>()
     private val configEntered = CountDownLatch(1)
     private val eventsEntered = CountDownLatch(1)
@@ -47,9 +48,9 @@ class SdkDiagnosticsTest {
     @Volatile private var eventGate: CountDownLatch? = null
     private var local: LocalEvaluationClient? = null
 
-    private fun configuration(version: String = "a".repeat(64), revision: Long = 0) = ConfigResponse(version,
-        listOf(ExperimentConfig("checkout", "ACTIVE", listOf(VariantConfig("A", 100)))),
-        HoldoutConfig(configured = true), revision)
+    private fun configuration(version: String = "a".repeat(64), revision: Long = 0) = testConfig(version,
+        listOf(testExperiment("checkout", "ACTIVE", listOf(VariantConfig("A", 100)))),
+        testHoldout(configured = true), revision)
 
     @BeforeEach fun start() {
         server.dispatcher = object : Dispatcher() {
@@ -57,8 +58,8 @@ class SdkDiagnosticsTest {
                 "/v1/config" -> {
                     val current = config.get()
                     configGate?.let { configEntered.countDown(); it.await(10, TimeUnit.SECONDS) }
-                    val tag = "\"${current.version}\""
-                    when (configReply.get()) {
+                    val tag = "\"${current.revision}-${current.version}\""
+                    rawConfig.get()?.let { MockResponse().setBody(it) } ?: when (configReply.get()) {
                         ConfigReply.HTTP_FAILURE -> MockResponse().setResponseCode(503)
                         ConfigReply.MALFORMED -> MockResponse().setBody("{secret-invalid-json")
                         ConfigReply.UNCONDITIONAL_304 -> MockResponse().setResponseCode(304)
@@ -96,7 +97,7 @@ class SdkDiagnosticsTest {
     private fun options(maxAge: Duration? = Duration.ofMinutes(5), policy: StaleConfigPolicy = StaleConfigPolicy.BLOCK_NEW_ASSIGNMENTS) =
         PrismClientOptions(configSyncInterval = Duration.ofDays(1), eventFlushInterval = Duration.ofDays(1),
             initializationTimeout = Duration.ofSeconds(2), flushTimeout = Duration.ofSeconds(2),
-            shutdownTimeout = Duration.ofMillis(200), maxConfigAge = maxAge, staleConfigPolicy = policy)
+            shutdownTimeout = Duration.ofMillis(200), maxConfigAge = maxAge, staleConfigPolicy = policy, apiKey = SDK_TEST_KEY)
 
     private fun create(options: PrismClientOptions = options(), initialized: Boolean = true,
                        requestTimeout: Duration = Duration.ofSeconds(5), http: HttpClient = HttpClient.newHttpClient()): LocalEvaluationClient {
@@ -113,6 +114,48 @@ class SdkDiagnosticsTest {
     @AfterEach fun stop() {
         configGate?.countDown(); eventGate?.countDown(); streamPermit.countDown()
         local?.close(); server.shutdown()
+    }
+
+    @Test fun `incomplete config neither initializes the SDK nor replaces or confirms a valid snapshot`() {
+        val options = options().copy(initializationTimeout = Duration.ZERO)
+        rawConfig.set("""{"version":"${"b".repeat(64)}","experiments":[]}""")
+        val client = create(options, initialized = false)
+        assertFalse(client.refreshConfig())
+        assertNull(client.assign("cold", "checkout", emptyMap()).variant)
+        assertNull(client.diagnostics.configuration!!.lastSuccessAt)
+
+        val definition = configuration().experiments.single()
+        config.set(configuration().copy(experiments = listOf(definition.copy(trafficAllocation = 0))))
+        rawConfig.set(null)
+        assertTrue(client.refreshConfig())
+        val confirmed = client.diagnostics.configuration!!.lastSuccessAt
+        time.advance(Duration.ofSeconds(1))
+        val candidate = configuration("b".repeat(64), 1).copy(experiments = listOf(
+            definition.copy(layer = LayerConfig("checkout", 0, 10000))))
+        val complete = mapper.valueToTree<com.fasterxml.jackson.databind.node.ObjectNode>(candidate)
+        val fields = mapOf("" to listOf("holdout", "revision", "experiments", "liveFeatures"),
+            "/holdout" to listOf("configured", "key", "basisPoints"),
+            "/experiments/0" to listOf("targetingRules", "trafficAllocation", "stickyBucketing", "goalEventName",
+                "startsAt", "endsAt", "layer"),
+            "/experiments/0/layer" to listOf("start", "end", "key"),
+            "/experiments/0/variants/0" to listOf("weight"))
+        for ((path, names) in fields) for (name in names) {
+            for (explicitNull in listOf(false, true)) {
+                if (explicitNull && name in setOf("startsAt", "endsAt", "layer")) continue
+                val candidateJson = complete.deepCopy()
+                val parent = candidateJson.at(path) as com.fasterxml.jackson.databind.node.ObjectNode
+                if (explicitNull) parent.putNull(name) else parent.remove(name)
+                rawConfig.set(candidateJson.toString())
+                assertFalse(client.refreshConfig(), "$path/$name explicitNull=$explicitNull")
+                assertNull(client.evaluate("retained", "checkout", emptyMap()).variant)
+                val observed = client.diagnostics.configuration!!
+                assertEquals("a".repeat(64), observed.version)
+                assertEquals(confirmed, observed.lastSuccessAt)
+            }
+        }
+        rawConfig.set(complete.toString())
+        assertTrue(client.refreshConfig())
+        assertEquals("A", client.evaluate("recovered", "checkout", emptyMap()).variant)
     }
 
     @Test fun `uninitialized and unbounded settings are not reported as fresh`() {
@@ -154,6 +197,23 @@ class SdkDiagnosticsTest {
         assertEquals(3, client.diagnostics.configuration!!.staleRejectedCount)
         assertEquals(ConfigurationStatus.STALE, client.diagnostics.configuration!!.status)
         assertTrue(batches.flatten().none { it.userId == "new" || it.userId == "prepared" })
+    }
+
+    @Test fun `expired release settings respect blocking policy and recover after confirmation`() {
+        val key = "checkout.summary"
+        val released = mapOf("layout" to "compact")
+        val defaults = mapOf("layout" to "standard")
+        config.set(configuration().copy(liveFeatures = mapOf(key to released)))
+        val client = create()
+        fun read() = client.evaluateFeature("visitor", key, defaults, emptyMap()) { null }
+        assertEquals(released, read().values)
+        time.advance(Duration.ofMinutes(6))
+        val expired = read()
+        assertEquals(defaults, expired.values)
+        assertNull(client.recordFeatureExposure(expired, null))
+        assertEquals(1, client.diagnostics.configuration!!.staleRejectedCount)
+        assertTrue(client.refreshConfig())
+        assertEquals(released, read().values)
     }
 
     @Test fun `conditional confirmation renews freshness and resumes assignments`() {
@@ -225,7 +285,7 @@ class SdkDiagnosticsTest {
         val client = create()
         val prior = client.assign("old", "checkout", emptyMap())
         time.advance(Duration.ofMinutes(6))
-        config.set(ConfigResponse("b".repeat(64), emptyList(), HoldoutConfig(configured = true), 1))
+        config.set(testConfig("b".repeat(64), emptyList(), testHoldout(configured = true), 1))
         assertTrue(client.refreshConfig())
         assertEquals(ConfigurationStatus.FRESH, client.diagnostics.configuration!!.status)
         assertNull(client.assign("new", "checkout", emptyMap()).variant)
@@ -344,7 +404,7 @@ class SdkDiagnosticsTest {
     }
 
     @Test fun `remote diagnostics mark local components as unavailable`() {
-        val client = PrismClient(server.url("/").toString(), options = PrismClientOptions(evaluationMode = EvaluationMode.REMOTE))
+        val client = PrismClient(server.url("/").toString(), options = PrismClientOptions(evaluationMode = EvaluationMode.REMOTE, apiKey = SDK_TEST_KEY))
         assertEquals(EvaluationMode.REMOTE, client.diagnostics.evaluationMode)
         assertNull(client.diagnostics.configuration)
         assertNull(client.diagnostics.events)
@@ -355,9 +415,9 @@ class SdkDiagnosticsTest {
     }
 
     @Test fun `blocking requires a positive representable maximum age`() {
-        assertThrows(IllegalArgumentException::class.java) { PrismClientOptions(staleConfigPolicy = StaleConfigPolicy.BLOCK_NEW_ASSIGNMENTS) }
+        assertThrows(IllegalArgumentException::class.java) { PrismClientOptions(staleConfigPolicy = StaleConfigPolicy.BLOCK_NEW_ASSIGNMENTS, apiKey = SDK_TEST_KEY) }
         listOf(Duration.ZERO, Duration.ofNanos(-1), Duration.ofSeconds(Long.MAX_VALUE)).forEach { age ->
-            assertThrows(IllegalArgumentException::class.java) { PrismClientOptions(maxConfigAge = age) }
+            assertThrows(IllegalArgumentException::class.java) { PrismClientOptions(maxConfigAge = age, apiKey = SDK_TEST_KEY) }
         }
     }
 

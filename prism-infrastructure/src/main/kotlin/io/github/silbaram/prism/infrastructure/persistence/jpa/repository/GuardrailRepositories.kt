@@ -1,0 +1,40 @@
+package io.github.silbaram.prism.infrastructure.persistence.jpa.repository
+
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.GuardrailAlertEntity
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.GuardrailRuleEntity
+import jakarta.persistence.LockModeType
+import org.springframework.data.domain.Pageable
+import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Modifying
+import org.springframework.data.jpa.repository.Lock
+import org.springframework.data.jpa.repository.Query
+import java.time.LocalDateTime
+
+interface GuardrailRuleRepository : JpaRepository<GuardrailRuleEntity, Long> {
+    fun findByExperimentIdOrderByEventName(id: Long): List<GuardrailRuleEntity>
+    fun findByExperimentIdAndEventName(id: Long, eventName: String): GuardrailRuleEntity?
+
+    @Query("select distinct r.experiment.id from GuardrailRuleEntity r where (r.enabled = true and r.experiment.status = 'ACTIVE') " +
+        "or exists (select a.id from GuardrailAlertEntity a where a.rule = r and a.closedAt is null) order by r.experiment.id")
+    fun monitoredExperiments(): List<Long>
+}
+
+interface GuardrailAlertRepository : JpaRepository<GuardrailAlertEntity, Long> {
+    fun findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id: Long): List<GuardrailAlertEntity>
+    fun findTop30ByRuleExperimentIdAndClosedAtIsNotNullOrderByIdDesc(id: Long): List<GuardrailAlertEntity>
+    fun findByRuleIdAndClosedAtIsNull(id: Long): List<GuardrailAlertEntity>
+
+    fun findByIdAndRuleExperimentId(id: Long, experimentId: Long): GuardrailAlertEntity?
+
+    @Modifying(flushAutomatically = true)
+    @Query("update GuardrailAlertEntity a set a.closedAt = :now, a.closeReason = :reason where a.closedAt is null and " +
+        "a.rule.id in (select r.id from GuardrailRuleEntity r where r.experiment.id = :experimentId)")
+    fun closeOpen(experimentId: Long, now: LocalDateTime, reason: String): Int
+
+    @Query("select a.id from GuardrailAlertEntity a where a.deliveredAt is null and a.nextAttemptAt <= :now order by a.nextAttemptAt, a.id")
+    fun due(now: LocalDateTime, page: Pageable): List<Long>
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from GuardrailAlertEntity a where a.id = :id")
+    fun lock(id: Long): GuardrailAlertEntity?
+}

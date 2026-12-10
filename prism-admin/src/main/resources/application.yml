@@ -4,6 +4,10 @@ server:
   max-http-request-header-size: 64KB
 
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 4
   config:
     import:
       - classpath:application-infrastructure-jpa.yml
@@ -20,11 +24,17 @@ spring:
     cache: false
 
 prism:
+  guardrails:
+    webhook-url: ${PRISM_GUARDRAIL_WEBHOOK_URL:}
+    webhook-token: ${PRISM_GUARDRAIL_WEBHOOK_TOKEN:}
+    webhook-format: ${PRISM_GUARDRAIL_WEBHOOK_FORMAT:generic}
+    admin-base-url: ${PRISM_GUARDRAIL_ADMIN_BASE_URL:}
   results-ai:
     provider: ${PRISM_RESULTS_AI_PROVIDER:openai}
-    api-key: ${PRISM_RESULTS_AI_API_KEY:}
-    model: ${PRISM_RESULTS_AI_MODEL:}
-    endpoint: ${PRISM_RESULTS_AI_ENDPOINT:}
+    openai:
+      api-key: ${PRISM_RESULTS_AI_OPENAI_API_KEY:}
+      model: ${PRISM_RESULTS_AI_OPENAI_MODEL:}
+      endpoint: ${PRISM_RESULTS_AI_OPENAI_ENDPOINT:}
     anthropic:
       api-key: ${PRISM_RESULTS_AI_ANTHROPIC_API_KEY:}
       model: ${PRISM_RESULTS_AI_ANTHROPIC_MODEL:}

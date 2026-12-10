@@ -7,6 +7,7 @@ import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.core.model.validateExperimentIdentities
 import io.github.silbaram.prism.core.model.validateVariantWeights
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.FeatureDefinitionRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.PopulationPolicyRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.layerAllocation
@@ -15,7 +16,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
-import org.springframework.web.bind.annotation.RequestHeader
+import java.util.HexFormat
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.context.request.WebRequest
 import java.security.MessageDigest
@@ -24,18 +25,19 @@ import org.slf4j.LoggerFactory
 
 @Service
 class ConfigSnapshotLoader(private val experiments: ExperimentRepository, private val policies: PopulationPolicyRepository,
+                           private val features: FeatureDefinitionRepository,
                            private val changes: io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentChangeRepository) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val mapper = jacksonObjectMapper()
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
-    fun load(featureSettings: Boolean): ConfigResponse {
+    fun load(): ConfigResponse {
         val revision = changes.latestRevision()
         val storedPolicy = policies.findById(1).orElseThrow()
         val policy = storedPolicy.toDomain()
         val holdout = HoldoutConfig(policy.key, policy.basisPoints, storedPolicy.holdoutBasisPoints != null)
         val definitions = experiments.findAllByStatus(ExperimentStatus.ACTIVE).sortedBy { it.key }.mapNotNull { entity ->
             val feature = entity.featureKey
-            if (feature != null && !featureSettings) return@mapNotNull null
-            // Historical rows can predate admin validation. Quarantine only the invalid experiment.
+            // Isolate malformed definitions so other experiments stay available.
             try {
                 validateExperimentIdentities(entity.key, entity.variants.map { it.name })
                 validateVariantWeights(entity.variants.map { it.weight })
@@ -57,10 +59,19 @@ class ConfigSnapshotLoader(private val experiments: ExperimentRepository, privat
                 null
             }
         }
+        val liveFeatures = buildMap {
+            for (release in features.liveSettings()) {
+                try {
+                    put(release.key, FeatureSettings.readValues(release.settings))
+                } catch (_: IllegalArgumentException) {
+                    logger.warn("Excluding invalid live settings for feature {}", release.key)
+                }
+            }
+        }
         val hash = MessageDigest.getInstance("SHA-256")
-            .digest(jacksonObjectMapper().writeValueAsBytes(listOf(holdout, definitions)))
-            .joinToString("") { "%02x".format(it) }
-        return ConfigResponse(hash, definitions, holdout, revision)
+            .digest(mapper.writeValueAsBytes(listOf(holdout, definitions, liveFeatures)))
+            .let(HexFormat.of()::formatHex)
+        return ConfigResponse(hash, definitions, holdout, revision, liveFeatures)
     }
 }
 
@@ -70,20 +81,21 @@ class ConfigService(
     @Value("\${prism.config.cache-ttl:PT5S}") ttl: Duration
 ) {
     init { require(!ttl.isNegative && !ttl.isZero) { "Config cache TTL must be positive" } }
-    private val snapshots = Caffeine.newBuilder().maximumSize(2).expireAfterWrite(ttl)
-        .build<Boolean, ConfigResponse>()
+    private val snapshots = Caffeine.newBuilder().expireAfterWrite(ttl).build<Unit, ConfigResponse> { loader.load() }
 
-    fun snapshot(featureSettings: Boolean = false): ConfigResponse = requireNotNull(snapshots.get(featureSettings, loader::load))
+    fun snapshot(): ConfigResponse = snapshots.get(Unit)
     fun invalidate() = snapshots.invalidateAll()
 }
+
+internal fun ConfigResponse.entityTag() = "\"${revision}-${version}\""
 
 @RestController
 class ConfigController(private val configs: ConfigService) {
     @GetMapping("/v1/config")
-    fun config(request: WebRequest, @RequestHeader(FEATURE_SETTINGS_HEADER, defaultValue = "0") features: String): ResponseEntity<ConfigResponse> {
-        val snapshot = configs.snapshot(features == "1")
-        val etag = "\"${snapshot.version}\""
-        if (request.checkNotModified(etag)) return ResponseEntity.status(304).eTag(etag).varyBy(FEATURE_SETTINGS_HEADER).build()
-        return ResponseEntity.ok().eTag(etag).varyBy(FEATURE_SETTINGS_HEADER).header("Cache-Control", "no-cache").body(snapshot)
+    fun config(request: WebRequest): ResponseEntity<ConfigResponse> {
+        val snapshot = configs.snapshot()
+        val etag = snapshot.entityTag()
+        if (request.checkNotModified(etag)) return ResponseEntity.status(304).eTag(etag).build()
+        return ResponseEntity.ok().eTag(etag).header("Cache-Control", "no-cache").body(snapshot)
     }
 }

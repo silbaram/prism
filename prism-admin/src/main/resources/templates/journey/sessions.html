@@ -24,14 +24,41 @@
         <div><button class="btn btn-primary">세션 조회</button></div>
     </form>
 
+    <section class="prism-panel prism-session-cohort" th:unless="${report.collection.isEmpty()}" aria-labelledby="collection-title">
+        <h3 id="collection-title">변형별 페이지뷰 수집</h3>
+        <p class="prism-session-note">조회 기간에 노출된 고유 사용자 중 같은 기간에 해당 노출과 연결된 페이지뷰를 보낸 비율입니다. 유입 출처와 종료 경로 필터는 아래 세션 분석에만 적용됩니다.</p>
+        <div class="prism-collection-grid">
+            <section th:each="item : ${report.collection}" th:with="coverage=${item.value}" class="prism-collection-card"
+                     th:attr="data-collection-variant=${item.key}">
+                <h4><code th:text="${item.key}"></code>
+                    <strong th:if="${coverage.percent != null}" th:text="${#numbers.formatDecimal(coverage.percent,1,1) + '%'}"></strong>
+                    <span th:if="${coverage.exposed == 0}">기간 내 노출 없음</span></h4>
+                <p th:text="${'노출 ' + coverage.exposed + '명 · 페이지뷰 연결 ' + coverage.linked + '명'}"></p>
+                <small>마지막 페이지뷰
+                    <time th:if="${coverage.lastPageAt != null}" th:datetime="${coverage.lastPageAt + 'Z'}"
+                          th:text="${#temporals.format(coverage.lastPageAt, 'yyyy-MM-dd HH:mm:ss') + ' UTC'}"></time>
+                    <span th:if="${coverage.lastPageAt == null}">기간 내 미수집</span>
+                </small>
+                <a th:if="${coverage.exposed > 0 and coverage.linked == 0}"
+                   th:href="@{/admin/experiments/{id}/integration#session-tracking(id=${experiment.id})}">페이지뷰 연동 확인</a>
+            </section>
+        </div>
+    </section>
+
     <p class="prism-session-note">조회 기간에 시작한 실험 세션을 표시합니다. 30분 동안 추가 페이지뷰가 없으면 종료로 추정합니다. 마지막 시각에 기록된 페이지가 여럿이면 종료 후보로 함께 표시합니다.</p>
-    <section class="prism-panel prism-session-empty" th:if="${report.variants.empty}">
+    <section class="prism-panel prism-session-empty" th:if="${report.detailLimited}">
+        <h3>경로를 보려면 조회 범위를 줄여 주세요.</h3>
+        <p>세션 시작을 확인하는 직전 30분까지 포함해 페이지뷰가 10,000건을 넘었습니다. 위의 수집 진단은 선택한 기간 전체를 반영합니다.</p>
+        <a th:if="${query.narrowerFrom != null}" th:href="@{/admin/experiments/{id}/journeys/sessions(id=${experiment.id},from=${query.narrowerFrom},until=${query.until},variant=${query.variant},userId=${query.userId},source=${query.source},exitPath=${query.exitPath})}">기간을 절반으로 줄여 다시 조회</a>
+        <a href="#from">조회 조건 수정</a>
+    </section>
+    <section class="prism-panel prism-session-empty" th:if="${!report.detailLimited and report.recent.empty}">
         <h3>조건에 맞는 세션이 없습니다.</h3>
         <p>서비스에서 실험 노출과 페이지뷰를 기록한 뒤 조회하세요.</p>
         <a th:href="@{/admin/experiments/{id}/integration#session-tracking(id=${experiment.id})}">페이지뷰 적용 가이드</a>
     </section>
     <section class="prism-flow-comparison" aria-labelledby="session-flow-heading"
-             data-flow-comparison data-flow-layout="horizontal" th:unless="${report.variants.empty}">
+             data-flow-comparison data-flow-layout="horizontal" th:unless="${report.recent.empty}">
         <header class="prism-flow-comparison-head">
             <div>
                 <h3 id="session-flow-heading">변형별 이동 흐름</h3>
@@ -42,6 +69,27 @@
                 <button type="button" aria-pressed="false" data-flow-orientation="vertical"><span aria-hidden="true">↓</span> 세로</button>
             </div>
         </header>
+        <template th:each="move : ${report.comparisons}" data-flow-movement
+                  th:attr="data-origin=${move.edge.from.id},data-destination=${move.edge.to.id},data-label=${move.edge.from.summary + ' → ' + move.edge.to.summary}">
+            <table class="prism-transition-rates">
+                <thead><tr><th scope="col">변형</th><th scope="col">이동 / 도달 세션</th><th scope="col">진행률</th>
+                    <th scope="col" th:if="${move.rates.size() > 1 and move.reference != null}" th:text="${move.reference + ' 대비'}"></th></tr></thead>
+                <tbody><tr th:each="rate : ${move.rates}" th:with="diff=${move.difference(rate)}">
+                    <th scope="row" th:text="${rate.variant}"></th>
+                    <td th:text="${rate.moved + ' / ' + rate.reached}"></td>
+                    <td th:text="${rate.percent == null ? '도달 없음' : #numbers.formatDecimal(rate.percent,1,1) + '%'}"></td>
+                    <td th:if="${move.rates.size() > 1 and move.reference != null}"
+                        th:text="${rate.variant == move.reference ? '기준' : (diff == null ? '—' : (diff > 0 ? '+' : '') + #numbers.formatDecimal(diff,1,1) + '%p')}"></td>
+                </tr></tbody>
+            </table>
+            <details th:each="rate : ${move.rates}" th:if="${rate.moved > 0}" class="prism-flow-move-samples">
+                <summary th:text="${rate.variant + ' · 이 이동을 거친 최근 세션 ' + rate.recentVisits.size() + '개'}"></summary>
+                <div th:attr="data-move-visits=${rate.visitIds}"></div>
+            </details>
+        </template>
+        <template th:each="visit : ${report.sampleVisits}" th:attr="data-flow-visit=${visit.id}">
+            <th:block th:replace="~{journey/session-visit :: details(${visit}, ${experiment}, ${query})}"></th:block>
+        </template>
         <div class="prism-flow-grid">
             <article th:each="group, position : ${report.variants}" class="prism-panel prism-flow-panel" data-session-flow
                      th:attr="data-flow-variant=${group.variant},data-flow-scale=${report.maxFlowSessions},aria-labelledby=${'flow-variant-' + position.index}">
@@ -51,6 +99,8 @@
                     <span class="prism-flow-coverage"><strong th:text="${group.flow.shownSessions}"></strong>
                         <span th:text="${'/ ' + group.sessions + ' 세션 표시'}"></span></span>
                 </header>
+                <p class="prism-session-note" th:if="${group.sessions == 0}">조회 조건에 맞는 세션이 없습니다.</p>
+                <th:block th:if="${group.sessions > 0}">
                 <div class="prism-flow-scroll" tabindex="0" role="region" th:attr="aria-label=${'변형 ' + group.variant + ' 이동 그래프'}">
                     <div class="prism-flow-surface" data-flow-surface
                          th:style="${'--flow-columns:' + group.flow.widestStage + ';--flow-stages:' + report.flowColumnCount}">
@@ -61,13 +111,14 @@
                             <div class="prism-flow-nodes">
                                 <button th:each="node : ${stage.nodes}" type="button" class="prism-flow-node" aria-pressed="false"
                                         th:title="${node.summary}"
-                                        th:attr="data-flow-node=${node.id},data-flow-kind=${node.kind.name()},data-flow-label=${node.summary},data-flow-sessions=${node.sessions},data-flow-visits=${node.visitIds},aria-controls=${'flow-selection-' + position.index}">
+                                        th:attr="data-flow-node=${node.id},data-flow-kind=${node.kind.name()},data-flow-label=${node.summary},data-flow-sessions=${node.sessions},data-flow-shown=${node.shownSessions},data-flow-visits=${node.visitIds},aria-controls=${'flow-selection-' + position.index}">
                                     <span class="prism-flow-node-copy">
                                         <span th:if="${node.note != null}" class="prism-flow-node-note" th:text="${node.note}"></span>
                                         <span th:each="label : ${node.visibleLabels}" class="prism-flow-node-label" th:text="${label}"></span>
                                         <small th:if="${node.hiddenLabels > 0}" th:text="${'외 ' + node.hiddenLabels + '개'}"></small>
+                                        <small th:if="${node.shownSessions != node.sessions}" th:text="${'그래프 표시 ' + node.shownSessions + '세션'}"></small>
                                     </span>
-                                    <strong class="prism-flow-node-count" th:text="${node.sessions + '세션'}"></strong>
+                                    <strong class="prism-flow-node-count" th:text="${'도달 ' + node.sessions}"></strong>
                                 </button>
                             </div>
                         </div>
@@ -82,6 +133,12 @@
                         </div>
                         <button type="button" class="btn btn-sm btn-outline-secondary" data-flow-clear>선택 해제</button>
                     </header>
+                    <section class="prism-flow-rates">
+                        <label th:for="${'flow-move-' + position.index}">이동별 진행률 비교</label>
+                        <select class="form-select form-select-sm" data-flow-move th:id="${'flow-move-' + position.index}"></select>
+                        <p class="prism-session-note">출발 단계에 도달한 모든 세션 중 이 이동을 거친 비율입니다. 상위 5개 밖의 경로도 집계합니다.</p>
+                        <div data-flow-rates aria-live="polite"></div>
+                    </section>
                     <div class="prism-flow-detail-grid">
                         <section>
                             <h6>연결된 이동</h6>
@@ -93,9 +150,6 @@
                         </section>
                     </div>
                 </div>
-                <template th:each="visit : ${group.flow.recentVisits}" th:attr="data-flow-visit=${visit.id}">
-                    <th:block th:replace="~{journey/session-visit :: details(${visit}, ${experiment}, ${query})}"></th:block>
-                </template>
                 <details class="prism-flow-edges">
                     <summary>이동별 세션 수</summary>
                     <ul>
@@ -105,10 +159,11 @@
                         </li>
                     </ul>
                 </details>
+                </th:block>
             </article>
         </div>
     </section>
-    <section th:each="group : ${report.variants}" class="prism-panel prism-session-cohort" th:attr="data-session-variant=${group.variant}">
+    <section th:each="group : ${report.variants}" th:if="${group.sessions > 0}" class="prism-panel prism-session-cohort" th:attr="data-session-variant=${group.variant}">
         <h3><span class="prism-session-caption">변형</span> <code th:text="${group.variant}"></code></h3>
         <dl class="prism-session-metrics">
             <div><dt>세션</dt><dd th:text="${group.sessions}"></dd></div>
@@ -159,6 +214,6 @@
             <th:block th:replace="~{journey/session-visit :: details(${visit}, ${experiment}, ${query})}"></th:block>
         </th:block>
     </section>
-    <script th:unless="${report.variants.empty}" th:src="@{/js/session-flow.js}" defer></script>
+    <script th:unless="${report.recent.empty}" th:src="@{/js/session-flow.js}" defer></script>
 </div>
 </html>

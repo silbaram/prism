@@ -1,6 +1,5 @@
 package io.github.silbaram.prism.sdk
 
-import io.github.silbaram.prism.common.rest.dto.config.FEATURE_SETTINGS_HEADER
 import java.io.InputStream
 import java.net.URI
 import java.net.http.*
@@ -9,7 +8,7 @@ import java.util.concurrent.*
 import java.util.concurrent.atomic.*
 
 /** Streaming accelerates updates; ordinary conditional polling remains the recovery path. */
-internal class ConfigStreamClient(baseUrl: String, private val timeout: Duration, private val apiKey: String?,
+internal class ConfigStreamClient(baseUrl: String, private val timeout: Duration, private val apiKey: String,
                                   private val http: HttpClient, private val install: (String) -> Unit) : AutoCloseable {
     private val uri = URI.create("$baseUrl/v1/config/stream")
     private val closed = AtomicBoolean()
@@ -29,8 +28,8 @@ internal class ConfigStreamClient(baseUrl: String, private val timeout: Duration
         var retrySeconds = 1L
         while (!closed.get()) {
             try {
-                val request = HttpRequest.newBuilder(uri).header("Accept", "text/event-stream").header(FEATURE_SETTINGS_HEADER, "1").GET()
-                apiKey?.let { request.header("X-Prism-Api-Key", it) }
+                val request = HttpRequest.newBuilder(uri).header("Accept", "text/event-stream")
+                    .header("X-Prism-Api-Key", apiKey).GET()
                 val future = http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofInputStream())
                 pending.set(future)
                 val response = future.get(timeout.toNanos(), TimeUnit.NANOSECONDS)

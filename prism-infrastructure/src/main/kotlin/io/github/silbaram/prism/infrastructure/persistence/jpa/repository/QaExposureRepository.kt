@@ -28,5 +28,5 @@ interface QaExposureRepository : JpaRepository<QaExposureEntity, String> {
           AND (x.exposedAt >= :since OR ($RECENT_GOAL_CONVERSION))
         GROUP BY v.name
     """)
-    fun findCurrentEvidence(experimentId: Long, goal: String?, since: LocalDateTime, asOf: LocalDateTime): List<QaVariantEvidence>
+    fun findCurrentEvidence(experimentId: Long, goal: String, since: LocalDateTime, asOf: LocalDateTime): List<QaVariantEvidence>
 }

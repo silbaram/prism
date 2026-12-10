@@ -28,7 +28,6 @@ dependencies {
     // 테스트 의존성
     testImplementation(kotlin("test-junit5"))
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:6.0.1")
-    testRuntimeOnly(project(":prism-targeting-spel"))
     testImplementation("com.squareup.okhttp3:mockwebserver:4.11.0")
 }
 

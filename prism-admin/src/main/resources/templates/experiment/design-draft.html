@@ -10,9 +10,10 @@
                     <strong id="design-draft-heading">AI 실험 설계 초안</strong>
                     <span>아이디어에서 가설과 측정 이벤트를 정리합니다.</span>
                 </span>
-                <span th:if="${!#strings.isEmpty(aiProvider)}" class="prism-assist-tag prism-assist-tag-ai"
-                      th:text="${aiProvider + ' 설정됨'}">OpenAI 설정됨</span>
-                <span th:if="${#strings.isEmpty(aiProvider)}" class="prism-assist-tag">카탈로그 모드</span>
+                <span th:if="${aiStatus.ready}" class="prism-assist-tag prism-assist-tag-ai"
+                      th:text="${aiStatus.providerLabel + ' 설정됨'}">OpenAI 설정됨</span>
+                <span th:if="${aiStatus.availability.name() == 'LOCAL_ONLY'}" class="prism-assist-tag">카탈로그 모드</span>
+                <span th:if="${aiStatus.availability.name() == 'INVALID'}" class="prism-assist-tag">AI 설정 오류</span>
                 <span class="prism-draft-toggle" aria-hidden="true">
                     <span class="prism-draft-open">초안 작성</span><span class="prism-draft-close">접기</span>
                     <span class="prism-draft-chevron"></span>
@@ -29,7 +30,8 @@
                         </div>
                         <textarea class="form-control" id="design-draft-idea" name="idea" rows="3" maxlength="255" required
                                   aria-describedby="design-draft-input-help" placeholder="예: 결제 단계를 줄이면 구매 완료율이 올라갈까?"></textarea>
-                        <p id="design-draft-input-help" class="form-text mb-0" th:text="${#strings.isEmpty(aiProvider) ?
+                        <p id="design-draft-input-help" class="form-text mb-0" th:text="${aiStatus.availability.name() == 'INVALID' ?
+                           '서버의 AI 제공자와 API 주소를 확인하세요. 지금은 이벤트 후보를 직접 선택할 수 있습니다.' : !aiStatus.ready ?
                            '서버에서 AI 제공자를 설정하면 가설과 이벤트를 추천합니다. 현재는 아이디어와 이벤트 후보를 직접 검토할 수 있습니다.' :
                            '아이디어, 이벤트 후보 이름, 선택한 기능의 설정 항목과 기본값이 AI 제공자에게 전달됩니다. 개인정보와 비밀 정보는 입력하지 마세요.'}"></p>
                     </div>

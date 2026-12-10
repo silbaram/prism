@@ -27,8 +27,7 @@
                     <dt class="col-8">전체 전송 대기</dt><dd class="col-4" th:text="${s.outbox.pendingCount}"></dd>
                     <dt class="col-8">Warehouse 전송 대기</dt><dd class="col-4" th:text="${s.outbox.warehousePendingCount}"></dd>
                     <dt class="col-8">DLQ 전송 대기</dt><dd class="col-4" th:text="${s.outbox.deadLetterPendingCount}"></dd>
-                    <dt class="col-8">시각이 기록된 최장 대기 (초)</dt><dd class="col-4" th:text="${s.outbox.oldestKnownPendingAgeSeconds == null ? '기록 없음' : s.outbox.oldestKnownPendingAgeSeconds}"></dd>
-                    <dt class="col-8">생성 시각 미기록</dt><dd class="col-4" th:text="${s.outbox.unknownAgeCount}"></dd>
+                    <dt class="col-8">최장 대기 (초)</dt><dd class="col-4" th:text="${s.outbox.oldestPendingAgeSeconds == null ? '기록 없음' : s.outbox.oldestPendingAgeSeconds}"></dd>
                 </dl>
             </div></section></div>
         </div>

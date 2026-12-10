@@ -30,14 +30,7 @@ class TargetingPreviewService {
                 value.isNumber -> {
                     val decimal = value.decimalValue()
                     require(decimal.precision() <= 256 && decimal.scale() in -1024..1024) { "숫자 범위를 확인하세요." }
-                    // SpEL arithmetic depends on the JVM number type. Keep JSON integers integral
-                    // while preserving exact decimal samples for the portable evaluator.
-                    when {
-                        !value.isIntegralNumber -> decimal
-                        value.canConvertToInt() -> value.intValue()
-                        value.canConvertToLong() -> value.longValue()
-                        else -> value.bigIntegerValue()
-                    }
+                    decimal
                 }
                 else -> throw IllegalArgumentException("속성 값에는 문자열·숫자·불리언·null만 사용할 수 있습니다.")
             }
@@ -48,9 +41,7 @@ class TargetingPreviewService {
 
     fun evaluate(expressions: List<String>, context: UserContext): TargetingPreview {
         require(expressions.size <= 100) { "타기팅 규칙은 최대 100개입니다." }
-        // Validate all rules, including branches which would otherwise be short-circuited.
-        expressions.forEach(RuleEvaluator::validateSyntax)
-        val results = expressions.map { RuleEvaluator.evaluate(TargetingRule(it), context) }
+        val results = expressions.map { JsonTargetingEvaluator.evaluate(TargetingRule(it), context) }
         return TargetingPreview(results.all { it }, results)
     }
 }

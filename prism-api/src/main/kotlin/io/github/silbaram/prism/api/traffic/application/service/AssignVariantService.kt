@@ -72,19 +72,14 @@ class AssignVariantService(
             return AssignVariantResult.experimentNotFound(command.userId, command.experimentKey)
 
         // 3단계: 노출 이벤트 기록 (응답 전에 커밋)
-        if (variantName.isNotEmpty()) {
-            recordImpressionPort.recordImpression(
-                experimentKey = command.experimentKey,
-                variantName = variantName,
-                userId = command.userId
-            )
-        }
+        val impressionId = recordImpressionPort.recordImpression(command.experimentKey, variantName, command.userId)
 
         // 4단계: 결과 반환
         return AssignVariantResult.success(
             userId = command.userId,
             experimentKey = command.experimentKey,
-            variantName = variantName
+            variantName = variantName,
+            impressionId = impressionId
         )
     }
 }

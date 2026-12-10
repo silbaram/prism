@@ -29,7 +29,7 @@ class ConfigStreamClientTest {
             }
             server.start()
             HttpClient.newHttpClient().use { http ->
-                ConfigStreamClient(server.url("/").toString().trimEnd('/'), Duration.ofSeconds(1), null, http) {}.use {
+                ConfigStreamClient(server.url("/").toString().trimEnd('/'), Duration.ofSeconds(1), SDK_TEST_KEY, http) {}.use {
                     await { requests.size >= 3 }
                     assertTrue(requests[1] - requests[0] >= TimeUnit.MILLISECONDS.toNanos(850))
                     assertTrue(requests[2] - requests[1] >= TimeUnit.MILLISECONDS.toNanos(1800))

@@ -2,6 +2,7 @@ package io.github.silbaram.prism.api.pipeline
 
 import com.fasterxml.jackson.module.kotlin.*
 import io.github.silbaram.prism.api.event.EventIngestionService
+import io.github.silbaram.prism.api.event.EventPayload
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
@@ -9,7 +10,6 @@ import jakarta.persistence.EntityManager
 import org.springframework.stereotype.Service
 import org.springframework.transaction.*
 import org.springframework.transaction.support.TransactionTemplate
-import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 
@@ -18,23 +18,25 @@ class PipelineStorage(manager: PlatformTransactionManager, private val entityMan
                       private val inbox: PipelineInboxRepository, private val outbox: PipelineOutboxRepository,
                       private val ingestion: EventIngestionService) {
     private val transaction = TransactionTemplate(manager).apply { propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW }
-    private val mapper = jacksonObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-    private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+    private val mapper = EventPayload.mapper
+    private fun hash(value: String) = EventPayload.sha256(value.toByteArray())
 
     fun receive(payload: String, source: String? = null) {
         val event = try { mapper.readValue<ClientEvent>(payload) } catch (_: Exception) {
             transaction.executeWithoutResult { reject(payload, "Malformed pipeline event", source) }
             return
         }
-        val canonical = mapper.writeValueAsString(event)
         try { ingestion.validate(event) } catch (error: IllegalArgumentException) {
-            transaction.executeWithoutResult { reject(canonical, error.message ?: "Invalid pipeline event", source) }
+            transaction.executeWithoutResult { reject(payload, error.message ?: "Invalid pipeline event", source) }
             return
         }
-        val id = hash(canonical)
+        val bytes = EventPayload.encode(event)
+        val id = EventPayload.sha256(bytes)
         try {
             transaction.executeWithoutResult {
-                if (!inbox.existsById(id)) { entityManager.persist(PipelineInboxEntity(id, event.eventId, canonical)); entityManager.flush() }
+                if (inbox.existsById(id)) return@executeWithoutResult
+                entityManager.persist(PipelineInboxEntity(id, event.eventId, bytes.decodeToString()))
+                entityManager.flush()
             }
         } catch (error: RuntimeException) { if (!inbox.existsById(id)) throw error }
     }
@@ -50,7 +52,7 @@ class PipelineStorage(manager: PlatformTransactionManager, private val entityMan
             item.retryAt = now.plusMinutes(1)
             item.payload to item.attempts
         } ?: return
-        val result = ingestion.ingest(listOf(mapper.readValue<ClientEvent>(claim.first))).results.single()
+        val result = ingestion.ingestFromInbox(claim.first, id)
         transaction.executeWithoutResult {
             val item = inbox.lock(id) ?: return@executeWithoutResult
             // An expired lease may have been reclaimed while ingestion was blocked.
@@ -58,9 +60,9 @@ class PipelineStorage(manager: PlatformTransactionManager, private val entityMan
             val now = LocalDateTime.now(ZoneOffset.UTC)
             when (result.status) {
                 EventStatus.ACCEPTED, EventStatus.DUPLICATE -> item.status = "DONE"
-                EventStatus.REJECTED -> { reject(item.payload, result.message ?: "Rejected"); item.status = "REJECTED" }
+                EventStatus.REJECTED -> { reject(item.payload, result.message ?: "Rejected", inboxId = item.id); item.status = "REJECTED" }
                 EventStatus.RETRY -> {
-                    if (now > item.createdAt.plusDays(7)) { reject(item.payload, "Retry window expired"); item.status = "REJECTED" }
+                    if (now > item.createdAt.plusDays(7)) { reject(item.payload, "Retry window expired", inboxId = item.id); item.status = "REJECTED" }
                     else item.retryAt = now.plusSeconds(item.attempts.toLong().coerceAtMost(60))
                 }
                 EventStatus.QUEUED -> error("Materializer cannot enqueue recursively")
@@ -68,11 +70,11 @@ class PipelineStorage(manager: PlatformTransactionManager, private val entityMan
         }
     }
 
-    private fun reject(payload: String, reason: String, source: String? = null) {
+    private fun reject(payload: String, reason: String, source: String? = null, inboxId: String? = null) {
         val id = hash("rejected:$payload")
         if (!outbox.existsById(id)) entityManager.persist(PipelineOutboxEntity(id, "DEAD_LETTER",
             mapper.writeValueAsString(mapOf("payload" to payload.take(65_536), "reason" to reason.take(1024),
-                "truncated" to (payload.length > 65_536), "payloadHash" to hash(payload), "source" to source))))
+                "truncated" to (payload.length > 65_536), "payloadHash" to (inboxId ?: hash(payload)), "source" to source, "inboxId" to inboxId))))
     }
 
     fun publish(id: String, send: (PipelineOutboxEntity) -> Unit) = transaction.executeWithoutResult {

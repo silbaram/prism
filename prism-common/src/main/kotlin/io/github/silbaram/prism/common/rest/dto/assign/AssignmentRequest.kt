@@ -1,7 +1,7 @@
 package io.github.silbaram.prism.common.rest.dto.assign
 
 /** Supported names describe available application strategies, not a replacement traffic allocation. */
-data class SupportedAssignmentRequest(val userId: String, val experimentKey: String, val supportedVariants: Set<String>)
+data class AssignmentRequest(val userId: String, val experimentKey: String, val supportedVariants: Set<String>? = null)
 
 fun validateSupportedVariants(names: Set<String>) {
     require(names.size in 1..1000 && names.all { it.isNotBlank() && it.length <= 255 }) {

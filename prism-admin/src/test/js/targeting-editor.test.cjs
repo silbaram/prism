@@ -29,3 +29,15 @@ test('prototype-like keys and escaped strings are parsed as data', () => {
     assert.equal(Object.getPrototypeOf(value), null);
     assert.equal(editor.stringifyExact(value), '{"__proto__":"value","text":"a\\\"b"}');
 });
+
+test('numeric scalar and membership values match the core evaluator boundaries', () => {
+    const cases = require('../../../../prism-core/src/test/resources/targeting-number-literals.json');
+    for (const [kind, literals] of Object.entries(cases)) for (const value of literals) {
+        for (const [op, literal] of [['eq', value], ['in', `[${value}]`]]) {
+            const rule = `prism:v1:{"attribute":"n","op":"${op}","value":${literal}}`;
+            if (kind === 'valid') assert.equal('prism:v1:' + editor.stringifyExact(editor.parseRule(rule)), rule);
+            else assert.throws(() => editor.parseRule(rule), value);
+        }
+    }
+    assert.equal(editor.parseRule('prism:v1:{"attribute":"n","op":"eq","value":"1e-1025"}').value, '1e-1025');
+});

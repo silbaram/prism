@@ -12,7 +12,7 @@ data class JourneyLogRow(val id: Long, val timestamp: LocalDateTime, val kind: I
 /** HQL projections keep UTC timestamp converters and the database's exact identity ordering. */
 @Repository
 class UserJourneyRepository(private val entityManager: EntityManager) {
-    fun users(key: String, from: LocalDateTime, until: LocalDateTime, goal: String?, user: String?,
+    fun users(key: String, from: LocalDateTime, until: LocalDateTime, goal: String, user: String?,
               variant: String?, goalState: String, afterUser: String?, afterVariant: String?, limit: Int): List<JourneyUserRow> {
         fun filter(alias: String) = """
             $alias.experimentKey = :key AND $alias.timestamp >= :from AND $alias.timestamp < :until
@@ -57,7 +57,7 @@ class UserJourneyRepository(private val entityManager: EntityManager) {
             FROM ImpressionLogEntity i WHERE ${filter("i", 0)} ORDER BY i.timestamp, i.id"""
         val conversion = """SELECT new io.github.silbaram.prism.infrastructure.persistence.jpa.repository.JourneyLogRow(
             c.id, c.timestamp, 1, c.eventName, c.impressionId,
-            CASE WHEN $ATTRIBUTED_CONVERSION THEN CASE WHEN c.impressionId IS NULL THEN 2 ELSE 1 END ELSE 0 END,
+            CASE WHEN $ATTRIBUTED_CONVERSION THEN 1 ELSE 0 END,
             CASE WHEN EXISTS (SELECT i.id FROM ImpressionLogEntity i WHERE i.id = c.impressionId
                 AND i.experimentKey = c.experimentKey AND i.userId = c.userId AND i.variant = c.variant
                 AND i.timestamp > c.timestamp) THEN true ELSE false END)
