@@ -1,7 +1,43 @@
 (function (root) {
     'use strict';
     const PREFIX = 'prism:v1:';
+    // Use the same whitespace definition as Kotlin isBlank() on submitted form rows.
+    const blankRule = /^[\p{Z}\t-\r\u001c-\u001f]*$/u;
     class ExactNumber { constructor(raw) { this.raw = raw; } }
+    // Match the core evaluator's BigDecimal limits after Jackson strips decimal trailing zeros.
+    // Only the bounded exponent is converted to a JS number. The coefficient stays exact.
+    function validateDecimal(raw) {
+        if (!/[.eE]/.test(raw)) {
+            if (raw.length > 256) throw Error('숫자는 256자 이하여야 합니다.');
+            return;
+        }
+        // Jackson counts every digit in scientific notation. For a plain fraction below one
+        // its character parser counts the fractional digits starting after the leading zero.
+        const mantissaAndExponent = /e/i.test(raw) ? raw : raw.replace(/^-?0/, '');
+        if (mantissaAndExponent.replace(/[^0-9]/g, '').length > 256) throw Error('숫자는 256자리 이하여야 합니다.');
+        const [coefficient, power = '0'] = raw.replace(/^-/, '').toLowerCase().split('e');
+        const exponent = Number(power);
+        const fraction = coefficient.split('.')[1] || '';
+        const digits = coefficient.replace('.', '').replace(/^0+/, '');
+        const inputScale = fraction.length - exponent;
+        if (inputScale < -2147483648 || inputScale > 2147483647)
+            throw Error('숫자의 지수가 허용 범위를 벗어났습니다.');
+        if (!digits) return;
+        const precision = digits.replace(/0+$/, '').length;
+        const scale = inputScale - (digits.length - precision);
+        if (Math.abs(scale) > 1024) throw Error('숫자의 소수 자릿수 또는 지수가 허용 범위를 벗어났습니다.');
+
+        // The core also bounds the normalized BigDecimal.toString() representation to 256 characters.
+        const adjusted = precision - scale - 1;
+        let length;
+        if (scale >= 0 && adjusted >= -6) {
+            length = scale === 0 ? precision : Math.max(precision + 1, scale + 2);
+        } else {
+            length = precision + (precision > 1 ? 1 : 0) + 2 + String(Math.abs(adjusted)).length;
+        }
+        if (length + (raw.startsWith('-') ? 1 : 0) > 256) throw Error('숫자는 256자 이하여야 합니다.');
+    }
+
     // JSON.parse converts integers and decimals to IEEE doubles. Keep numeric lexemes intact.
     function parseExact(text) {
         if (text.length > 10000) throw Error('규칙은 10,000자 이하여야 합니다.');
@@ -45,7 +81,8 @@
                 if (text.startsWith(token, pos)) { pos += token.length; return result; }
             }
             const token = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(pos));
-            if (!token || token[0].length > 256) throw Error('숫자 또는 JSON 값을 확인하세요.');
+            if (!token) throw Error('숫자 또는 JSON 값을 확인하세요.');
+            validateDecimal(token[0]);
             pos += token[0].length;
             return new ExactNumber(token[0]);
         }
@@ -61,6 +98,9 @@
     }
     const scalar = v => typeof v === 'string' || typeof v === 'boolean' || v instanceof ExactNumber;
     const scalarType = v => v instanceof ExactNumber ? 'NUMBER' : typeof v === 'boolean' ? 'BOOLEAN' : 'STRING';
+    function validateAttribute(name) {
+        if (typeof name !== 'string' || !name.trim() || name.length > 255) throw Error('속성 이름을 확인하세요.');
+    }
     function validateTree(tree) {
         let count = 0;
         function visit(node, depth) {
@@ -77,7 +117,7 @@
                 }
                 return;
             }
-            if (typeof node.attribute !== 'string' || !node.attribute.trim() || node.attribute.length > 255) throw Error('속성 이름을 확인하세요.');
+            validateAttribute(node.attribute);
             if (!['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'exists'].includes(node.op)) throw Error('지원하지 않는 연산자입니다.');
             if (keys.length !== (node.op === 'exists' ? 2 : 3) || keys.some(k => !['attribute', 'op', 'value'].includes(k))) throw Error('규칙 필드를 확인하세요.');
             if (node.op === 'exists') return;
@@ -92,7 +132,7 @@
         visit(tree, 0); return tree;
     }
     function parseRule(expression) {
-        if (!expression.startsWith(PREFIX)) throw Error('기존 SpEL·미지원 버전은 고급 입력에서 원문을 유지합니다.');
+        if (!expression.startsWith(PREFIX)) throw Error('prism:v1: JSON 규칙을 입력하세요.');
         return validateTree(parseExact(expression.slice(PREFIX.length)));
     }
     const api = { ExactNumber, parseExact, stringifyExact, validateTree, parseRule };
@@ -109,6 +149,10 @@
     }
     const newLeaf = () => ({attribute: 'country', op: 'eq', value: 'KR'});
     let catalog = [];
+    function readControl(control, read) {
+        try { return read(); }
+        catch (error) { error.control = control; throw error; }
+    }
     function editorNode(initial, depth) {
         const box = create('div', 'border rounded p-2 mb-2 targeting-node');
         const kind = Object.hasOwn(initial, 'all') ? 'all' : Object.hasOwn(initial, 'any') ? 'any' : Object.hasOwn(initial, 'not') ? 'not' : 'leaf';
@@ -131,7 +175,12 @@
                     if (children.children.length >= 100 || depth >= 16) return;
                     append(newLeaf());
                 }));
-                read = () => ({[selected]: selected === 'not' ? children.firstChild.read() : [...children.children].map(c => c.read())});
+                read = () => {
+                    if (!children.childElementCount) {
+                        throw Object.assign(Error('그룹에 하위 조건을 추가하세요.'), {control: box.lastElementChild});
+                    }
+                    return {[selected]: selected === 'not' ? children.firstChild.read() : [...children.children].map(c => c.read())};
+                };
             } else {
                 const row = create('div', 'row g-2 mt-1');
                 if (/[\r\n]/.test(node.attribute || '')) throw Error('줄바꿈이 포함된 속성 이름은 고급 입력에서 원문을 유지합니다.');
@@ -160,16 +209,22 @@
                 op.addEventListener('change', () => updateOps(op.value)); updateOps(node.op || 'eq');
                 for (const [control, width] of [[attr, 4], [type, 2], [op, 3], [input, 3]]) { const col = create('div', 'col-md-' + width); col.append(control); row.append(col); }
                 box.append(row);
-                read = () => {
-                    const result = {attribute: attr.value, op: op.value};
-                    if (op.value === 'exists') return result;
-                    let value;
+                function readValue() {
                     if (op.value === 'in') {
-                        value = parseExact(valueText());
+                        const value = parseExact(valueText());
                         if (!Array.isArray(value) || !value.every(v => scalarType(v) === type.value)) throw Error('목록의 자료형을 확인하세요.');
-                    } else if (type.value === 'STRING') value = valueText();
-                    else { value = parseExact(valueText()); if (scalarType(value) !== type.value || !scalar(value)) throw Error('값의 자료형을 확인하세요.'); }
-                    return {...result, value};
+                        return value;
+                    }
+                    if (type.value === 'STRING') return valueText();
+                    const value = parseExact(valueText());
+                    if (scalarType(value) !== type.value || !scalar(value)) throw Error('값의 자료형을 확인하세요.');
+                    return value;
+                }
+                read = () => {
+                    readControl(attr, () => validateAttribute(attr.value));
+                    const rule = {attribute: attr.value, op: op.value};
+                    if (op.value === 'exists') return rule;
+                    return readControl(input, () => validateTree({...rule, value: readValue()}));
                 };
             }
         }
@@ -178,6 +233,7 @@
         return {box, read: () => read()};
     }
     const instances = new Set();
+    let nextMessageId = 0;
     function attach(item) {
         if (item.dataset.targetingEditor) return;
         item.dataset.targetingEditor = 'true';
@@ -185,68 +241,113 @@
         if (!raw || raw.readOnly) return;
         raw.maxLength = 10000;
         const toolbar = create('div', 'd-flex gap-2 my-2'), host = create('div'), message = create('p', 'small text-muted');
+        message.id = 'targeting-rule-message-' + ++nextMessageId;
         message.setAttribute('role', 'status');
         raw.parentElement.append(toolbar, host, message);
-        let visual = false, tree;
+        const visualHelp = '조건 편집: 모든 최상위 규칙은 AND로 평가됩니다.';
+        let visual = false, tree, invalidControl;
         function open() {
             try {
                 if (visual) sync();
-                const node = raw.value.trim() === '' ? newLeaf() : parseRule(raw.value);
-                tree = editorNode(node, 0); host.replaceChildren(tree.box); raw.hidden = true; visual = true; message.textContent = '조건 편집: 모든 최상위 규칙은 AND로 평가됩니다.';
+                const node = blankRule.test(raw.value) ? newLeaf() : parseRule(raw.value);
+                tree = editorNode(node, 0); host.replaceChildren(tree.box); raw.hidden = true; visual = true; message.textContent = visualHelp;
             } catch (e) { message.textContent = e.message; }
         }
         function sync() {
             if (!visual) return;
+            if (invalidControl) {
+                invalidControl.removeAttribute('aria-invalid');
+                invalidControl.removeAttribute('aria-describedby');
+                invalidControl = null;
+                message.textContent = visualHelp;
+            }
             const result = PREFIX + stringifyExact(validateTree(tree.read()));
             if (result.length > 10000) throw Error('규칙은 10,000자 이하여야 합니다.');
             raw.value = result;
         }
         toolbar.append(button('조건 편집', open), button('고급 입력', () => {
-            try { sync(); visual = false; raw.hidden = false; host.replaceChildren(); message.textContent = '데이터 규칙 또는 기존 SpEL 원문을 입력합니다.'; }
+            try { sync(); visual = false; raw.hidden = false; host.replaceChildren(); message.textContent = 'prism:v1: JSON 규칙을 입력합니다.'; }
             catch (e) { message.textContent = e.message; }
         }));
-        const instance = {sync, item, error: text => { message.textContent = text; }}; instances.add(instance);
+        function showError(error) {
+            invalidControl = error.control || tree.box.firstElementChild;
+            invalidControl.setAttribute('aria-invalid', 'true');
+            invalidControl.setAttribute('aria-describedby', message.id);
+            message.textContent = error.message;
+            return invalidControl;
+        }
+        instances.add({sync, item, showError});
         // Do not turn a blank rule into a condition merely by visiting an experiment form.
-        if (raw.value.trim()) open();
+        if (!blankRule.test(raw.value)) open();
     }
     function syncAll() {
-        let valid = true;
+        let firstInvalid;
         instances.forEach(instance => {
             if (!instance.item.isConnected) { instances.delete(instance); return; }
-            try { instance.sync(); } catch (e) { instance.error(e.message); valid = false; }
+            try { instance.sync(); }
+            catch (error) {
+                const control = instance.showError(error);
+                firstInvalid ??= control;
+            }
         });
-        return valid;
+        if (!firstInvalid) return true;
+        const panel = firstInvalid.closest('details');
+        if (panel) panel.open = true;
+        firstInvalid.focus();
+        return false;
     }
     function init() {
         const container = doc.getElementById('targetingRulesContainer');
         if (!container) return;
         const form = doc.getElementById('experimentForm');
-        container.querySelectorAll('.rule-item').forEach(attach);
-        new MutationObserver(() => container.querySelectorAll('.rule-item').forEach(attach)).observe(container, {childList: true});
+        const preview = doc.getElementById('targetingPreview');
+        const result = doc.getElementById('targetingPreviewResult');
+        const sample = doc.getElementById('targetingSample');
+        let previewSequence = 0;
+        function invalidatePreview() {
+            previewSequence++;
+            result.textContent = '';
+        }
+        function refreshRules() {
+            const rows = container.querySelectorAll('.rule-item');
+            rows.forEach(attach);
+            preview.hidden = rows.length === 0;
+            invalidatePreview();
+        }
+        refreshRules();
+        new MutationObserver(refreshRules).observe(container, {childList: true});
+        sample.addEventListener('input', invalidatePreview);
+        container.addEventListener('input', invalidatePreview);
+        container.addEventListener('change', invalidatePreview);
+        container.addEventListener('click', event => {
+            if (event.target.closest('button')) invalidatePreview();
+        });
         form.addEventListener('submit', e => { if (!syncAll()) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
         const options = create('datalist'); options.id = 'targetingAttributeOptions'; form.append(options);
         const script = doc.querySelector('script[data-targeting-attributes-url]');
         fetch(script.dataset.targetingAttributesUrl, {headers: {'Accept': 'application/json'}}).then(r => { if (!r.ok) throw Error(); return r.json(); }).then(items => {
             catalog = items;
             items.forEach(a => { const option = create('option'); option.value = a.name; option.label = a.type + ' · ' + a.description; options.append(option); });
-        }).catch(() => { doc.getElementById('targetingPreviewResult').textContent = '속성 목록을 불러오지 못했습니다. 이름·자료형을 직접 지정할 수 있습니다.'; });
-        let previewSequence = 0;
+        }).catch(() => { container.before(create('p', 'form-text', '속성 목록을 불러오지 못했습니다. 이름·자료형을 직접 지정할 수 있습니다.')); });
         doc.getElementById('previewTargeting').addEventListener('click', async () => {
             const sequence = ++previewSequence;
-            const result = doc.getElementById('targetingPreviewResult');
             if (!syncAll()) { result.textContent = '조건 입력 오류를 확인하세요.'; return; }
             result.textContent = '확인 중…';
-            const expressions = [...container.querySelectorAll('input[name*=".expression"]')].map(e => e.value);
+            const rules = [...container.querySelectorAll('input[name*=".expression"]')]
+                .map((input, index) => ({expression: input.value, number: index + 1}))
+                .filter(rule => !blankRule.test(rule.expression));
             const csrf = form.querySelector('input[name="_csrf"]');
             try {
                 const response = await fetch(script.dataset.targetingPreviewUrl, {method: 'POST', headers: {'Content-Type': 'application/json', ...(csrf ? {'X-CSRF-TOKEN': csrf.value} : {})},
-                    body: JSON.stringify({expressions, attributes: doc.getElementById('targetingSample').value})});
+                    body: JSON.stringify({expressions: rules.map(rule => rule.expression), attributes: sample.value})});
                 let data;
                 try { data = await response.json(); }
                 catch (_) { throw Error('로그인 상태와 연결을 확인한 뒤 다시 시도하세요.'); }
                 if (sequence !== previewSequence) return;
                 if (!response.ok) throw Error(data.message || '타기팅 평가에 실패했습니다.');
-                result.textContent = (data.matched ? '타기팅 일치' : '타기팅 불일치') + ' · ' + data.rules.map((match, i) => '규칙 ' + (i + 1) + ': ' + (match ? '일치' : '불일치')).join(', ');
+                const details = data.rules.map((match, i) => '규칙 ' + rules[i].number + ': ' + (match ? '일치' : '불일치'));
+                const verdict = data.matched ? '타기팅 일치' : '타기팅 불일치';
+                result.textContent = details.length ? verdict + ' · ' + details.join(', ') : '타기팅 규칙 없음';
             } catch (e) { if (sequence === previewSequence) result.textContent = e.message || '타기팅 평가에 실패했습니다.'; }
         });
     }

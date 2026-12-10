@@ -68,7 +68,7 @@ class SavedFunnelIntegrationTest {
                 userId = "buyer", timestamp = from.minusHours(1)))
             conversions.saveAllAndFlush(exactSteps.mapIndexed { index, name -> ConversionLogEntity(
                 experimentKey = experiment.key, variant = "A", userId = "buyer", eventName = name,
-                timestamp = from.plusHours(index.toLong()), impressionId = shown.id) })
+                timestamp = from.plusHours(index.toLong()), impressionId = shown.id!!) })
             assertEquals(listOf(1L, 1L, 1L), service.run(experiment.id!!, saved.id).report.groups.single().stages.map { it.users })
             val run = ok(client, created)
             assertTrue(run.contains("&lt;script&gt;")); assertFalse(run.contains("<script>alert(1)</script>"))
@@ -322,7 +322,7 @@ class SavedFunnelIntegrationTest {
             userId = "long-funnel-user", timestamp = from.minusHours(1)))
         conversions.saveAllAndFlush(steps.mapIndexed { index, event -> ConversionLogEntity(
             experimentKey = experiment.key, variant = "A", userId = shown.userId, eventName = event,
-            timestamp = from.plusHours(index.toLong()), impressionId = shown.id) })
+            timestamp = from.plusHours(index.toLong()), impressionId = shown.id!!) })
         loggedIn("admin").use { client ->
             val run = ok(client, "$base/${saved.id}")
             assertEquals(steps.joinToString("\n"), formValue(run, "steps"))

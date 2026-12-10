@@ -32,6 +32,9 @@ interface ExperimentRepository : JpaRepository<ExperimentEntity, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT e FROM ExperimentEntity e WHERE e.id = :id")
     fun findForUpdate(id: Long): ExperimentEntity?
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT e FROM ExperimentEntity e WHERE e.key = :key")
+    fun findByKeyForUpdate(key: String): ExperimentEntity?
     fun findByKey(key: String): ExperimentEntity?
     fun findAllByStatus(status: ExperimentStatus): List<ExperimentEntity>
 

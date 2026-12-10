@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#experiment-preflight})}">
+<div id="experiment-preflight" class="prism-form-page prism-preflight-page">
+    <a class="prism-back" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">
+        <span aria-hidden="true">←</span> 실험 상세
+    </a>
+    <header class="prism-page-head">
+        <div>
+            <h2>실험 시작 전 점검</h2>
+            <p class="prism-preflight-meta">
+                <code th:text="${experiment.key}"></code>
+                <span th:replace="~{layout/status :: badge(${experiment.status})}"></span>
+            </p>
+        </div>
+        <a class="btn btn-outline-primary" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit')}}">실험 수정</a>
+    </header>
+
+    <section class="prism-panel prism-preflight-overview" aria-labelledby="preflight-summary">
+        <div class="prism-preflight-overview-heading">
+            <div>
+                <h3 id="preflight-summary">점검 현황</h3>
+                <p class="prism-preflight-total">
+                    <strong th:text="${report.verifiedCount + '/' + report.checks.size()}">0/4</strong>개 확인
+                </p>
+            </div>
+            <time th:datetime="${report.checkedAt.toString() + 'Z'}"
+                  th:text="${#temporals.format(report.checkedAt, 'yyyy-MM-dd HH:mm') + ' UTC 기준'}"></time>
+        </div>
+        <div class="prism-preflight-meter" aria-hidden="true">
+            <span th:each="check : ${report.checks}" th:attr="data-state=${check.finding.state.name()}"></span>
+        </div>
+        <dl class="prism-preflight-counts">
+            <div data-state="VERIFIED"><dt>확인됨</dt><dd th:text="${report.verifiedCount}">0</dd></div>
+            <div data-state="REVIEW"><dt>검토 필요</dt><dd th:text="${report.reviewCount}">0</dd></div>
+            <div data-state="MANUAL"><dt>직접 확인</dt><dd th:text="${report.manualCount}">0</dd></div>
+        </dl>
+    </section>
+
+    <div class="prism-preflight-layout">
+        <aside class="prism-panel prism-preflight-advice" aria-labelledby="preflight-advice-title" th:with="priorities=${report.pending}">
+            <h3 id="preflight-advice-title">다음 조치</h3>
+            <p th:if="${priorities.empty}" class="prism-preflight-complete mb-0">추가 확인할 항목이 없습니다.</p>
+            <ol th:unless="${priorities.empty}" class="prism-preflight-priorities">
+                <li th:each="check : ${priorities}">
+                    <a th:href="${'#preflight-' + check.area.name()}">
+                        <span th:text="${check.area.label}"></span>
+                        <span class="prism-preflight-priority-state" th:attr="data-state=${check.finding.state.name()}"
+                              th:text="${check.finding.state.label}"></span>
+                        <span class="prism-preflight-jump" aria-hidden="true">↓</span>
+                    </a>
+                </li>
+            </ol>
+        </aside>
+
+        <div class="prism-preflight-checks" aria-label="점검 항목">
+            <section th:each="check : ${report.checks}" class="prism-panel prism-preflight-check" tabindex="-1"
+                     th:id="${'preflight-' + check.area.name()}" th:attr="aria-labelledby=${'preflight-title-' + check.area.name()}">
+                <div class="prism-preflight-check-head">
+                    <h3 th:id="${'preflight-title-' + check.area.name()}" th:text="${check.area.label}"></h3>
+                    <span class="prism-preflight-state" th:attr="data-state=${check.finding.state.name()}"
+                          th:text="${check.finding.state.label}"></span>
+                </div>
+                <p class="prism-preflight-check-message" th:text="${check.finding.message}"></p>
+                <p th:if="${check.evidence != null}" class="prism-preflight-evidence" th:text="${check.evidence}"></p>
+
+                <dl th:if="${check.qaCoverage != null}" class="prism-preflight-qa" th:with="coverage=${check.qaCoverage}">
+                    <div class="prism-preflight-qa-completed">
+                        <dt>QA 완료</dt>
+                        <dd>
+                            <span data-qa-completed th:text="${coverage.completed + '/' + coverage.total + '개 변형'}"></span>
+                            <progress th:value="${coverage.completed}" th:max="${coverage.total}" aria-label="QA를 완료한 변형"></progress>
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>QA 노출</dt>
+                        <dd>
+                            <span data-qa-exposure th:text="${coverage.exposed + '/' + coverage.total + '개 변형'}"></span>
+                            <progress th:value="${coverage.exposed}" th:max="${coverage.total}" aria-label="QA 노출이 확인된 변형"></progress>
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>목표 전환</dt>
+                        <dd>
+                            <span data-qa-conversion th:text="${coverage.converted + '/' + coverage.total + '개 변형'}"></span>
+                            <progress th:value="${coverage.converted}"
+                                      th:max="${coverage.total}" aria-label="QA 목표 전환이 확인된 변형"></progress>
+                        </dd>
+                    </div>
+                </dl>
+
+                <section th:if="${check.qaCoverage != null}" th:with="coverage=${check.qaCoverage}"
+                         class="prism-preflight-qa-detail" aria-labelledby="preflight-qa-variants">
+                    <h4 id="preflight-qa-variants">변형별 QA 진단</h4>
+                    <p class="prism-preflight-qa-scope">현재 QA 배정의 최근 30일 기록입니다. QA를 완료하려면 최근 30일 내 QA 노출에 연결된 목표 전환이 필요합니다.</p>
+                    <ul class="prism-preflight-qa-variants" role="list">
+                        <li th:each="variant : ${coverage.variants}" th:attr="data-qa-variant=${variant.name}">
+                            <div class="prism-preflight-qa-variant-head">
+                                <code th:text="${variant.name}"></code>
+                                <span class="prism-preflight-state prism-preflight-qa-stage"
+                                      th:attr="data-qa-stage=${variant.stage.name()}" th:text="${variant.stage.label}"></span>
+                            </div>
+                            <p th:if="${variant.stage.nextAction != null}" class="prism-preflight-next-step" th:text="${variant.stage.nextAction}"></p>
+                            <dl>
+                                <div>
+                                    <dt>유효한 배정</dt>
+                                    <dd th:text="${variant.assignmentCount + '명'}"></dd>
+                                </div>
+                                <div>
+                                    <dt>마지막 QA 노출</dt>
+                                    <dd>
+                                        <time th:if="${variant.lastExposureAt != null}" th:datetime="${variant.lastExposureAt.toString() + 'Z'}"
+                                              th:text="${#temporals.format(variant.lastExposureAt, 'yyyy-MM-dd HH:mm') + ' UTC'}"></time>
+                                        <span th:unless="${variant.lastExposureAt != null}" class="prism-preflight-qa-unseen">미수집</span>
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt>마지막 목표 전환</dt>
+                                    <dd>
+                                        <time th:if="${variant.lastConversionAt != null}" th:datetime="${variant.lastConversionAt.toString() + 'Z'}"
+                                              th:text="${#temporals.format(variant.lastConversionAt, 'yyyy-MM-dd HH:mm') + ' UTC'}"></time>
+                                        <span th:unless="${variant.lastConversionAt != null}" class="prism-preflight-qa-unseen">미수집</span>
+                                    </dd>
+                                </div>
+                            </dl>
+                        </li>
+                    </ul>
+                </section>
+
+                <div class="prism-preflight-links" th:switch="${check.area.name()}">
+                    <th:block th:case="'VARIANTS'">
+                        <a th:if="${experiment.featureKey != null or check.finding.name() != 'CODE_VARIANTS'}"
+                           th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit') + '#experiment-variants'}}">변형 설정 보기 <span aria-hidden="true">↗</span></a>
+                        <a th:if="${check.finding.name() == 'CODE_VARIANTS'}"
+                           th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">SDK 적용 가이드 <span aria-hidden="true">↗</span></a>
+                    </th:block>
+                    <th:block th:case="'GOAL_EVENT'">
+                        <a th:href="@{/admin/events(q=${experiment.goalEventName})}">이벤트 카탈로그 <span aria-hidden="true">↗</span></a>
+                    </th:block>
+                    <th:block th:case="'QA'">
+                        <a th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}">QA 배정 확인 <span aria-hidden="true">↗</span></a>
+                        <a th:href="@{/admin/experiments/{id}/integration#qa-preview(id=${experiment.id})}">QA 실행 가이드 <span aria-hidden="true">↗</span></a>
+                    </th:block>
+                    <th:block th:case="'SAMPLE_DESIGN'">
+                        <a th:if="${check.finding.name() == 'SAMPLE_MISSING'}"
+                           th:href="@{/admin/experiments/{id}/analysis#sample-design-inputs(id=${experiment.id})}">표본 설계 입력 <span aria-hidden="true">↗</span></a>
+                        <a th:unless="${check.finding.name() == 'SAMPLE_MISSING'}"
+                           th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">분석 계획 보기 <span aria-hidden="true">↗</span></a>
+                    </th:block>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+</html>

@@ -1,7 +1,5 @@
 package io.github.silbaram.prism.api.config
 
-import io.github.silbaram.prism.common.rest.dto.config.ConfigResponse
-import io.github.silbaram.prism.common.rest.dto.config.FEATURE_SETTINGS_HEADER
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentChangeRepository
 import jakarta.annotation.PreDestroy
 import org.springframework.http.*
@@ -14,9 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @Service
 class ConfigStreams(private val configs: ConfigService, private val changes: ExperimentChangeRepository) {
-    private class Subscriber(val emitter: SseEmitter, val featureSettings: Boolean) {
+    private class Subscriber(val emitter: SseEmitter) {
         val sending = AtomicBoolean()
-        @Volatile var version: String? = null
+        @Volatile var lastConfigTag: String? = null
         @Volatile var lastSent: Long = 0
     }
     private val clients = ConcurrentHashMap<SseEmitter, Subscriber>()
@@ -25,10 +23,10 @@ class ConfigStreams(private val configs: ConfigService, private val changes: Exp
     private var revision = -1L
     init { scheduler.scheduleWithFixedDelay({ tick() }, 500, 500, TimeUnit.MILLISECONDS) }
 
-    @Synchronized fun subscribe(featureSettings: Boolean): SseEmitter {
+    @Synchronized fun subscribe(): SseEmitter {
         if (clients.size >= 512) throw ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Configuration stream capacity reached")
         val emitter = SseEmitter(60_000)
-        clients[emitter] = Subscriber(emitter, featureSettings)
+        clients[emitter] = Subscriber(emitter)
         emitter.onCompletion { clients.remove(emitter) }
         emitter.onTimeout { clients.remove(emitter); emitter.complete() }
         emitter.onError { clients.remove(emitter) }
@@ -40,16 +38,16 @@ class ConfigStreams(private val configs: ConfigService, private val changes: Exp
         try {
             val latest = changes.latestRevision()
             if (latest != revision) { configs.invalidate(); revision = latest }
-            val snapshots = mutableMapOf<Boolean, ConfigResponse>()
+            val config = configs.snapshot()
+            val tag = config.entityTag()
             clients.values.forEach { subscriber ->
-                val config = snapshots.getOrPut(subscriber.featureSettings) { configs.snapshot(subscriber.featureSettings) }
-                if (subscriber.version != config.version || System.nanoTime() - subscriber.lastSent > TimeUnit.SECONDS.toNanos(15)) {
+                if (subscriber.lastConfigTag != tag || System.nanoTime() - subscriber.lastSent > TimeUnit.SECONDS.toNanos(15)) {
                     if (subscriber.sending.compareAndSet(false, true)) writers.submit {
                         try {
-                            if (subscriber.version != config.version) {
+                            if (subscriber.lastConfigTag != tag) {
                                 subscriber.emitter.send(SseEmitter.event().name("config").id(config.revision.toString())
                                     .data(config, MediaType.APPLICATION_JSON))
-                                subscriber.version = config.version
+                                subscriber.lastConfigTag = tag
                             } else subscriber.emitter.send(SseEmitter.event().comment("heartbeat"))
                             subscriber.lastSent = System.nanoTime()
                         } catch (_: Exception) { clients.remove(subscriber.emitter) }
@@ -71,7 +69,7 @@ class ConfigStreams(private val configs: ConfigService, private val changes: Exp
 @RestController
 class ConfigStreamController(private val streams: ConfigStreams) {
     @GetMapping("/v1/config/stream", produces = [MediaType.TEXT_EVENT_STREAM_VALUE])
-    fun stream(@RequestHeader(FEATURE_SETTINGS_HEADER, defaultValue = "0") features: String): ResponseEntity<SseEmitter> =
-        ResponseEntity.ok().varyBy(FEATURE_SETTINGS_HEADER).header("Cache-Control", "no-store")
-        .header("X-Accel-Buffering", "no").body(streams.subscribe(features == "1"))
+    fun stream(): ResponseEntity<SseEmitter> =
+        ResponseEntity.ok().header("Cache-Control", "no-store")
+        .header("X-Accel-Buffering", "no").body(streams.subscribe())
 }

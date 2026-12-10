@@ -64,7 +64,7 @@ class KafkaPipelineShutdownIntegrationTest {
 
     @Test
     fun `shutdown finishes in-flight admission and restart safely replays uncommitted records`(output: CapturedOutput) {
-        experiments.save(ExperimentEntity(key = "checkout", description = "", status = ExperimentStatus.ACTIVE).apply {
+        experiments.save(ExperimentEntity(key = "checkout", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "A", weight = 100))
         })
         val entered = CountDownLatch(1)

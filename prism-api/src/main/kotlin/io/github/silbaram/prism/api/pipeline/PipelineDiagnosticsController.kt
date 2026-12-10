@@ -21,14 +21,12 @@ class PipelineDiagnosticsService(
     fun snapshot(): PipelineDiagnostics {
         val now = Instant.now()
         fun age(value: LocalDateTime?) = value?.let { Duration.between(it.toInstant(ZoneOffset.UTC), now).seconds.coerceAtLeast(0) }
+        val intake = inbox.diagnostics(LocalDateTime.ofInstant(now, ZoneOffset.UTC))
+        val exports = outbox.diagnostics()
         return PipelineDiagnostics(now, properties.mode.name,
             properties.mode == PipelineMode.KAFKA && properties.consumerEnabled,
-            InboxDiagnostics(inbox.countByStatus("PENDING"),
-                inbox.countByStatusAndRetryAtLessThanEqual("PENDING", LocalDateTime.ofInstant(now, ZoneOffset.UTC)),
-                inbox.countByStatusAndAttemptsGreaterThan("PENDING", 0), inbox.countByStatus("DONE"),
-                inbox.countByStatus("REJECTED"), age(inbox.oldestPendingAt())),
-            OutboxDiagnostics(outbox.count(), outbox.countByKind("WAREHOUSE"), outbox.countByKind("DEAD_LETTER"),
-                age(outbox.oldestPendingAt()), outbox.countByCreatedAtIsNull()))
+            InboxDiagnostics(intake.pending, intake.due, intake.attempted, intake.completed, intake.rejected, age(intake.oldest)),
+            OutboxDiagnostics(exports.pending, exports.warehouse, exports.deadLetter, age(exports.oldest)))
     }
 }
 

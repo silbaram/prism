@@ -18,8 +18,17 @@ import java.net.InetSocketAddress
 
 class PrismAutoConfigurationTest {
 
-    private val contextRunner = ApplicationContextRunner()
+    private val unconfigured = ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(PrismAutoConfiguration::class.java))
+
+    private val contextRunner = unconfigured.withPropertyValues("prism.client.api-key=prism-test-api-key-0123456789abcdef")
+
+    @Test fun `configured client requires an API key at startup`() {
+        unconfigured.withPropertyValues("prism.client.url=http://127.0.0.1:1").run { context ->
+            assertThat(context).hasFailed()
+            assertThat(context.startupFailure).hasRootCauseInstanceOf(IllegalArgumentException::class.java)
+        }
+    }
 
     @Test
     fun `freshness policy binds into the SDK diagnostics and invalid blocking policy fails startup`() {
@@ -45,7 +54,7 @@ class PrismAutoConfigurationTest {
         }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/config") { exchange ->
-            val body = """{"version":"${"a".repeat(64)}","experiments":[{"key":"custom","status":"ACTIVE","variants":[{"name":"A","weight":100}],"targetingRules":["custom-rule"]}]}""".toByteArray()
+            val body = """{"version":"${"a".repeat(64)}","holdout":{"key":"global-v1","basisPoints":0,"configured":false},"revision":1,"liveFeatures":{},"experiments":[{"key":"custom","status":"ACTIVE","variants":[{"name":"A","weight":100}],"goalEventName":"purchase","trafficAllocation":100,"stickyBucketing":false,"startsAt":null,"endsAt":null,"layer":null,"targetingRules":["custom-rule"]}]}""".toByteArray()
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
             exchange.close()
@@ -107,7 +116,7 @@ class PrismAutoConfigurationTest {
 
     @Test
     fun `should not create beans when url is missing`() {
-        contextRunner
+        unconfigured
             .run { context ->
                 assertThat(context).doesNotHaveBean(PrismExperimentClient::class.java)
                 assertThat(context).doesNotHaveBean(PrismExperimentAspect::class.java)

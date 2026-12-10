@@ -20,7 +20,7 @@ data class PrismProperties(
     var exposureCacheMaximumSize: Long = 10_000,
     var shutdownTimeout: Duration = Duration.ofSeconds(5),
     var exposureDedupCapacity: Int = 100_000,
-    var apiKey: String? = null,
+    var apiKey: String = "",
     var configStreaming: Boolean = false,
     var stickyAssignmentsDirectory: String? = null,
     var flushTimeout: Duration = Duration.ofSeconds(5),

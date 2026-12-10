@@ -72,16 +72,18 @@ class MetricIntegrityIntegrationTest {
     }
 
     @Test
-    fun `goal aggregation excludes other events experiments variants and events before exposure`() {
+    fun `goal aggregation excludes other events experiments variants and mismatched exposure references`() {
         val now = LocalDateTime.now()
-        impressions.saveAll(listOf(
+        val shown = impressions.saveAll(listOf(
             ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = "u", timestamp = now),
             ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = "u", timestamp = now),
             ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = "v", timestamp = now)))
-        fun event(user: String, name: String = "purchase", variant: String = "A", experiment: String = "checkout", time: LocalDateTime = now.plusSeconds(1)) =
-            ConversionLogEntity(experimentKey = experiment, variant = variant, userId = user, eventName = name, timestamp = time)
-        conversions.saveAll(listOf(event("u"), event("u"), event("u", "Purchase"), event("v", "failed"),
-            event("v", time = now.minusSeconds(1)), event("ghost"), event("u", variant = "B"), event("u", experiment = "other")))
+        fun event(user: String, name: String = "purchase", variant: String = "A", experiment: String = "checkout",
+                  exposure: ImpressionLogEntity = shown.first()) =
+            ConversionLogEntity(experimentKey = experiment, variant = variant, userId = user, eventName = name,
+                timestamp = now.plusSeconds(1), impressionId = requireNotNull(exposure.id))
+        conversions.saveAll(listOf(event("u"), event("u"), event("u", "Purchase"), event("v", "failed", exposure = shown.last()),
+            event("v"), event("ghost"), event("u", variant = "B"), event("u", experiment = "other")))
         assertEquals(2L, impressions.countImpressionsByVariant("checkout").single()[1])
         val goal = conversions.countConversionsByVariant("checkout", "purchase").single()
         assertEquals("A", goal[0])
@@ -112,9 +114,9 @@ class MetricIntegrityIntegrationTest {
     fun `linked conversion cannot use an exposure belonging to another identity or variant`() {
         val exposure = impressions.save(ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = "u"))
         conversions.saveAll(listOf(
-            ConversionLogEntity(experimentKey = "checkout", variant = "A", userId = "other", eventName = "purchase", impressionId = exposure.id),
-            ConversionLogEntity(experimentKey = "checkout", variant = "B", userId = "u", eventName = "purchase", impressionId = exposure.id),
-            ConversionLogEntity(experimentKey = "other", variant = "A", userId = "u", eventName = "purchase", impressionId = exposure.id)))
+            ConversionLogEntity(experimentKey = "checkout", variant = "A", userId = "other", eventName = "purchase", impressionId = exposure.id!!),
+            ConversionLogEntity(experimentKey = "checkout", variant = "B", userId = "u", eventName = "purchase", impressionId = exposure.id!!),
+            ConversionLogEntity(experimentKey = "other", variant = "A", userId = "u", eventName = "purchase", impressionId = exposure.id!!)))
         assertTrue(conversions.countConversionsByVariant("checkout", "purchase").isEmpty())
         assertTrue(conversions.countEventsByVariant("checkout").isEmpty())
         assertTrue(conversions.countEventsByVariant("other").isEmpty())

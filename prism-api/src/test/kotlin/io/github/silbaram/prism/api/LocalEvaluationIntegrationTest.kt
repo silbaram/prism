@@ -4,7 +4,6 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.dto.config.ConfigResponse
-import io.github.silbaram.prism.common.rest.dto.config.FEATURE_SETTINGS_HEADER
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
@@ -32,8 +31,13 @@ import java.util.concurrent.*
 ])
 class LocalEvaluationIntegrationTest {
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean lateinit var experiments: ExperimentRepository
+    @Autowired lateinit var features: FeatureDefinitionRepository
     @Autowired lateinit var impressions: ImpressionLogRepository
     @Autowired lateinit var conversions: ConversionLogRepository
+    @Autowired lateinit var pageViews: PageViewRepository
+    @Autowired lateinit var changes: ExperimentChangeRepository
+    @Autowired lateinit var qaAssignments: QaAssignmentRepository
+    @Autowired lateinit var qaExposures: QaExposureRepository
     @Autowired lateinit var receipts: EventReceiptRepository
     @Autowired lateinit var environment: Environment
     @Autowired lateinit var httpMapper: tools.jackson.databind.json.JsonMapper
@@ -44,6 +48,7 @@ class LocalEvaluationIntegrationTest {
     @BeforeEach
     fun setup() {
         http = HttpClient.newHttpClient()
+        pageViews.deleteAll()
         conversions.deleteAll(); impressions.deleteAll(); receipts.deleteAll(); experiments.deleteAll()
         experiments.save(ExperimentEntity(key = "checkout", description = "", goalEventName = "purchase", status = ExperimentStatus.ACTIVE).apply {
             addVariant(VariantEntity(name = "Z", weight = 30))
@@ -53,10 +58,9 @@ class LocalEvaluationIntegrationTest {
 
     @AfterEach fun closeHttp() { http.shutdownNow() }
 
-    private fun getConfig(etag: String? = null, featureSettings: Boolean = false): HttpResponse<String> {
+    private fun getConfig(etag: String? = null): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config")).header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef").GET()
         etag?.let { request.header("If-None-Match", it) }
-        if (featureSettings) request.header(FEATURE_SETTINGS_HEADER, "1")
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString())
     }
 
@@ -75,18 +79,105 @@ class LocalEvaluationIntegrationTest {
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
 
-    @Test fun `feature settings are negotiated and SDK events retain the real experiment key`() {
+    @Test fun `session page views keep exposure attribution and stay outside the conversion count`() {
+        val context = PageViewContext(UUID.randomUUID().toString(), "/checkout", "/products", "Search.Example",
+            "search", "cpc", "spring")
+        val exposure = exposure("session-user")
+        val page = exposure.copy(eventId = UUID.randomUUID().toString(), type = PAGE_VIEW_EVENT,
+            exposureEventId = exposure.eventId, extensions = mapOf(PAGE_VIEW_CONTEXT to context.metadata()))
+
+        assertEquals(EventStatus.RETRY, post(listOf(page)).results.single().status)
+        assertEquals(listOf(EventStatus.ACCEPTED, EventStatus.ACCEPTED), post(listOf(page, exposure)).results.map { it.status })
+        assertEquals(EventStatus.DUPLICATE, post(listOf(page)).results.single().status)
+        assertEquals(EventStatus.REJECTED, post(listOf(page.copy(eventId = UUID.randomUUID().toString(), variant = "Z"))).results.single().status)
+        val invalid = page.copy(eventId = UUID.randomUUID().toString(),
+            extensions = mapOf(PAGE_VIEW_CONTEXT to context.copy(path = "/checkout?token=private").metadata()))
+        assertEquals(EventStatus.REJECTED, post(listOf(invalid)).results.single().status)
+
+        val stored = pageViews.findAll().single()
+        assertEquals(context.sessionId, stored.sessionId)
+        assertEquals("/products", stored.entryPath)
+        assertEquals("search.example", stored.referrerHost)
+        assertEquals("spring", stored.utmCampaign)
+        assertEquals(impressions.findByEventId(exposure.eventId)?.id, stored.impressionId)
+
+        PrismClient(baseUrl, "prism-test-api-key-0123456789abcdef").use { client ->
+            val experiments = PrismExperimentClient(client)
+            val outcome = experiments.assign("sdk-session-user", "checkout")
+            assertTrue(outcome.assigned)
+            val firstAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+            val secondAt = firstAt.plusNanos(1_000)
+            assertTrue(experiments.trackPageView(outcome, context.copy(path = "/later"), secondAt))
+            assertTrue(experiments.trackPageView(outcome, context.copy(path = "/first"), firstAt))
+            assertFalse(experiments.trackPageView(outcome, context, Instant.EPOCH))
+            assertTrue(experiments.trackPageView(outcome, context.copy(path = "/sdk")))
+            assertFalse(experiments.trackPageView(outcome, context.copy(path = "https://other.example")))
+            assertTrue(client.flush())
+            val delayed = pageViews.findAll().filter { it.path in setOf("/first", "/later") }.sortedBy { it.occurredAt }
+            assertEquals(listOf("/first", "/later"), delayed.map { it.path })
+            assertEquals(listOf(firstAt, secondAt), delayed.map { it.occurredAt.toInstant(ZoneOffset.UTC) })
+        }
+        assertEquals(setOf("/checkout", "/sdk", "/first", "/later"), pageViews.findAll().map { it.path }.toSet())
+        assertEquals(0L, conversions.count())
+    }
+
+    @Test fun `QA SDK previews designated variants and keeps QA evidence outside experiment metrics`() {
+        val draft = experiments.save(ExperimentEntity(key = "checkout-draft", description = "", goalEventName = "purchase",
+            featureKey = "checkout.summary").apply {
+            addVariant(VariantEntity(name = "A", weight = 100, settingsJson = """{"layout":"standard"}"""))
+            addVariant(VariantEntity(name = "B", weight = 0, settingsJson = """{"layout":"compact"}"""))
+        })
+        val scheduled = experiments.save(ExperimentEntity(key = "checkout-scheduled", description = "",
+            status = ExperimentStatus.SCHEDULED, startsAt = LocalDateTime.now(ZoneOffset.UTC).plusDays(1), goalEventName = "purchase").apply {
+            addVariant(VariantEntity(name = "B", weight = 100))
+        })
+        val expires = LocalDateTime.now(ZoneOffset.UTC).plusDays(1)
+        val assignment = qaAssignments.save(QaAssignmentEntity(experiment = draft, userId = "qa", variant = "B", expiresAt = expires))
+        qaAssignments.save(QaAssignmentEntity(experiment = scheduled, userId = "qa", variant = "B", expiresAt = expires))
+        qaAssignments.save(QaAssignmentEntity(experiment = draft, userId = "expired", variant = "A", expiresAt = expires.minusDays(2)))
+
+        PrismClient(baseUrl, "prism-test-api-key-0123456789abcdef").use { client ->
+            assertNull(client.evaluateQa("QA", draft.key))
+            assertNull(client.evaluateQa("expired", draft.key))
+            assertNull(client.evaluateQa("qa", "checkout"))
+            assertNull(client.evaluateFeature("qa", "checkout.summary", mapOf("layout" to "default")).experimentKey)
+            assertEquals("B", client.evaluateQa("qa", scheduled.key)?.variant)
+            val preview = requireNotNull(client.evaluateQa("qa", draft.key))
+            assertEquals("B", preview.variant)
+            assertEquals(mapOf("layout" to "compact"), preview.settings)
+            assertEquals(0L, qaExposures.count())
+            assertFalse(client.trackQaConversion(preview, "purchase"))
+            assertTrue(client.recordQaExposure(preview))
+            assertTrue(client.recordQaExposure(preview))
+            assertFalse(client.trackQaConversion(preview, "wrong"))
+            assertTrue(client.trackQaConversion(preview, "purchase"))
+            assertTrue(client.trackQaConversion(preview, "purchase"))
+            assertEquals(1L, qaExposures.count())
+            assertNotNull(qaExposures.findById(preview.exposure.id).orElseThrow().convertedAt)
+            assertEquals(0L, impressions.count())
+            assertEquals(0L, conversions.count())
+
+            assignment.variant = "A"
+            qaAssignments.save(assignment)
+            assertFalse(client.recordQaExposure(preview))
+            assertFalse(client.trackQaConversion(preview, "purchase"))
+            assertEquals("A", client.evaluateQa("qa", draft.key)?.variant)
+        }
+    }
+
+    @Test fun `feature settings are included and SDK events retain the real experiment key`() {
         experiments.save(ExperimentEntity(key = "checkout-copy-v1", description = "", goalEventName = "purchase",
             status = ExperimentStatus.ACTIVE, featureKey = "checkout.summary").apply {
             addVariant(VariantEntity(name = "compact", weight = 100, settingsJson = """{"layout":"compact","showSummary":false,"items":2}"""))
         })
-        assertEquals(listOf("checkout"), mapper.readValue<ConfigResponse>(getConfig().body()).experiments.map { it.key })
-        val capable = getConfig(featureSettings = true)
-        val feature = mapper.readValue<ConfigResponse>(capable.body()).experiments.single { it.featureKey != null }
+        val config = getConfig()
+        val feature = mapper.readValue<ConfigResponse>(config.body()).experiments.single { it.featureKey != null }
         assertEquals("checkout.summary", feature.featureKey)
-        assertEquals(304, getConfig(capable.headers().firstValue("ETag").orElseThrow(), featureSettings = true).statusCode())
-        val remote = http.send(HttpRequest.newBuilder(URI.create("$baseUrl/v1/assign?userId=remote&experimentKey=checkout-copy-v1"))
-            .header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef").GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(304, getConfig(config.headers().firstValue("ETag").orElseThrow()).statusCode())
+        val remote = http.send(HttpRequest.newBuilder(URI.create("$baseUrl/v1/assign"))
+            .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("""{"userId":"remote","experimentKey":"checkout-copy-v1"}"""))
+            .header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef").build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, remote.statusCode())
         assertNull(mapper.readValue<AssignmentResponse>(remote.body()).variant)
 
         val options = PrismClientOptions(apiKey = "prism-test-api-key-0123456789abcdef")
@@ -105,6 +196,72 @@ class LocalEvaluationIntegrationTest {
         }
     }
 
+    @Test fun `released settings survive experiment end and rollback without tracking baseline visitors`() {
+        val key = "release.checkout"
+        val defaults = mapOf("layout" to "standard")
+        val compact = mapOf("layout" to "compact")
+        val active = experiments.save(ExperimentEntity(key = "layout-test", description = "", goalEventName = "purchase",
+            status = ExperimentStatus.ACTIVE, featureKey = key).apply {
+            addVariant(VariantEntity(name = "B", weight = 100, settingsJson = """{"layout":"compact"}"""))
+        })
+        val definition = features.saveAndFlush(FeatureDefinitionEntity(key, "Checkout", """{"layout":{"default":"standard"}}"""))
+        val options = PrismClientOptions(apiKey = "prism-test-api-key-0123456789abcdef")
+        PrismClient(baseUrl, Duration.ofSeconds(2), options).use { client ->
+            val prior = client.evaluateFeature("before", key, defaults)
+            assertEquals(active.key, prior.experimentKey)
+            val exposure = requireNotNull(client.recordFeatureExposure(prior))
+            assertTrue(client.flush())
+            val delayed = client.evaluateFeature("slow-render", key, defaults)
+            active.status = ExperimentStatus.ENDED
+            experiments.saveAndFlush(active)
+            definition.liveExperimentId = active.id
+            definition.liveSettingsJson = """{"layout":"compact"}"""
+            val released = features.saveAndFlush(definition)
+            assertTrue(client.refreshConfig())
+            val baseline = client.evaluateFeature("after", key, defaults)
+            assertEquals(compact, baseline.values)
+            assertNull(baseline.experimentKey)
+            assertNull(baseline.variant)
+            assertNull(client.recordFeatureExposure(baseline))
+            assertNull(client.recordFeatureExposure(delayed))
+            assertEquals(mapOf("layout" to 1), client.evaluateFeature("after", key, mapOf("layout" to 1)).values)
+            assertTrue(client.trackConversion(exposure, "purchase"))
+            assertTrue(client.flush())
+            assertEquals(1L, impressions.count())
+            assertEquals(1L, conversions.count())
+
+            val response = getConfig()
+            val etag = response.headers().firstValue("ETag").orElseThrow()
+            assertEquals(compact, mapper.readValue<ConfigResponse>(response.body()).liveFeatures[key])
+            assertEquals(304, getConfig(etag).statusCode())
+            val next = experiments.save(ExperimentEntity(key = "next-layout", description = "", goalEventName = "purchase",
+                status = ExperimentStatus.ACTIVE, featureKey = key, trafficAllocation = 0).apply {
+                addVariant(VariantEntity(name = "C", weight = 100, settingsJson = """{"layout":"wide"}"""))
+            })
+            assertTrue(client.refreshConfig())
+            val excluded = client.evaluateFeature("excluded", key, defaults)
+            assertEquals(compact, excluded.values)
+            assertNull(client.recordFeatureExposure(excluded))
+            next.trafficAllocation = 100
+            val expanded = experiments.saveAndFlush(next)
+            assertTrue(client.refreshConfig())
+            val included = client.evaluateFeature("eligible", key, defaults)
+            assertEquals(mapOf("layout" to "wide"), included.values)
+            assertEquals(next.key, included.experimentKey)
+            expanded.status = ExperimentStatus.ENDED
+            experiments.saveAndFlush(expanded)
+            val beforeRollback = getConfig().headers().firstValue("ETag").orElseThrow()
+            released.liveSettingsJson = null
+            released.liveExperimentId = null
+            features.saveAndFlush(released)
+            assertEquals(200, getConfig(beforeRollback).statusCode())
+            assertTrue(client.refreshConfig())
+            val restored = client.evaluateFeature("restored", key, defaults)
+            assertEquals(defaults, restored.values)
+            assertNull(client.recordFeatureExposure(restored))
+        }
+    }
+
     @Test fun `future JSON fields retain their values and participate in idempotency hashes`() {
         val event = exposure("future").copy(extensions = linkedMapOf("future_meta" to linkedMapOf(
             "amount" to java.math.BigDecimal("0.12345678901234567890123456789"), "trace" to listOf("abc", null, true)),
@@ -117,7 +274,8 @@ class LocalEvaluationIntegrationTest {
         org.mockito.Mockito.clearInvocations(experiments)
         assertEquals(EventStatus.ACCEPTED, post(listOf(event)).results.single().status)
         org.mockito.Mockito.verify(experiments, org.mockito.Mockito.times(1)).findByKey(event.experimentKey)
-        val expectedHash = java.security.MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(event))
+        val sorted = mapper.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+        val expectedHash = java.security.MessageDigest.getInstance("SHA-256").digest(sorted.writeValueAsBytes(event))
             .joinToString("") { "%02x".format(it) }
         assertEquals(expectedHash, receipts.findById(event.eventId).orElseThrow().payloadHash)
         assertEquals(EventStatus.DUPLICATE, post(listOf(event)).results.single().status)
@@ -143,6 +301,22 @@ class LocalEvaluationIntegrationTest {
         }
     }
 
+    @Test fun `event retries ignore object order but preserve array order and detect conflicting values`() {
+        val segments = linkedMapOf("region" to "east", "device" to "mobile")
+        val nested = linkedMapOf("z" to "last", "a" to "first")
+        val event = exposure("ordered").copy(analysis = ExposureAnalysisContext(segments), extensions = mapOf(
+            "future" to listOf(nested, 3)))
+        val reordered = event.copy(analysis = ExposureAnalysisContext(segments.toSortedMap()),
+            extensions = mapOf("future" to listOf(nested.toSortedMap(), 3)))
+        assertEquals(EventStatus.ACCEPTED, post(listOf(event)).results.single().status)
+        assertEquals(EventStatus.DUPLICATE, post(listOf(reordered)).results.single().status)
+        assertEquals(EventStatus.REJECTED, post(listOf(event.copy(extensions = mapOf("future" to listOf(3, nested))))).results.single().status)
+        assertEquals(EventStatus.REJECTED, post(listOf(event.copy(userId = "other"))).results.single().status)
+        assertEquals(EventStatus.DUPLICATE, post(listOf(event)).results.single().status)
+        assertEquals(1L, impressions.count())
+        assertEquals(1L, receipts.count())
+    }
+
     @Test fun `extension limits reject only the invalid events in a batch`() {
         val large = exposure("large").copy(extensions = mapOf("future" to "x".repeat(16385)))
         val many = exposure("many").copy(extensions = (1..17).associate { "field$it" to it })
@@ -164,10 +338,10 @@ class LocalEvaluationIntegrationTest {
 
     @Test
     fun `all SDK routes require a valid header key and support overlapping rotation keys`() {
-        listOf("/v1/config", "/v1/assign?userId=u&experimentKey=checkout", "/v1/assignments?userId=u&experimentKey=checkout",
+        listOf("/v1/config", "/v1/assign", "/v1/assignments?userId=u&experimentKey=checkout&order=RECORDED",
             "/v1/events", "/v1/conversions").forEach { path ->
             val request = HttpRequest.newBuilder(URI.create("$baseUrl$path"))
-            if (path in listOf("/v1/events", "/v1/conversions")) request.POST(HttpRequest.BodyPublishers.ofString("{}"))
+            if (path in listOf("/v1/assign", "/v1/events", "/v1/conversions")) request.POST(HttpRequest.BodyPublishers.ofString("{}"))
             assertEquals(401, http.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode(), path)
         }
         val wrong = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config")).header("X-Prism-Api-Key", "wrong").GET().build()
@@ -189,7 +363,7 @@ class LocalEvaluationIntegrationTest {
     fun `periods and participation propagate to local and remote assignment without recording nonparticipants`() {
         val experiment = experiments.findByKey("checkout")!!
         experiment.trafficAllocation = 0
-        experiments.save(experiment)
+        val excluded = experiments.save(experiment)
         val configuration = mapper.readValue<ConfigResponse>(getConfig().body())
         assertEquals(0, configuration.experiments.single().trafficAllocation)
         PrismClient(baseUrl, options = PrismClientOptions(apiKey = "prism-test-api-key-0123456789abcdef")).use { local ->
@@ -198,9 +372,9 @@ class LocalEvaluationIntegrationTest {
                 assertNull(remote.assign("u", "checkout").variant)
             }
         }
-        experiment.trafficAllocation = 100
-        experiment.endsAt = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)
-        experiments.save(experiment)
+        excluded.trafficAllocation = 100
+        excluded.endsAt = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1)
+        experiments.save(excluded)
         assertNotNull(mapper.readValue<ConfigResponse>(getConfig().body()).experiments.single().endsAt)
         PrismClient(baseUrl, options = PrismClientOptions(apiKey = "prism-test-api-key-0123456789abcdef")).use { client ->
             assertNull(client.assign("u", "checkout", mapOf("age" to 25, "country" to "KR")).variant)
@@ -211,7 +385,7 @@ class LocalEvaluationIntegrationTest {
     @Test
     fun `config exports only active experiments with stable variant order and content etags`() {
         ExperimentStatus.entries.filter { it != ExperimentStatus.ACTIVE }.forEach { status ->
-            experiments.save(ExperimentEntity(key = status.name, description = "", status = status).apply {
+            experiments.save(ExperimentEntity(key = status.name, description = "", status = status, goalEventName = "purchase").apply {
                 addVariant(VariantEntity(name = "B", weight = 100))
             })
         }
@@ -222,7 +396,7 @@ class LocalEvaluationIntegrationTest {
         assertEquals(listOf("Z", "A"), config.experiments.single().variants.map { it.name })
         assertEquals("purchase", config.experiments.single().goalEventName)
         val etag = response.headers().firstValue("ETag").orElseThrow()
-        assertEquals("\"${config.version}\"", etag)
+        assertEquals("\"${config.revision}-${config.version}\"", etag)
         assertEquals(304, getConfig(etag).statusCode())
         assertEquals(304, getConfig("W/$etag").statusCode())
         val entity = experiments.findByKey("checkout")!!
@@ -235,10 +409,36 @@ class LocalEvaluationIntegrationTest {
     }
 
     @Test
+    fun `polling and an open stream both publish a newer revision for unchanged active definitions`() {
+        val initial = getConfig()
+        val etag = initial.headers().firstValue("ETag").orElseThrow()
+        val first = mapper.readValue<ConfigResponse>(initial.body())
+        val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config/stream"))
+            .timeout(Duration.ofSeconds(8)).header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef").GET().build()
+        val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        assertEquals(200, response.statusCode())
+        response.body().bufferedReader().use { reader ->
+            fun nextConfig(): ConfigResponse = CompletableFuture.supplyAsync {
+                val line = generateSequence(reader::readLine).first { it.startsWith("data:") }
+                mapper.readValue<ConfigResponse>(line.substringAfter(':'))
+            }.get(8, TimeUnit.SECONDS)
+            assertEquals(first, nextConfig())
+            val revision = changes.saveAndFlush(ExperimentChangeEntity(experimentId = 0, experimentKey = "@population",
+                action = "CREATE_LAYER", beforeSnapshot = null, afterSnapshot = "{}", actor = "test")).id!!
+            val updated = getConfig(etag)
+            assertEquals(200, updated.statusCode())
+            val expected = first.copy(revision = revision)
+            assertEquals(expected, mapper.readValue<ConfigResponse>(updated.body()))
+            assertEquals(expected, nextConfig())
+            assertEquals(304, getConfig(updated.headers().firstValue("ETag").orElseThrow()).statusCode())
+        }
+    }
+
+    @Test
     fun `SDK locally evaluates targeting and batch events appear in existing metric queries`() {
-        experiments.save(ExperimentEntity(key = "targeted", description = "", status = ExperimentStatus.ACTIVE).apply {
+        experiments.save(ExperimentEntity(key = "targeted", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "T", weight = 100))
-            addTargetingRule(TargetingRuleEntity(expression = "age >= 20 && country == 'KR'"))
+            addTargetingRule(TargetingRuleEntity(expression = """prism:v1:{"all":[{"attribute":"age","op":"gte","value":20},{"attribute":"country","op":"eq","value":"KR"}]}"""))
         })
         PrismClient(baseUrl, options = PrismClientOptions(apiKey = "prism-test-api-key-0123456789abcdef", configSyncInterval = Duration.ofHours(1),
             eventFlushInterval = Duration.ofHours(1))).use { local ->
@@ -341,7 +541,7 @@ class LocalEvaluationIntegrationTest {
 
     @Test
     fun `invalid historical experiments are quarantined while healthy config updates continue`() {
-        val invalid = experiments.save(ExperimentEntity(key = "invalid", description = "", status = ExperimentStatus.ACTIVE).apply {
+        val invalid = experiments.save(ExperimentEntity(key = "invalid", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "B", weight = 50))
             addVariant(VariantEntity(name = "B", weight = 50))
         })
@@ -373,7 +573,9 @@ class LocalEvaluationIntegrationTest {
             assertTrue(client.flush())
             assertEquals(newer.eventId, impressions.findById(conversions.findAll().single().impressionId!!).orElseThrow().eventId)
         }
-        // Legacy lookup intentionally retains its recorded-order contract.
+        val withoutOrder = HttpRequest.newBuilder(URI.create("$baseUrl/v1/assignments?userId=u&experimentKey=checkout"))
+            .header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef").GET().build()
+        assertEquals(400, http.send(withoutOrder, HttpResponse.BodyHandlers.ofString()).statusCode())
         PrismClient(baseUrl, options = PrismClientOptions(apiKey = "prism-test-api-key-0123456789abcdef", evaluationMode = EvaluationMode.REMOTE)).use { client ->
             assertEquals("A", client.getAssignment("u", "checkout").variant)
         }

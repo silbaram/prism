@@ -4,9 +4,11 @@ SDK의 설정 신선도와 전송 상태는 주입받은 `PrismClient.diagnostic
 
 Spring Boot 4 / JDK 21 기반의 할당, 전략 선택, 전환 추적 통합입니다.
 
-코어·SDK는 Spring 실행 의존성과 분리돼 있으며 스타터가 자동 설정·AOP·트랜잭션 연동을 담당합니다. 기존 SpEL 호환 모듈은 스타터에 포함됩니다. `TargetingEvaluator` Bean을 제공하면 LOCAL SDK의 평가기를 교체할 수 있습니다. [기본 SDK·데이터 규칙·업그레이드](../docs/framework-independent-sdk.md)를 참고하세요.
+코어·SDK는 Spring 실행 의존성과 분리돼 있으며 스타터가 자동 설정·AOP·트랜잭션 연동을 담당합니다. `TargetingEvaluator` Bean을 제공하면 LOCAL SDK의 평가기를 교체할 수 있습니다. [기본 SDK·데이터 규칙](../docs/framework-independent-sdk.md)를 참고하세요.
 
 ## 설정
+
+로컬 개발에서는 Prism 저장소에서 `./gradlew publishSdkToMavenLocal`을 실행합니다. 소비 프로젝트의 Gradle 저장소에 `mavenLocal()`과 `mavenCentral()`을 지정한 뒤 스타터를 추가하세요.
 
 ```kotlin
 implementation("io.github.silbaram.prism:prism-spring-boot-starter:0.0.1-SNAPSHOT")
@@ -32,7 +34,7 @@ prism:
     assignment-cache-maximum-size: 10000
 ```
 
-URL이 설정되면 `PrismClient`, `PrismExperimentClient`, `PrismExperimentAspect`, `PrismTrackConversionAspect`, `PrismConversionTracker`, `PrismStrategyResolver`가 생성됩니다. 사용자 정의 빈은 자동 구성보다 우선합니다.
+`prism.client.url`을 설정하면 `prism.client.api-key`가 필수입니다. 키가 누락되거나 형식이 잘못되면 애플리케이션 시작 시 설정 오류가 발생합니다. 유효한 키를 설정하면 `PrismClient`, `PrismExperimentClient`, `PrismExperimentAspect`, `PrismTrackConversionAspect`, `PrismConversionTracker`, `PrismStrategyResolver`가 생성됩니다. 사용자 정의 빈은 자동 구성보다 우선합니다.
 
 캐시는 전환 추적의 **기존 노출 조회**에 사용합니다. 실패는 캐시하지 않고, 키는 사용자·실험 조합입니다. TTL `0s` 또는 최대 크기 `0`으로 끌 수 있습니다. 기본 LOCAL 모드의 명시적 할당은 동기화된 설정으로 로컬 평가하고 노출을 큐에 등록합니다. Spring 컨텍스트 종료 시 client를 닫아 제한 시간 안에 이벤트 전송을 시도합니다. 초기화 대기 없이 즉시 실패하려면 `initialization-timeout: 0s`를 사용하세요.
 
@@ -127,7 +129,7 @@ class PricingService(private val resolver: PrismStrategyResolver) {
 
 Resolver는 Spring 빈의 프록시 자체를 반환하므로 트랜잭션·캐시 등의 advice가 유지됩니다. **양수 비중의 모든 변형**에 전략이 있어야 노출을 등록합니다. 하나라도 빠지면 전체 실험의 배정을 거부하고 노출 없이 `control`로 폴백합니다. 기존 노출이 있어도 같은 client의 해당 실험 전환은 거부합니다. 0% 변형은 전략을 생략할 수 있지만, sticky 저장소에서 해당 변형이 반환되면 배정을 거부합니다. control도 없으면 예외이며, 중복 전략은 노출 전에 설정 오류로 처리합니다.
 
-전략 목록은 client 수명 동안 고정입니다. 같은 실험을 여러 인터페이스에서 사용하면 모두 지원하는 변형만 허용하므로 각 인터페이스에 전체 전략을 제공하세요. 목록을 바꾸려면 애플리케이션/client를 재시작합니다. REMOTE 모드는 새 `/v1/assign/supported`, `/v1/conversions/supported`가 필요하므로 API를 먼저 업그레이드하세요. 구버전 API에서는 노출을 기록하지 않고 폴백하며, 기존 API로 자동 재시도하지 않습니다.
+전략 목록은 client 수명 동안 고정입니다. 같은 실험을 여러 인터페이스에서 사용하면 모두 지원하는 변형만 허용하므로 각 인터페이스에 전체 전략을 제공하세요. 목록을 바꾸려면 애플리케이션/client를 재시작합니다. REMOTE 모드는 `POST /v1/assign`과 `POST /v1/conversions`의 `supportedVariants`로 전략을 검사합니다.
 
 Resolver가 노출을 직접 등록하므로 같은 경험에 `@PrismExperiment`를 중복 적용하지 마세요. 전략 제약을 등록한 뒤에는 같은 client의 일반 SDK 배정·평가·노출 등록에도 그 제약이 적용됩니다. 잘못된 전략 이름이나 빈 목록은 해당 실험의 추적을 차단하므로 설정을 수정한 뒤 재시작해야 합니다.
 
@@ -138,21 +140,15 @@ val accepted = conversionTracker.trackConversionSafe("user-123", "checkout", "pu
 // 또는 experiments.trackIfAssigned(...), experiments.track(outcome, "purchase")
 ```
 
-어노테이션 내부에서만 호출할 필요가 없습니다. LOCAL 모드에는 로컬 기록 또는 서버 조회로 확인한 선행 노출 참조가 필요하고, 반환값은 로컬 큐 등록 여부입니다. 실제 전송 결과는 `PrismClient.flush()`와 거부 로그로 확인합니다. 이벤트 ID가 없는 구버전 노출을 조회하는 기존 방식은 `evaluation-mode: REMOTE`를 사용하며 이때 반환값은 서버 수락 여부입니다.
+어노테이션 내부에서만 호출할 필요가 없습니다. LOCAL 모드에는 로컬 기록 또는 서버 조회로 확인한 선행 노출 참조가 필요하고, 반환값은 로컬 큐 등록 여부입니다. 실제 전송 결과는 `PrismClient.flush()`와 거부 로그로 확인합니다. REMOTE 모드에서 전환 반환값은 서버 수락 여부입니다.
 
 `assignment-cache-ttl`은 LOCAL 모드의 내부 노출 참조에도 적용됩니다. 만료 후에는 발생 시각이 가장 최근인 노출을 다시 조회하고, 같은 시각이면 이벤트 ID로 선택합니다. 아직 전송 중인 로컬 노출은 ACK까지 보존합니다. 서버 조회 중에도 같은 사용자의 로컬 할당은 진행할 수 있습니다.
 
 `experiments.track(outcome, eventName)`은 해당 할당 결과의 노출 ID에 고정하여 추적합니다. 이후 재할당되거나 결과를 다른 인스턴스에 전달해도 원래 노출에 연결됩니다. `trackIfAssigned`와 어노테이션은 최근 노출 조회를 사용하는 경로입니다.
 
-## 이전 버전에서 이동
+## 스타터 검증
 
-- `PrismContext.getCurrentVariant()` → 실제 노출 시 `PrismExperimentClient.assign()`의 반환값을 명시적으로 전달하거나 Strategy 사용.
-- `PrismContext.wasActuallyAssigned()` → `AssignmentOutcome.assigned` 또는 `trackIfAssigned` 사용.
-- `@PrismVariantMethod` / `PrismVariantMethodRouter.route(...)` → 공통 인터페이스와 `@PrismStrategy` 구현 클래스로 이동.
-- `userIdParam` 속성 → 해당 파라미터에 `@PrismUserId` 추가.
-- `PrismConversionTracker` / 전환 Aspect 수동 생성 → `PrismClient` 대신 `PrismExperimentClient` 전달.
-
-기본 평가 모드는 LOCAL입니다. 속성 기반 타기팅에는 명시적 `experiments.assign(userId, key, attributes)`를 사용하세요. 현재 어노테이션은 사용자 ID만 추출합니다. 공개 API가 변경됐으므로 소비자를 다시 컴파일해야 합니다. [DB 업그레이드 순서](../README.md#db-업그레이드)를 먼저 확인하세요.
+기본 LOCAL 모드에서 속성 기반 타기팅을 적용하려면 `experiments.assign(userId, key, attributes)`를 사용하세요.
 
 ```bash
 ./gradlew :prism-spring-boot-starter:test
@@ -166,7 +162,7 @@ LOCAL 노출은 공유 client 수명 동안 사용자×실험별로 중복 제�
 
 어노테이션과 Strategy는 실제 경험을 제공하는 시점에 사용합니다. 화면 준비와 노출이 다르면 SDK의 `evaluate()` / `recordExposure()`로 분리하세요. [SDK 운영 계약](../README.md#sdk-운영-계약)을 참고하세요.
 
-Phase 3 API는 설정·이벤트·기존 원격 API 모두 키를 요구합니다. 키는 서버의 `PRISM_API_KEYS`와 일치해야 합니다. 참여 비율·기간을 쓰기 전에 모든 소비자를 새 SDK/스타터로 갱신하세요. [DB 업그레이드](../README.md#db-업그레이드)와 [인증 안내](../README.md#인증)를 참고하세요.
+Phase 3 API는 설정·이벤트·기존 원격 API 모두 키를 요구합니다. 키는 서버의 `PRISM_API_KEYS`와 일치해야 합니다. 참여 비율·기간을 쓰기 전에 모든 소비자를 새 SDK/스타터로 갱신하세요. [DB 초기화](../README.md#db-초기화)와 [인증 안내](../README.md#인증)를 참고하세요.
 
 ## Phase 4 선택 설정
 
@@ -183,4 +179,4 @@ SSE는 정기 폴링을 유지하면서 변경 전파를 빠르게 합니다. �
 
 ## Phase 5 고급 분석
 
-주입된 `PrismExperimentClient`의 `assign(userId, experimentKey, attributes, analysis)`에 `ExposureAnalysisContext`를 전달해 사전 세그먼트와 CUPED 지표를 수집합니다. 어노테이션은 이 정보를 자동 추출하지 않습니다. 실험 시작 전에 Admin에서 분석 계획을 고정해야 하며, [DB 업그레이드](../README.md#db-업그레이드)와 전체 API/Admin 배포를 먼저 완료하세요. [고급 분석과 계측 가이드](../README.md#고급-분석)를 참고하세요.
+주입된 `PrismExperimentClient`의 `assign(userId, experimentKey, attributes, analysis)`에 `ExposureAnalysisContext`를 전달해 사전 세그먼트와 CUPED 지표를 수집합니다. 어노테이션은 이 정보를 자동 추출하지 않습니다. 실험 시작 전에 Admin에서 분석 계획을 고정해야 하며, [DB 초기화](../README.md#db-초기화)와 전체 API/Admin 배포를 먼저 완료하세요. [고급 분석과 계측 가이드](../README.md#고급-분석)를 참고하세요.

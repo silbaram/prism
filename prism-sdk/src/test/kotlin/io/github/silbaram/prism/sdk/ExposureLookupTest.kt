@@ -19,6 +19,7 @@ class ExposureLookupTest {
     private val mapper = jacksonObjectMapper()
     private val server = MockWebServer()
     private val lookupCount = AtomicInteger()
+    @Volatile private var exposureStatus = EventStatus.ACCEPTED
     private val lookupArrived = CountDownLatch(1)
     private val lookup = AtomicReference(exposure("A"))
     private val deliveries = CopyOnWriteArrayList<ClientEvent>()
@@ -26,13 +27,13 @@ class ExposureLookupTest {
     private lateinit var client: PrismClient
 
     private fun exposure(variant: String) = AssignmentResponse("u", "checkout", variant, "0000", "Success",
-        "a".repeat(64), UUID.randomUUID().toString())
+        "a".repeat(64), UUID.randomUUID().toString(), exposureOccurredAt = java.time.Instant.now().toString())
 
     @BeforeEach fun start() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
-                "/v1/config" -> MockResponse().setBody(mapper.writeValueAsString(ConfigResponse("a".repeat(64),
-                    listOf(ExperimentConfig("checkout", "ACTIVE", listOf(VariantConfig("A", 100)))))))
+                "/v1/config" -> MockResponse().setBody(mapper.writeValueAsString(testConfig("a".repeat(64),
+                    listOf(testExperiment("checkout", "ACTIVE", listOf(VariantConfig("A", 100)))))))
                 "/v1/assignments" -> {
                     assertEquals("OCCURRED_AT", request.requestUrl!!.queryParameter("order"))
                     lookupCount.incrementAndGet()
@@ -45,7 +46,7 @@ class ExposureLookupTest {
                     val events = mapper.readValue<EventsRequest>(request.body.readUtf8()).events
                     deliveries.addAll(events)
                     MockResponse().setBody(mapper.writeValueAsString(EventsResponse(events.map {
-                        EventResult(it.eventId, EventStatus.ACCEPTED)
+                        EventResult(it.eventId, if (it.type == "exposure") exposureStatus else EventStatus.ACCEPTED)
                     })))
                 }
                 else -> MockResponse().setResponseCode(404)
@@ -54,7 +55,7 @@ class ExposureLookupTest {
         server.start()
         client = PrismClient(server.url("/").toString(), Duration.ofSeconds(3), PrismClientOptions(
             configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1),
-            exposureCacheMaximumSize = 1))
+            exposureCacheMaximumSize = 1, apiKey = SDK_TEST_KEY))
     }
 
     @AfterEach fun stop() {
@@ -106,6 +107,40 @@ class ExposureLookupTest {
         assertTrue(client.trackConversion("u", "checkout", "purchase", Duration.ZERO))
         assertTrue(client.flush())
         assertEquals(lookup.get().exposureEventId, deliveries.last().exposureEventId)
+    }
+
+    @Test fun `Kafka admission keeps the local exposure until a newer or matching occurrence is committed`() {
+        exposureStatus = EventStatus.QUEUED
+        val original = client.assign("u", "checkout")
+        assertTrue(client.flush())
+        val local = deliveries.single()
+        val older = exposure("B").copy(exposureOccurredAt = "2025-01-01T00:00:00Z")
+        lookup.set(older)
+        assertTrue(client.trackConversion("u", "checkout", "before-materialization", Duration.ZERO))
+        assertTrue(client.flush())
+        assertEquals(original.exposureEventId, deliveries.last().exposureEventId)
+        val sameTime = older.copy(exposureEventId = "ffffffff-ffff-ffff-ffff-ffffffffffff", exposureOccurredAt = local.timestamp)
+        lookup.set(sameTime)
+        assertTrue(client.trackConversion("u", "checkout", "later-exposure", Duration.ZERO))
+        assertTrue(client.flush())
+        assertEquals(sameTime.exposureEventId, deliveries.last().exposureEventId)
+        assertEquals("B", deliveries.last().variant)
+        assertEquals(2, lookupCount.get())
+        assertTrue(client.trackConversion(original, "explicit"))
+        assertTrue(client.flush())
+        assertEquals(original.exposureEventId, deliveries.last().exposureEventId)
+    }
+
+    @Test fun `a more recent synchronous exposure prevents implicit conversion against an older Kafka exposure`() {
+        exposureStatus = EventStatus.QUEUED
+        val original = client.assign("u", "checkout")
+        assertTrue(client.flush())
+        val newer = java.time.Instant.parse(deliveries.single().timestamp).plusSeconds(1)
+        lookup.set(exposure("B").copy(exposureEventId = null, configVersion = null, exposureOccurredAt = newer.toString()))
+        assertFalse(client.trackConversion("u", "checkout", "implicit", Duration.ZERO))
+        assertTrue(client.trackConversion(original, "explicit"))
+        assertTrue(client.flush())
+        assertEquals(listOf("explicit"), deliveries.filter { it.type == "conversion" }.map { it.eventName })
     }
 
     @Test fun `a slow lookup does not block local assign or overwrite its newer exposure`() {

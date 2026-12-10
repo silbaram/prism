@@ -11,6 +11,9 @@
             <p th:if="${!#strings.isEmpty(experiment.description)}" th:text="${experiment.description}"></p>
         </div>
         <div class="prism-action-group">
+            <a th:if="${canManageExperiments and (experiment.status.name() == 'DRAFT' or experiment.status.name() == 'SCHEDULED')}"
+               th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/preflight')}}"
+               class="btn btn-outline-primary">실험 시작 전 점검</a>
             <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}"
                class="btn btn-outline-secondary">QA 배정</a>
             <a th:if="${canManageExperiments}" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit')}}"
@@ -21,6 +24,9 @@
         </div>
     </header>
     <p th:if="${experimentNotice != null}" class="alert alert-success" role="status" th:text="${experimentNotice}"></p>
+    <th:block th:if="${releaseFeature != null}">
+        <section th:replace="~{experiment/release :: decision(false)}"></section>
+    </th:block>
     <div id="experiment-srm-notice" class="alert" th:with="srmState=${stats.srm.status.name()}"
          th:unless="${stats.srm.status.name() == 'PASS'}" th:classappend="${srmState == 'INSUFFICIENT_DATA' ? 'alert-info' : 'alert-warning'}">
         <strong th:switch="${srmState}">
@@ -36,12 +42,19 @@
     <nav class="prism-detail-nav" aria-label="실험 분석 및 적용">
         <a th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">고급 분석</a>
         <a th:if="${canManageExperiments}" href="#experiment-explanation">결과 해설</a>
+        <a th:if="${!experiment.guardrailEventNames.empty}" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 감시</a>
         <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계 보기</a>
-        <a th:href="@{/admin/experiments/{id}/funnel(id=${experiment.id})}">순서형 퍼널 보기</a>
-        <a th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}">저장된 퍼널</a>
-        <a th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id})}">사용자 여정 보기</a>
-        <a th:href="@{/admin/experiments/{id}/journeys/patterns(id=${experiment.id})}">경로 패턴 보기</a>
         <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">SDK 적용 가이드</a>
+        <details class="prism-behavior-nav">
+            <summary>행동 분석</summary>
+            <div>
+                <a th:href="@{/admin/experiments/{id}/funnel(id=${experiment.id})}">순서형 퍼널 보기</a>
+                <a th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}">저장된 퍼널</a>
+                <a th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id})}">사용자 여정 보기</a>
+                <a th:href="@{/admin/experiments/{id}/journeys/patterns(id=${experiment.id})}">경로 패턴 보기</a>
+                <a th:href="@{/admin/experiments/{id}/journeys/sessions(id=${experiment.id})}">세션 경로 분석</a>
+            </div>
+        </details>
     </nav>
 
     <div class="prism-detail-grid">
@@ -50,13 +63,9 @@
                 <header class="prism-panel-head"><h3>변형별 전환 성과</h3></header>
                 <div class="prism-panel-body">
                     <p class="mb-1"><span class="text-muted me-1">목표 이벤트</span>
-                        <strong th:if="${stats.goalEventName == null}">미설정</strong>
-                        <code th:if="${stats.goalEventName != null}" th:text="${stats.goalEventName}"></code>
+                        <code th:text="${stats.goalEventName}"></code>
                     </p>
                     <p class="small text-muted mb-0">전환율은 노출 사용자 중 목표 이벤트를 기록한 사용자의 비율입니다. 사용자는 변형마다 한 번씩 집계하며, 신뢰구간은 95% Wilson 구간입니다.</p>
-                    <div th:if="${stats.goalEventName == null}" class="alert alert-warning mt-3 mb-0">
-                        목표 이벤트가 없어 CVR을 표시하지 않습니다. 미시작 실험은 목표를 지정하고, 이미 시작한 실험은 새 실험을 생성하세요.
-                    </div>
                 </div>
                 <div class="table-responsive" tabindex="0" role="region" aria-label="변형별 전환 성과 표">
                     <table class="table table-hover prism-results-table" role="table" aria-label="변형별 전환 성과">
@@ -76,7 +85,7 @@
                             </td>
                             <td class="text-end" role="cell">
                                 <span class="prism-mobile-label" aria-hidden="true">전환 사용자</span>
-                                <span th:text="${stat.conversions == null ? '—' : #numbers.formatInteger(stat.conversions, 0, 'COMMA')}"></span>
+                                <span th:text="${#numbers.formatInteger(stat.conversions, 0, 'COMMA')}"></span>
                             </td>
                             <td class="text-end prism-rate" role="cell">
                                 <span class="prism-mobile-label" aria-hidden="true">전환율</span>
@@ -169,7 +178,7 @@
             <p class="small text-muted">최초 시작 이후 실험 키, 목표 이벤트, 변형과 타기팅은 잠깁니다. 사용자 변경과 자동 스케줄러 변경을 구분해 기록하며, 기능 도입 후 이력을 제공합니다.</p>
             <p th:if="${changes.empty}" class="text-muted">기록된 변경 이력이 없습니다.</p>
             <details th:each="change : ${changes}">
-                <summary th:text="${#temporals.format(change.changedAt, 'yyyy-MM-dd HH:mm:ss') + ' UTC · ' + change.action + ' · ' + (change.actor ?: '이전 기록')}"></summary>
+                <summary th:text="${#temporals.format(change.changedAt, 'yyyy-MM-dd HH:mm:ss') + ' UTC · ' + change.action + ' · ' + change.actor}"></summary>
                 <p class="mt-2 mb-1">변경 전</p><pre class="text-wrap" th:text="${change.beforeSnapshot ?: '—'}"></pre>
                 <p class="mb-1">변경 후</p><pre class="text-wrap" th:text="${change.afterSnapshot ?: '—'}"></pre>
             </details>

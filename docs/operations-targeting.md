@@ -2,7 +2,7 @@
 
 ## 적용 순서
 
-기존 DB는 API/Admin/worker 쓰기를 중단하고 백업한 뒤 [038 마이그레이션](../prism-infrastructure/src/main/resources/migrations/038_pipeline_diagnostics_targeting.sql)을 한 번 적용한다. 신규 DB에는 갱신된 `schema.sql`을 사용한다. API와 Admin을 함께 갱신한다. 과거 outbox의 생성 시각은 임의로 채우지 않으며 화면에 미기록 건수로 표시한다.
+빈 개발 DB에 [현재 스키마](../prism-infrastructure/src/main/resources/schema.sql)를 적용한다.
 
 ## 수집 상태 연결
 
@@ -31,7 +31,6 @@ PRISM_MONITORING_API_KEY=<위 모니터링 키 중 하나>
 | 최장 대기 | PENDING 행의 생성 시각부터 경과한 초. 큐가 비어 있으면 값 없음 |
 | 완료·거절 | 보존 중인 DONE/REJECTED inbox 행 수. 전체 접수 누계나 DIRECT 처리 누계가 아님 |
 | Warehouse·DLQ 대기 | 아직 전송되지 않은 outbox 행 수. 전송 후 제거되므로 전송 누계와 다름 |
-| outbox 시각 미기록 | 업그레이드 전 생성된 행 등 생성 시각을 모르는 건수. 알려진 행의 최장 대기와 함께 해석 |
 
 사용자 ID·이벤트 ID·원본 payload·키·브로커 주소는 응답에 넣지 않는다. Kafka 접수(`QUEUED`)와 최종 DB 반영을 합산하지 않는다. Kafka broker lag, 이미 전송된 DLQ의 내용·누계, 경고 임계값·알림, 여러 API의 상태 통합은 후속 범위다.
 
@@ -40,8 +39,8 @@ PRISM_MONITORING_API_KEY=<위 모니터링 키 중 하나>
 1. **타기팅 속성**(`/admin/targeting`)에서 속성 이름·자료형·설명을 등록한다. ADMIN만 등록할 수 있고 VIEWER는 조회만 한다. 자료형은 문자열·숫자·불리언이다. 기존 이름을 다시 등록해 자료형을 덮어쓰지 않는다.
 2. 초안 실험의 생성·수정 화면에서 **규칙 추가 → 조건 편집**을 선택한다. 등록된 속성과 자료형을 참고해 조건을 작성한다. 카탈로그는 편집 도움이며 기존 SDK 속성이나 고급 규칙의 런타임 자료형을 강제로 변환하지 않는다.
 3. `같음`, `다름`, 숫자 대소 비교, `목록에 포함`, `존재함`과 중첩 AND·OR·NOT을 사용할 수 있다. 여러 최상위 규칙은 AND로 평가한다. 목록은 JSON 형식으로 입력한다.
-4. **고급 입력**에서 `prism:v1:` 원문을 확인·편집할 수 있다. SpEL·미지원 버전·혼합 자료형 목록처럼 시각 편집기가 해석하지 못하는 입력은 원문을 유지한다. 시각 편집기의 숫자는 JavaScript 부동소수점으로 변환하지 않아 큰 정수·긴 소수의 값을 보존한다. 최종 문법·숫자 범위 검증은 기존 코어 평가기가 수행한다.
-5. 샘플 속성 JSON을 입력하고 **타기팅 확인**을 누르면 저장 전 규칙별 일치 여부를 확인한다. 누락·자료형 불일치·숫자 비교·그룹 판정은 실제 `RuleEvaluator`를 사용한다. 잘못된 JSON·미지원 규칙은 실패로 표시한다. 실험 저장이나 노출·전환 기록은 만들지 않는다.
+4. **고급 입력**에서 `prism:v1:` 원문을 확인·편집할 수 있다. 혼합 자료형 목록처럼 시각 편집기가 해석하지 못하는 입력은 원문을 유지한다. 시각 편집기의 숫자는 JavaScript 부동소수점으로 변환하지 않아 큰 정수·긴 소수의 값을 보존한다. 최종 문법·숫자 범위 검증은 기존 코어 평가기가 수행한다.
+5. 샘플 속성 JSON을 입력하고 **타기팅 확인**을 누르면 저장 전 규칙별 일치 여부를 확인한다. 빈 입력 행은 미리보기와 저장에서 제외한다. 누락·자료형 불일치·숫자 비교·그룹 판정에는 SDK와 같은 `JsonTargetingEvaluator`를 사용한다. 잘못된 JSON·미지원 규칙은 실패로 표시한다. 실험 저장이나 노출·전환 기록은 만들지 않는다.
 
 조건 값에는 줄바꿈을 직접 입력할 수 있다. 기존 문자열을 편집하지 않으면 LF·CRLF·CR을 원문대로 보존하며, 다른 조건 수정이나 고급 입력 왕복도 값을 변경하지 않는다. 줄바꿈이 포함된 속성 이름은 고급 입력에서 원문을 유지한다.
 
@@ -57,13 +56,13 @@ PRISM_MONITORING_API_KEY=<위 모니터링 키 중 하나>
 - 저장된 최초 배정과 SDK별 배정 저장소는 조회하지 않는다. 배정 유지가 설정된 실험에는 실제 유지 변형과 다를 수 있음을 표시한다.
 - ADMIN과 VIEWER가 사용할 수 있으며 CSRF 보호를 유지한다. 샘플 속성은 저장하지 않고 노출·전환을 기록하지 않는다.
 
-샘플 JSON의 정수는 범위에 따라 `Int`·`Long`·`BigInteger`, 소수는 정밀도를 보존하는 `BigDecimal`로 평가한다. SpEL은 JVM 숫자형에 따라 연산 결과가 달라지므로 SDK에서 다른 숫자형을 명시적으로 사용하는 경우 이 매핑과 차이가 날 수 있다. 기본 `prism:v1:` 숫자 비교는 이들 숫자형의 값을 같은 수치로 비교한다.
+샘플 JSON 숫자는 정수·소수 모두 `BigDecimal`로 읽어 정확하게 비교한다.
 
-일반 JavaScript 검증은 `node --test prism-admin/src/test/js/*.test.cjs`, 서버 검증은 `./gradlew :prism-api:test :prism-admin:test`로 실행한다. 실제 DB 업그레이드와 Kafka 검증은 기존 opt-in `mysqlTest`·`kafkaTest` 작업을 사용한다. 이번 변경에는 GitHub Actions CI 자동화가 포함되지 않는다.
+일반 JavaScript 검증은 `node --test prism-admin/src/test/js/*.test.cjs`, 서버 검증은 `./gradlew :prism-api:test :prism-admin:test`로 실행한다. 실제 DB 초기화와 Kafka 검증은 기존 opt-in `mysqlTest`·`kafkaTest` 작업을 사용한다. 이번 변경에는 GitHub Actions CI 자동화가 포함되지 않는다.
 
 DOM에서 발생하는 문자열 정규화 회귀는 `node --test prism-admin/src/test/browser/targeting-editor.cjs`로 별도 검증한다. 이 명령은 로컬 Playwright 패키지와 Chromium이 필요하며, 브라우저 경로는 `PRISM_TEST_CHROMIUM_PATH`로 지정할 수 있다. 기본 경로는 `/usr/bin/chromium`이다.
 
-## 구현 검증 결과
+## 2026-10-23 검증 기록
 
 2026-10-23 (한국 시간), `feature/pipeline-monitoring-targeting`의 로컬 변경에서 확인했다.
 
@@ -86,7 +85,7 @@ Chromium에서 `/prism` context path를 사용해 AJAX·폼·정적 파일 경�
 
 단일 DB·단일 브로커의 기능·장애 재현 범위이며 운영 부하, 다중 브로커 장애, DB 자체 장애 주입, 운영 데이터 마이그레이션은 수행하지 않았다.
 
-## 리뷰 후 수정·재검증
+## 2026-10-23 리뷰 및 재검증 기록
 
 같은 날 리뷰에서 재현한 두 문제를 수정했다.
 

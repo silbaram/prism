@@ -52,20 +52,20 @@ internal fun compareConversionRates(stats: List<VariantStats>, srm: SrmResult, e
     if (!ended) return GroupComparison(ComparisonStatus.NOT_ENDED, "사전에 정한 수집 기간과 전환 관측 기간을 마치고 실험을 종료한 뒤 확인하세요.")
     // The caller supplies every positive-weight group, including groups with no observations.
     val groups = stats
-    if (groups.size < 2 || groups.any { it.conversions == null || it.conversions !in 0..it.impressions }) {
+    if (groups.size < 2 || groups.any { it.conversions !in 0..it.impressions }) {
         return GroupComparison(ComparisonStatus.BLOCKED, "목표 이벤트와 유효한 노출·전환 데이터가 필요합니다.")
     }
     if (groups.any { it.impressions == 0L }) {
         return GroupComparison(ComparisonStatus.INSUFFICIENT_DATA, "가중치가 있는 모든 변형에 노출·전환 표본이 필요합니다.")
     }
     val total = groups.sumOf { it.impressions.toDouble() }
-    val pooled = groups.sumOf { it.conversions!!.toDouble() } / total
+    val pooled = groups.sumOf { it.conversions.toDouble() } / total
     if (groups.any { it.impressions * pooled < 5 || it.impressions * (1 - pooled) < 5 }) {
         return GroupComparison(ComparisonStatus.INSUFFICIENT_DATA, "각 변형의 기대 전환·미전환 사용자 수가 각각 5 이상이어야 합니다.")
     }
     val statistic = groups.sumOf {
         val expected = it.impressions * pooled
-        val delta = it.conversions!! - expected
+        val delta = it.conversions - expected
         delta * delta / expected + delta * delta / (it.impressions * (1 - pooled))
     }
     val df = groups.size - 1

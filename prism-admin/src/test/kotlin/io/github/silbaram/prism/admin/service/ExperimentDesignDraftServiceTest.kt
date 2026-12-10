@@ -11,6 +11,16 @@ import java.util.concurrent.atomic.AtomicReference
 
 class ExperimentDesignDraftServiceTest {
     @Test
+    fun `configuration error keeps catalog candidates available`() {
+        val catalog = mockk<EventCatalogService>()
+        every { catalog.catalog("") } returns EventCatalog(listOf(CatalogEvent("purchase", "", true, 1, 1, null)), false)
+        val ai = ExperimentAiClient(ResultAiProperties(provider = "typo"))
+        val draft = ExperimentDesignDraftService(catalog, ai, mockk()).preview("idea", "")
+        assertEquals(ExplanationSource.CONFIGURATION_ERROR, draft.source)
+        assertEquals("purchase", draft.candidates.single().name)
+    }
+
+    @Test
     fun `AI can select known catalog events and unknown candidates fall back to manual review`() {
         val catalog = mockk<EventCatalogService>()
         every { catalog.catalog("checkout") } returns EventCatalog(listOf(
@@ -31,8 +41,8 @@ class ExperimentDesignDraftServiceTest {
             }
         }
         server.start()
-        val ai = ExperimentAiClient(ResultAiProperties(apiKey = "test-key", model = "test-model",
-            endpoint = "http://127.0.0.1:${server.address.port}/chat/completions"))
+        val ai = ExperimentAiClient(ResultAiProperties(openai = ResultAiProperties.Connection("test-key", "test-model",
+            "http://127.0.0.1:${server.address.port}/chat/completions")))
         try {
             val features = mockk<FeatureDefinitionService>()
             every { features.fields("checkout.summary") } returns mapOf(

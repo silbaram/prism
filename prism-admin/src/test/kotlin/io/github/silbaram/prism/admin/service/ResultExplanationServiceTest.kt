@@ -6,6 +6,10 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer
+import org.springframework.boot.test.context.TestConfiguration
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,6 +17,28 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class ResultExplanationServiceTest {
+    @TestConfiguration(proxyBeanMethods = false)
+    @EnableConfigurationProperties(ResultAiProperties::class)
+    class AiConfiguration
+
+    @Test
+    fun `Admin reads the default OpenAI connection from provider-specific environment settings`() {
+        ApplicationContextRunner()
+            .withInitializer(ConfigDataApplicationContextInitializer())
+            .withUserConfiguration(AiConfiguration::class.java)
+            .withPropertyValues(
+                "PRISM_RESULTS_AI_OPENAI_API_KEY=test-token",
+                "PRISM_RESULTS_AI_OPENAI_MODEL=test-model",
+                "PRISM_RESULTS_AI_OPENAI_ENDPOINT=http://localhost/v1/chat/completions"
+            ).run { context ->
+                val ai = context.getBean(ResultAiProperties::class.java)
+                assertEquals("openai", ai.provider)
+                assertEquals("test-token", ai.openai.apiKey)
+                assertEquals("test-model", ai.openai.model)
+                assertEquals("http://localhost/v1/chat/completions", ai.openai.endpoint)
+            }
+    }
+
     private val stats = ExperimentStats("private-experiment-name", "private-event-name", listOf(
         VariantStats("private-control-name", 100, 10, 10.0, ConfidenceInterval(5.0, 17.0)),
         VariantStats("private-treatment-name", 100, 20, 20.0, ConfidenceInterval(13.0, 29.0))
@@ -36,7 +62,6 @@ class ResultExplanationServiceTest {
             assertTrue(report.checks.contains(ExplanationCheck.SAMPLE_WINDOW.description))
             assertEquals("판단 보류", service.explain(stats.copy(srm = SrmResult(SrmStatus.MISMATCH, "배정 비율 이상")),
                 progress, false).decision)
-            assertEquals("목표 이벤트 미설정", service.explain(stats.copy(goalEventName = null), null, false).decision)
         } finally {
             ai.close()
         }
@@ -60,8 +85,8 @@ class ResultExplanationServiceTest {
             }
         }
         server.start()
-        val ai = ExperimentAiClient(ResultAiProperties(apiKey = "test-key", model = "test-model",
-            endpoint = "http://127.0.0.1:${server.address.port}/chat/completions"))
+        val ai = ExperimentAiClient(ResultAiProperties(openai = ResultAiProperties.Connection("test-key", "test-model",
+            "http://127.0.0.1:${server.address.port}/chat/completions")))
         try {
             val service = ResultExplanationService(ResultExplanationModel(ai))
             val report = service.explain(stats, null, false)
@@ -133,8 +158,8 @@ class ResultExplanationServiceTest {
         server.start()
         val active = ResultAiProperties.Connection("test-key", "test-model", "http://127.0.0.1:${server.address.port}")
         val inactive = ResultAiProperties.Connection("other-provider-key", "other-provider-model", "http://127.0.0.1:1")
-        val ai = ExperimentAiClient(ResultAiProperties(provider = provider, apiKey = "legacy-key",
-            model = "legacy-model", endpoint = "http://127.0.0.1:1", anthropic = if (anthropic) active else inactive,
+        val ai = ExperimentAiClient(ResultAiProperties(provider = provider, openai = inactive,
+            anthropic = if (anthropic) active else inactive,
             gemini = if (anthropic) inactive else active))
         try {
             val service = ResultExplanationService(ResultExplanationModel(ai))
@@ -163,10 +188,21 @@ class ResultExplanationServiceTest {
     }
 
     @Test
+    fun `invalid provider or endpoint is reported consistently before a model call`() {
+        for (properties in listOf(ResultAiProperties(provider = "typo"), ResultAiProperties(openai = ResultAiProperties.Connection(apiKey = "key", endpoint = "/relative")))) {
+            val ai = ExperimentAiClient(properties)
+            assertEquals(AiAvailability.INVALID, ai.status.availability)
+            assertNull(ai.status.providerLabel)
+            val report = ResultExplanationService(ResultExplanationModel(ai)).explain(stats, null, false)
+            assertEquals(ExplanationSource.CONFIGURATION_ERROR, report.source)
+        }
+    }
+
+    @Test
     fun `changing the provider does not reuse a key configured for a different API`() {
-        val ai = ExperimentAiClient(ResultAiProperties(provider = "gemini", apiKey = "openai-key",
+        val ai = ExperimentAiClient(ResultAiProperties(provider = "gemini", openai = ResultAiProperties.Connection(apiKey = "openai-key"),
             anthropic = ResultAiProperties.Connection(apiKey = "anthropic-key")))
-        assertFalse(ai.configured)
+        assertFalse(ai.status.ready)
         assertEquals(ExplanationSource.LOCAL, ResultExplanationService(ResultExplanationModel(ai)).explain(stats, null, false).source)
     }
 }

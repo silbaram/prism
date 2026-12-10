@@ -23,7 +23,7 @@ class PrismClientTest {
     fun setup() {
         mockWebServer = MockWebServer()
         mockWebServer.start()
-        client = PrismClient(mockWebServer.url("/").toString().removeSuffix("/"), options = PrismClientOptions(evaluationMode = EvaluationMode.REMOTE))
+        client = PrismClient(mockWebServer.url("/").toString().removeSuffix("/"), options = PrismClientOptions(evaluationMode = EvaluationMode.REMOTE, apiKey = SDK_TEST_KEY))
     }
 
     @AfterEach
@@ -35,20 +35,20 @@ class PrismClientTest {
     @Test
     fun `ordinary remote assignment retains the registered strategy check`() {
         for (user in listOf("registry-user", "next-user")) {
-            mockWebServer.enqueue(MockResponse().setBody("""{"userId":"$user","experimentKey":"checkout","variant":"A","resultCode":"0000","resultMessage":"Success"}"""))
+            mockWebServer.enqueue(MockResponse().setBody("""{"userId":"$user","experimentKey":"checkout","variant":"A","remoteImpressionId":42,"resultCode":"0000","resultMessage":"Success"}"""))
         }
         assertEquals("A", client.assignSupported("registry-user", "checkout", setOf("A")).variant)
         assertEquals("A", client.assign("next-user", "checkout").variant)
         repeat(2) {
             val request = mockWebServer.takeRequest()
-            assertEquals("/v1/assign/supported", request.path)
+            assertEquals("/v1/assign", request.path)
             assertEquals(listOf("A"), jacksonObjectMapper().readTree(request.body.readUtf8())["supportedVariants"].map { it.asText() })
         }
     }
 
     @Test
     fun `empty remote registry blocks old exposures and normal assignment without HTTP writes`() {
-        mockWebServer.enqueue(MockResponse().setBody("""{"userId":"u","experimentKey":"checkout","variant":"A","resultCode":"0000","resultMessage":"Success"}"""))
+        mockWebServer.enqueue(MockResponse().setBody("""{"userId":"u","experimentKey":"checkout","variant":"A","remoteImpressionId":42,"resultCode":"0000","resultMessage":"Success"}"""))
         val previous = client.assign("u", "checkout")
         assertEquals("A", previous.variant)
         assertEquals(null, client.assignSupported("new-user", "checkout", emptySet()).variant)
@@ -59,10 +59,10 @@ class PrismClientTest {
     }
 
     @Test
-    fun `supported routes preserve strategy identity and never fall back to unsafe legacy routes`() {
+    fun `remote requests carry the registered strategies and preserve identity`() {
         client.close()
         client = PrismClient(mockWebServer.url("/").toString(), options = PrismClientOptions(
-            evaluationMode = EvaluationMode.REMOTE, apiKey = "prism-test-api-key-0123456789abcdef"))
+            evaluationMode = EvaluationMode.REMOTE, apiKey = SDK_TEST_KEY))
         val user = "User +&가"
         val key = "Checkout/&"
         val names = setOf("Control", "할인")
@@ -73,17 +73,58 @@ class PrismClientTest {
         val mapper = jacksonObjectMapper()
         val assign = mockWebServer.takeRequest()
         val conversion = mockWebServer.takeRequest()
-        assertEquals("/v1/assign/supported", assign.path)
-        assertEquals("/v1/conversions/supported", conversion.path)
+        assertEquals("/v1/assign", assign.path)
+        assertEquals("/v1/conversions", conversion.path)
         for (request in listOf(assign, conversion)) {
             assertEquals("POST", request.method)
-            assertEquals("prism-test-api-key-0123456789abcdef", request.getHeader("X-Prism-Api-Key"))
+            assertEquals(SDK_TEST_KEY, request.getHeader("X-Prism-Api-Key"))
             val body = mapper.readTree(request.body.readUtf8())
             assertEquals(user, body["userId"].asText())
             assertEquals(key, body["experimentKey"].asText())
             assertEquals(names, body["supportedVariants"].map { it.asText() }.toSet())
         }
         assertEquals(2, mockWebServer.requestCount)
+    }
+
+    @Test
+    fun `assignment copies and JSON round trips carry the exposure reference for each mode`() {
+        val mapper = jacksonObjectMapper()
+        val local = AssignmentResponse("u", "checkout", "A", "0000", "OK", "version", "local-event")
+        for (response in listOf(local, local.copy(exposureEventId = null, remoteImpressionId = 42))) {
+            val outcome = AssignmentOutcome.from(response)
+            val responseJson = mapper.writeValueAsBytes(response)
+            val outcomeJson = mapper.writeValueAsBytes(outcome)
+            assertEquals(response.remoteImpressionId != null, mapper.readTree(responseJson).has("remoteImpressionId"))
+            assertEquals(response.remoteImpressionId != null, mapper.readTree(outcomeJson).has("remoteImpressionId"))
+            assertEquals(response, mapper.readValue(responseJson, AssignmentResponse::class.java))
+            assertEquals(outcome.copy(), mapper.readValue(outcomeJson, AssignmentOutcome::class.java))
+        }
+    }
+
+    @Test
+    fun `exact remote tracking never falls back when either the reference or the endpoint is missing`() {
+        val sdk = PrismExperimentClient(client)
+        val responseWithoutReference = AssignmentResponse("u", "checkout", "A", "0000", "Success")
+        val mapper = jacksonObjectMapper()
+        mockWebServer.enqueue(MockResponse().setBody(mapper.writeValueAsString(responseWithoutReference)))
+        val invalid = sdk.assign("u", "checkout")
+        assertFalse(invalid.assigned)
+        assertFalse(sdk.track(invalid, "purchase"))
+        assertEquals(1, mockWebServer.requestCount)
+        mockWebServer.takeRequest()
+
+        mockWebServer.enqueue(MockResponse().setBody(mapper.writeValueAsString(responseWithoutReference.copy(remoteImpressionId = 42))))
+        val outcome = sdk.assignSupported("u", "checkout", setOf("A"))
+        mockWebServer.enqueue(MockResponse().setResponseCode(404))
+        assertFalse(sdk.track(outcome, "purchase"))
+        assertEquals("/v1/assign", mockWebServer.takeRequest().path)
+        val exact = mockWebServer.takeRequest()
+        assertEquals("/v1/conversions/exposure", exact.path)
+        val body = mapper.readTree(exact.body.readUtf8())
+        assertEquals(42L, body["impressionId"].longValue())
+        assertEquals("A", body["variant"].textValue())
+        assertEquals(listOf("A"), body["supportedVariants"].map { it.textValue() })
+        assertEquals(3, mockWebServer.requestCount)
     }
 
     @Test
@@ -95,6 +136,30 @@ class PrismClientTest {
             AssignmentResponse("u", "checkout", "B", "0000", "Success"))) {
             mockWebServer.enqueue(MockResponse().setBody(mapper.writeValueAsString(response)))
             assertEquals(SdkResponseCode.CLIENT_ERROR.code, client.assignSupported("u", "checkout", setOf("A")).resultCode)
+        }
+    }
+
+    @Test
+    fun `remote assignment and lookup require a positive exposure ID and matching identity and variant`() {
+        val valid = jacksonObjectMapper().createObjectNode().apply {
+            put("userId", "u"); put("experimentKey", "checkout"); put("variant", "A")
+            put("resultCode", "0000"); put("resultMessage", "Success"); put("remoteImpressionId", 42)
+        }
+        val invalid = listOf(
+            valid.deepCopy().apply { remove("remoteImpressionId") },
+            valid.deepCopy().putNull("remoteImpressionId"),
+            valid.deepCopy().put("remoteImpressionId", 0),
+            valid.deepCopy().put("remoteImpressionId", -1),
+            valid.deepCopy().put("remoteImpressionId", 1.5),
+            valid.deepCopy().put("variant", " "),
+            valid.deepCopy().put("variant", "B"),
+            valid.deepCopy().put("userId", "other"),
+            valid.deepCopy().put("experimentKey", "other")
+        )
+        for (body in invalid) {
+            repeat(2) { mockWebServer.enqueue(MockResponse().setBody(body.toString())) }
+            assertEquals(SdkResponseCode.CLIENT_ERROR.code, client.assignSupported("u", "checkout", setOf("A")).resultCode)
+            assertEquals(SdkResponseCode.CLIENT_ERROR.code, client.getAssignment("u", "checkout").resultCode)
         }
     }
 
@@ -118,7 +183,7 @@ class PrismClientTest {
     fun `remote timeout bounds delayed response bodies for assignments lookups and conversions`() {
         client.close()
         client = PrismClient(mockWebServer.url("/").toString(), Duration.ofMillis(100),
-            PrismClientOptions(evaluationMode = EvaluationMode.REMOTE))
+            PrismClientOptions(evaluationMode = EvaluationMode.REMOTE, apiKey = SDK_TEST_KEY))
         val worker = Executors.newSingleThreadExecutor()
         try {
             listOf<() -> Boolean>(
@@ -139,6 +204,7 @@ class PrismClientTest {
                 "userId": "user123",
                 "experimentKey": "exp-1",
                 "variant": "A",
+                "remoteImpressionId": 42,
                 "resultCode": "0000",
                 "resultMessage": "Success"
             }
@@ -155,8 +221,8 @@ class PrismClientTest {
         assertEquals("Success", response.resultMessage)
 
         val request = mockWebServer.takeRequest()
-        assertEquals("/v1/assign?userId=user123&experimentKey=exp-1", request.path)
-        assertEquals("GET", request.method)
+        assertEquals("/v1/assign", request.path)
+        assertEquals("POST", request.method)
     }
 
     @Test
@@ -259,12 +325,13 @@ class PrismClientTest {
 
     @Test
     fun `lookup uses read only endpoint and encodes identifiers`() {
-        mockWebServer.enqueue(MockResponse().setBody("""{"userId":"u +&","experimentKey":"e/&","variant":"A","resultCode":"0000","resultMessage":"Success"}"""))
+        mockWebServer.enqueue(MockResponse().setBody("""{"userId":"u +&","experimentKey":"e/&","variant":"A","remoteImpressionId":42,"resultCode":"0000","resultMessage":"Success"}"""))
         assertEquals("A", client.getAssignment("u +&", "e/&").variant)
         val request = mockWebServer.takeRequest()
         assertEquals("/v1/assignments", request.requestUrl!!.encodedPath)
         assertEquals("u +&", request.requestUrl!!.queryParameter("userId"))
         assertEquals("e/&", request.requestUrl!!.queryParameter("experimentKey"))
+        assertEquals("RECORDED", request.requestUrl!!.queryParameter("order"))
     }
 
 }

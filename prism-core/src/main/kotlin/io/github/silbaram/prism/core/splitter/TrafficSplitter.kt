@@ -3,7 +3,7 @@ package io.github.silbaram.prism.core.splitter
 import io.github.silbaram.prism.core.hashing.MurmurHash
 import io.github.silbaram.prism.core.model.Experiment
 import io.github.silbaram.prism.core.model.Variant
-import io.github.silbaram.prism.core.targeting.RuleEvaluator
+import io.github.silbaram.prism.core.targeting.JsonTargetingEvaluator
 import io.github.silbaram.prism.core.targeting.UserContext
 import io.github.silbaram.prism.core.targeting.TargetingEvaluator
 import kotlin.math.abs
@@ -76,7 +76,7 @@ object TrafficSplitter {
         userId: String,
         context: UserContext = UserContext(emptyMap()),
         now: java.time.Instant = java.time.Instant.now(),
-        targetingEvaluator: TargetingEvaluator = RuleEvaluator
+        targetingEvaluator: TargetingEvaluator = JsonTargetingEvaluator
     ): Variant? {
         require(experiment.variants.isNotEmpty()) { "Experiment must have at least one variant" }
         if (experiment.startsAt?.let { now < it } == true || experiment.endsAt?.let { now >= it } == true) return null

@@ -24,6 +24,5 @@ data class OutboxDiagnostics(
     val pendingCount: Long,
     val warehousePendingCount: Long,
     val deadLetterPendingCount: Long,
-    val oldestKnownPendingAgeSeconds: Long?,
-    val unknownAgeCount: Long
+    val oldestPendingAgeSeconds: Long?
 )

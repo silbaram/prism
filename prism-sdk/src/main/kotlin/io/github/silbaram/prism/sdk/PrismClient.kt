@@ -1,14 +1,15 @@
 package io.github.silbaram.prism.sdk
 
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import io.github.silbaram.prism.common.rest.ResponseCode
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
-import io.github.silbaram.prism.common.rest.dto.assign.SupportedAssignmentRequest
+import io.github.silbaram.prism.common.rest.dto.assign.AssignmentRequest
 import io.github.silbaram.prism.common.rest.dto.assign.validateSupportedVariants
 import io.github.silbaram.prism.common.rest.dto.conversion.ConversionRequest
 import io.github.silbaram.prism.common.rest.dto.conversion.ConversionResponse
-import io.github.silbaram.prism.common.rest.dto.conversion.SupportedConversionRequest
+import io.github.silbaram.prism.common.rest.dto.conversion.ExposureConversionRequest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import org.slf4j.LoggerFactory
@@ -18,13 +19,19 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.time.Instant
 import io.github.silbaram.prism.common.rest.dto.event.ExposureAnalysisContext
+import io.github.silbaram.prism.common.rest.dto.event.PageViewContext
+import io.github.silbaram.prism.common.rest.dto.qa.QaConversionRequest
+import io.github.silbaram.prism.common.rest.dto.qa.QaPreview
+import io.github.silbaram.prism.common.rest.dto.qa.QaPreviewRequest
+import java.net.http.HttpResponse
 
-/** Local evaluation by default. REMOTE retains the legacy synchronous HTTP contract. Close on shutdown. */
+/** Local evaluation by default. REMOTE persists assignments synchronously. Close on shutdown. */
 class PrismClient @JvmOverloads constructor(
     private val baseUrl: String,
     private val timeout: Duration = Duration.ofSeconds(5),
-    options: PrismClientOptions = PrismClientOptions()
+    options: PrismClientOptions
 ) : AutoCloseable {
     /** Convenient authenticated construction for Java consumers. */
     @JvmOverloads
@@ -33,6 +40,8 @@ class PrismClient @JvmOverloads constructor(
 
     private val client = HttpClient.newBuilder().connectTimeout(timeout).build()
     private val objectMapper = jacksonObjectMapper()
+    private val assignmentReader = objectMapper.readerFor(AssignmentResponse::class.java)
+        .without(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
     private val logger = LoggerFactory.getLogger(javaClass)
     private val apiKey = options.apiKey
     private val remoteClosed = AtomicBoolean()
@@ -49,8 +58,7 @@ class PrismClient @JvmOverloads constructor(
         if (available?.isEmpty() == true) return errorResponse(userId, experimentKey, "No common supported variants")
         return local?.assign(userId, experimentKey, attributes, analysis, available)
             ?: if (attributes.isNotEmpty() || analysis != null) errorResponse(userId, experimentKey, "Attributes require local evaluation")
-            else if (available == null) fetchAssignment("assign", userId, experimentKey)
-            else fetchSupportedAssignment(userId, experimentKey, available)
+            else requestAssignment(userId, experimentKey, available)
     }
 
     /** Register all available strategy names without reallocating users into the supported subset. */
@@ -74,22 +82,31 @@ class PrismClient @JvmOverloads constructor(
         errorResponse(userId, experimentKey, exception.javaClass.simpleName)
     }
 
-    private fun fetchSupportedAssignment(userId: String, experimentKey: String, available: Set<String>): AssignmentResponse = try {
-        val request = HttpRequest.newBuilder(URI.create("${baseUrl.trimEnd('/')}/v1/assign/supported"))
+    private fun requestAssignment(userId: String, experimentKey: String, available: Set<String>?): AssignmentResponse = try {
+        val request = HttpRequest.newBuilder(URI.create("${baseUrl.trimEnd('/')}/v1/assign"))
             .timeout(timeout).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(
-                SupportedAssignmentRequest(userId, experimentKey, available)))).build()
+                AssignmentRequest(userId, experimentKey, available))))
         val response = sendWithTimeout(client, request, timeout, apiKey)
-        if (response.statusCode() != 200) errorResponse(userId, experimentKey, "HTTP ${response.statusCode()}")
-        else objectMapper.readValue<AssignmentResponse>(response.body()).let { result ->
-            if (result.userId != userId || result.experimentKey != experimentKey ||
-                (result.variant != null && result.variant !in available))
-                errorResponse(userId, experimentKey, "Unsupported or mismatched assignment response")
-            else result
-        }
+        readAssignment(response, userId, experimentKey, available)
     } catch (exception: Exception) {
         if (exception is InterruptedException) Thread.currentThread().interrupt()
         errorResponse(userId, experimentKey, exception.javaClass.simpleName)
+    }
+
+    private fun readAssignment(response: HttpResponse<String>, userId: String, experimentKey: String,
+                               available: Set<String>?): AssignmentResponse {
+        if (response.statusCode() != 200) return errorResponse(userId, experimentKey, "HTTP ${response.statusCode()}")
+        val result = assignmentReader.readValue<AssignmentResponse>(response.body())
+        if (result.userId != userId || result.experimentKey != experimentKey ||
+            (available != null && result.variant != null && result.variant !in available)) {
+            return errorResponse(userId, experimentKey, "Unsupported or mismatched assignment response")
+        }
+        if (result.resultCode == ResponseCode.SUCCESS.code && (result.variant.isNullOrBlank() ||
+                (result.remoteImpressionId ?: 0) <= 0)) {
+            return errorResponse(userId, experimentKey, "Missing variant or invalid impression ID")
+        }
+        return result
     }
 
     /** Pure local evaluation. Call recordExposure only when the experience is actually shown. */
@@ -101,22 +118,57 @@ class PrismClient @JvmOverloads constructor(
     @JvmOverloads
     fun recordExposure(assignment: AssignmentResponse, analysis: ExposureAnalysisContext? = null): Boolean {
         val evaluation = local ?: return false
-        supportedVariants[assignment.experimentKey]?.let { available ->
-            if (assignment.variant?.let { it in available } != true ||
-                !evaluation.supportsVariants(assignment.experimentKey, available)) return false
-        }
+        if (!supportsLocalExposure(assignment)) return false
         return evaluation.recordExposure(assignment, analysis)
     }
     /** Evaluate a stable feature key in LOCAL mode. Supply the service's default values for each field. */
     @JvmOverloads
     fun evaluateFeature(userId: String, featureKey: String, defaults: Map<String, Any>,
                         attributes: Map<String, Any> = emptyMap()): FeatureEvaluation =
-        local?.evaluateFeature(userId, featureKey, defaults, attributes) ?: FeatureEvaluation(defaults, null)
+        local?.evaluateFeature(userId, featureKey, defaults, attributes, supportedVariants::get) ?: FeatureEvaluation(defaults, null)
 
     /** Call after rendering. Keep the returned reference for trackConversion. */
     @JvmOverloads
-    fun recordFeatureExposure(evaluation: FeatureEvaluation, analysis: ExposureAnalysisContext? = null): AssignmentResponse? =
-        local?.recordFeatureExposure(evaluation, analysis)
+    fun recordFeatureExposure(evaluation: FeatureEvaluation, analysis: ExposureAnalysisContext? = null): AssignmentResponse? {
+        val assignment = evaluation.assignment ?: return null
+        if (!supportsLocalExposure(assignment)) return null
+        return local?.recordFeatureExposure(evaluation, analysis)
+    }
+
+    private fun supportsLocalExposure(assignment: AssignmentResponse, available: Set<String>? = supportedVariants[assignment.experimentKey]): Boolean {
+        if (available == null) return true
+        return assignment.variant in available && local?.supportsVariants(assignment.experimentKey, available) == true
+    }
+
+    /** Resolve the registered QA variant for a draft or scheduled experiment, without recording an exposure. */
+    fun evaluateQa(userId: String, experimentKey: String): QaPreview? =
+        qaRequest("preview", QaPreviewRequest(userId, experimentKey)) { response ->
+            if (response.statusCode() != 200) return@qaRequest null
+            objectMapper.readValue<QaPreview>(response.body()).takeIf {
+                it.exposure.userId == userId && it.exposure.experimentKey == experimentKey
+            }
+        }
+
+    /** Record QA evidence after showing the previewed experience. Safe to retry with the same preview. */
+    fun recordQaExposure(preview: QaPreview): Boolean =
+        qaRequest("exposures", preview.exposure) { it.statusCode() == 204 } ?: false
+
+    /** Record the goal against this QA exposure after the tested action succeeds. */
+    fun trackQaConversion(preview: QaPreview, eventName: String): Boolean =
+        qaRequest("conversions", QaConversionRequest(preview.exposure.experimentKey, preview.exposure.id, eventName)) {
+            it.statusCode() == 204
+        } ?: false
+
+    private fun <T> qaRequest(path: String, payload: Any, read: (HttpResponse<String>) -> T): T? = try {
+        val request = HttpRequest.newBuilder(URI.create("${baseUrl.trimEnd('/')}/v1/qa/$path"))
+            .timeout(timeout).header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
+        read(sendWithTimeout(client, request, timeout, apiKey))
+    } catch (exception: Exception) {
+        if (exception is InterruptedException) Thread.currentThread().interrupt()
+        logger.warn("QA request failed: operation={}, error={}", path, exception.javaClass.simpleName)
+        null
+    }
 
     fun refreshConfig(): Boolean = local?.refreshConfig() ?: false
     fun isInHoldout(userId: String): Boolean? = local?.isInHoldout(userId)
@@ -144,21 +196,17 @@ class PrismClient @JvmOverloads constructor(
     /** Looks up a prior exposure without assigning or recording a new exposure. */
     @JvmOverloads
     fun getAssignment(userId: String, experimentKey: String, exposureCacheTtl: Duration = Duration.ofSeconds(30)): AssignmentResponse =
-        local?.getAssignment(userId, experimentKey, exposureCacheTtl) ?: fetchAssignment("assignments", userId, experimentKey)
+        local?.getAssignment(userId, experimentKey, exposureCacheTtl) ?: lookupAssignment(userId, experimentKey)
 
-    private fun fetchAssignment(path: String, userId: String, experimentKey: String): AssignmentResponse {
+    private fun lookupAssignment(userId: String, experimentKey: String): AssignmentResponse {
         return try {
             val encodedUserId = URLEncoder.encode(userId, StandardCharsets.UTF_8)
             val encodedKey = URLEncoder.encode(experimentKey, StandardCharsets.UTF_8)
             val request = HttpRequest.newBuilder()
-                .uri(URI.create("${baseUrl.trimEnd('/')}/v1/$path?userId=$encodedUserId&experimentKey=$encodedKey"))
-                .GET().timeout(timeout).build()
+                .uri(URI.create("${baseUrl.trimEnd('/')}/v1/assignments?userId=$encodedUserId&experimentKey=$encodedKey&order=RECORDED"))
+                .GET().timeout(timeout)
             val response = sendWithTimeout(client, request, timeout, apiKey)
-            if (response.statusCode() == 200) {
-                objectMapper.readValue<AssignmentResponse>(response.body())
-            } else {
-                errorResponse(userId, experimentKey, "HTTP ${response.statusCode()}")
-            }
+            readAssignment(response, userId, experimentKey, supportedVariants[experimentKey])
         } catch (exception: Exception) {
             if (exception is InterruptedException) Thread.currentThread().interrupt()
             errorResponse(userId, experimentKey, exception.javaClass.simpleName)
@@ -167,31 +215,43 @@ class PrismClient @JvmOverloads constructor(
 
     /** Local: true means queued against a prior local exposure. Remote: true means server accepted. */
     fun trackConversion(assignment: AssignmentResponse, eventName: String): Boolean {
-        if (local != null && !supportsLocalConversion(assignment.experimentKey)) return false
-        return local?.trackConversion(assignment, eventName, supportedVariants[assignment.experimentKey])
-            ?: (assignment.resultCode == ResponseCode.SUCCESS.code && !assignment.variant.isNullOrBlank() &&
-                trackConversion(assignment.userId, assignment.experimentKey, eventName))
+        val available = supportedVariants[assignment.experimentKey]
+        if (local != null) return supportsLocalExposure(assignment, available) && local.trackConversion(assignment, eventName, available)
+        val variant = assignment.variant ?: return false
+        val id = assignment.remoteImpressionId ?: return false
+        if (id <= 0 || variant.isBlank() || assignment.resultCode != ResponseCode.SUCCESS.code ||
+            (available != null && variant !in available)) return false
+        val payload = ExposureConversionRequest(assignment.userId, assignment.experimentKey, eventName, id, variant, available)
+        return sendConversion("conversions/exposure", payload, assignment.userId, assignment.experimentKey, eventName)
     }
+
+    /** Queue a viewed route against an actual LOCAL experiment exposure. */
+    @JvmOverloads
+    fun trackPageView(assignment: AssignmentResponse, page: PageViewContext, occurredAt: Instant = Instant.now()): Boolean =
+        supportsLocalTracking(assignment.experimentKey) &&
+            (local?.trackPageView(assignment, page, occurredAt, supportedVariants[assignment.experimentKey]) ?: false)
 
     /** Tracks against the most recent known exposure, refreshing it after exposureCacheTtl. */
     @JvmOverloads
     fun trackConversion(userId: String, experimentKey: String, eventName: String,
                         exposureCacheTtl: Duration = Duration.ofSeconds(30)): Boolean {
         local?.let {
-            if (!supportsLocalConversion(experimentKey)) return false
+            if (!supportsLocalTracking(experimentKey)) return false
             return it.trackConversion(userId, experimentKey, eventName, exposureCacheTtl, supportedVariants[experimentKey])
         }
+        val available = supportedVariants[experimentKey]
+        if (available?.isEmpty() == true) return false
+        val payload = ConversionRequest(experimentKey, userId, eventName, available)
+        return sendConversion("conversions", payload, userId, experimentKey, eventName)
+    }
+
+    private fun sendConversion(path: String, payload: Any, userId: String, experimentKey: String, eventName: String): Boolean {
         return try {
-            val available = supportedVariants[experimentKey]
-            if (available?.isEmpty() == true) return false
-            val payload = if (available == null) ConversionRequest(experimentKey = experimentKey, userId = userId, eventName = eventName)
-                else SupportedConversionRequest(userId, experimentKey, eventName, available)
-            val path = if (available == null) "conversions" else "conversions/supported"
             val request = HttpRequest.newBuilder()
                 .uri(URI.create("${baseUrl.trimEnd('/')}/v1/$path"))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
-                .timeout(timeout).build()
+                .timeout(timeout)
             val response = sendWithTimeout(client, request, timeout, apiKey)
             val accepted = response.statusCode() == 200 &&
                 objectMapper.readValue<ConversionResponse>(response.body()).resultCode == ResponseCode.SUCCESS.code
@@ -206,7 +266,7 @@ class PrismClient @JvmOverloads constructor(
         }
     }
 
-    private fun supportsLocalConversion(experimentKey: String): Boolean = supportedVariants[experimentKey]?.let {
+    private fun supportsLocalTracking(experimentKey: String): Boolean = supportedVariants[experimentKey]?.let {
         local?.supportsVariants(experimentKey, it) == true
     } ?: true
 

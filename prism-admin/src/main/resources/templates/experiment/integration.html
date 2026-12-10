@@ -7,12 +7,13 @@
         <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}(id=${experiment.id})}">실험 상세</a>
     </div>
     <p>Spring Boot 4 · JDK 21 기준입니다. SDK는 애플리케이션에서 공유하고 사용자 ID는 모든 단계에서 동일하게 전달합니다.</p>
-    <p th:if="${experiment.status.name() != 'ACTIVE'}" class="alert alert-info">현재 실험은 ACTIVE 상태가 아닙니다. 새로운 노출을 확인하려면 개발 환경에서 실험을 활성화하고 설정이 동기화될 때까지 기다리세요.</p>
+    <p th:if="${qaExample != null}" class="alert alert-info">현재 상태에서 <a href="#qa-preview">실험 시작 전 QA</a>를 실행할 수 있습니다.</p>
+    <p th:if="${qaExample == null and experiment.status.name() != 'ACTIVE'}" class="alert alert-info">현재 실험은 ACTIVE 상태가 아닙니다. 새로운 노출을 확인하려면 개발 환경에서 실험을 활성화하고 설정이 동기화될 때까지 기다리세요.</p>
     <section class="card p-3 mb-3">
         <h3>1. 의존성과 연결 설정</h3>
         <p>SDK와 스타터 아티팩트를 사용하는 Maven 저장소에 먼저 게시해야 합니다. 공개 저장소에 이 버전이 게시되어 있다고 가정하지 않습니다.
             로컬 개발에서는 Prism 저장소에서 다음 명령을 실행하세요.</p>
-        <pre class="border p-2"><code>./gradlew :prism-common:publishToMavenLocal :prism-core:publishToMavenLocal :prism-sdk:publishToMavenLocal :prism-spring-boot-starter:publishToMavenLocal</code></pre>
+        <pre class="border p-2"><code>./gradlew publishSdkToMavenLocal</code></pre>
         <p>소비 애플리케이션의 <code>build.gradle.kts</code>에 추가합니다. 사내 저장소를 사용하면 <code>mavenLocal()</code>을 해당 저장소 설정으로 바꾸세요.</p>
         <pre class="border p-2"><code th:text="${'repositories { mavenLocal(); mavenCentral() }' + '&#10;' + 'dependencies {' + '&#10;' + '    implementation(&quot;io.github.silbaram.prism:prism-spring-boot-starter:' + sdkVersion + '&quot;)' + '&#10;' + '}'}"></code></pre>
         <p><code>application.yml</code>에 연결할 API 주소와 키를 환경 변수로 전달합니다. API 서버가 허용하는 키를 사용하세요.</p>
@@ -21,6 +22,13 @@
     url: ${PRISM_API_URL}
     api-key: ${PRISM_CLIENT_API_KEY}
     evaluation-mode: LOCAL</code></pre>
+    </section>
+    <section th:if="${qaExample != null}" id="qa-preview" class="card p-3 mb-3">
+        <h3>실험 시작 전 QA</h3>
+        <p>QA 배정에 등록한 사용자 ID로 검증 환경에서 호출하세요. 서비스가 사용하는 서버 SDK의 <code>PrismClient</code>를 사용합니다.</p>
+        <p>QA 경험을 표시한 뒤 노출을 기록하고, 목표 행동이 성공하면 같은 QA 참조로 전환을 기록하세요.</p>
+        <pre class="border p-2"><code th:text="${qaExample}"></code></pre>
+        <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">실험 시작 전 점검으로 이동</a>
     </section>
     <section class="card p-3 mb-3">
         <h3>2. 실험과 이벤트 코드</h3>
@@ -42,7 +50,7 @@
         </div>
         <ul th:if="${experiment.featureKey != null}">
             <li><code>prepare()</code>로 받은 값을 사용해 화면을 표시한 뒤 <code>exposed()</code>를 호출합니다.</li>
-            <li>실제로 배정된 실험이 없으면 서비스 기본값이 사용됩니다.</li>
+            <li>배정된 실험이 없으면 기능 키에 채택된 운영값을 사용합니다. 운영값이 없거나 설정 항목과 자료형이 맞지 않으면 서비스 기본값을 사용합니다.</li>
             <li>업무 처리 성공과 트랜잭션 커밋 뒤 <code>recordEvent()</code>에 원래 노출 참조를 넘기세요. 실제 수집은 배치 전송 후 확인합니다.</li>
         </ul>
         <ul th:if="${experiment.featureKey == null}">
@@ -64,6 +72,23 @@
         </div>
         <p class="mt-3 mb-0">순서형 퍼널은 제한 시간이 끝나지 않은 사용자를 관측 중으로 분리합니다. 카탈로그 등록이나 코드 복사만으로 데이터가 만들어지지는 않습니다.</p>
         <p class="mt-2 mb-0">사용자 여정에서 SDK에 전달한 사용자 ID로 실제 기록을 확인하세요. 구매 전 경로를 보려면 중간 행동·실패·재시도도 같은 사용자 ID로 기록해야 합니다.</p>
+    </section>
+    <section id="session-tracking" class="card p-3 mb-3">
+        <h3>세션 경로 수집</h3>
+        <p>페이지를 실제로 보여준 뒤 기존 LOCAL 노출 참조로 페이지뷰를 기록합니다. 방문마다 분석용 UUID를 만들고, 같은 방문에서는 같은 UUID를 사용하세요.</p>
+        <pre class="border p-2"><code>import io.github.silbaram.prism.common.rest.dto.event.PageViewContext
+
+prism.trackPageView(exposure, PageViewContext(
+    sessionId = analyticsSessionId,
+    path = "/checkout",
+    entryPath = "/products",
+    referrerHost = "search.example",
+    utmSource = "search",
+    utmMedium = "cpc"
+))</code></pre>
+        <p><code>AssignmentOutcome</code>을 반환하는 서비스에서는 <code>PrismExperimentClient.trackPageView(outcome, page)</code>를 사용합니다. 로그인 세션 키와 전체 URL 대신 분석용 ID, 경로 템플릿, 참조 호스트만 전달하세요.</p>
+        <p>페이지 이동을 나중에 전송할 때는 <code>trackPageView(exposure, page, occurredAt)</code>에 실제 표시 시각을 <code>java.time.Instant</code>로 전달하세요.</p>
+        <a th:href="@{/admin/experiments/{id}/journeys/sessions(id=${experiment.id})}">세션 경로 분석 보기</a>
     </section>
     <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
     <script th:src="@{/js/copy-code.js}" defer></script>

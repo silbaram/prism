@@ -1,11 +1,14 @@
 package io.github.silbaram.prism.sdk
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.github.benmanes.caffeine.cache.Caffeine
 import io.github.silbaram.prism.common.rest.ResponseCode
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import org.slf4j.LoggerFactory
 import java.time.Duration
+import java.time.Instant
 import io.github.silbaram.prism.common.rest.dto.event.ExposureAnalysisContext
+import io.github.silbaram.prism.common.rest.dto.event.PageViewContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 
@@ -89,11 +92,17 @@ class PrismExperimentClient @JvmOverloads constructor(
         null
     }
 
-    /** Local mode preserves this outcome's exposure ID, including after reassignments or across instances. */
+    /** Tracks the exposure returned by this assignment, including after a reassignment. */
     fun track(outcome: AssignmentOutcome, eventName: String): Boolean = trackSafely(outcome) {
-        prismClient.trackConversion(AssignmentResponse(outcome.userId, outcome.experimentKey, outcome.variant,
-            outcome.resultCode, outcome.resultMessage, outcome.configVersion, outcome.exposureEventId), eventName)
+        prismClient.trackConversion(outcome.toResponse(), eventName)
     }
+
+    @JvmOverloads
+    fun trackPageView(outcome: AssignmentOutcome, page: PageViewContext, occurredAt: Instant = Instant.now()): Boolean =
+        outcome.assigned && prismClient.trackPageView(outcome.toResponse(), page, occurredAt)
+
+    private fun AssignmentOutcome.toResponse() =
+        AssignmentResponse(userId, experimentKey, variant, resultCode, resultMessage, configVersion, exposureEventId, remoteImpressionId)
 
     private fun trackSafely(outcome: AssignmentOutcome, send: () -> Boolean): Boolean {
         if (!outcome.assigned || outcome.variant.isNullOrBlank() || outcome.resultCode != ResponseCode.SUCCESS.code) return false
@@ -141,7 +150,9 @@ data class AssignmentOutcome @JvmOverloads constructor(
     val resultCode: String,
     val resultMessage: String,
     val configVersion: String? = null,
-    val exposureEventId: String? = null
+    val exposureEventId: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val remoteImpressionId: Long? = null
 ) {
     companion object {
         /**
@@ -158,7 +169,8 @@ data class AssignmentOutcome @JvmOverloads constructor(
                 resultCode = response.resultCode,
                 resultMessage = response.resultMessage,
                 configVersion = response.configVersion,
-                exposureEventId = response.exposureEventId
+                exposureEventId = response.exposureEventId,
+                remoteImpressionId = response.remoteImpressionId
             )
         }
 

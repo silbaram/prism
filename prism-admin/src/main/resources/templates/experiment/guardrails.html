@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#guardrail-page})}">
+<main id="guardrail-page" class="prism-form-page">
+    <a class="prism-back" th:href="@{/admin/experiments/{id}(id=${experiment.id})}">← 실험 상세</a>
+    <header class="prism-page-head"><div><h2>가드레일 감시</h2><p th:text="${experiment.key}"></p></div>
+        <span th:replace="~{layout/status :: badge(${experiment.status})}"></span></header>
+    <p th:if="${notice}" class="alert alert-success" role="status" th:text="${notice}"></p>
+    <section class="prism-panel mb-3" aria-labelledby="guardrail-alerts">
+        <header class="prism-panel-head"><h3 id="guardrail-alerts">악화 알림</h3></header>
+        <p th:if="${alerts.empty}" class="prism-panel-body">기록된 악화 알림이 없습니다.</p>
+        <article th:each="alert : ${alerts}" class="prism-panel-body border-bottom" th:id="${'alert-' + alert.id}">
+            <h4 class="h6"><span th:text="${alert.rule.eventName}"></span> · <span th:text="${alert.variant}"></span>
+                <span class="badge" th:classappend="${alert.closedAt == null ? 'bg-danger' : 'bg-secondary'}"
+                      th:text="${alert.closeReason ?: '악화 감지'}"></span></h4>
+            <p class="mb-1"><span th:text="${alert.controlVariant + ' (대조군)'}"></span>
+                <strong th:text="${#numbers.formatDecimal(100.0 * alert.controlUsers / alert.controlExposed,1,2) + '%'}"></strong>
+                <span th:text="${'(' + alert.controlUsers + '/' + alert.controlExposed + '명)'}"></span> ·
+                <span th:text="${alert.variant}"></span>
+                <strong th:text="${#numbers.formatDecimal(100.0 * alert.variantUsers / alert.variantExposed,1,2) + '%'}"></strong>
+                <span th:text="${'(' + alert.variantUsers + '/' + alert.variantExposed + '명)'}"></span></p>
+            <p class="small mb-2">감지 시각 <time th:text="${#temporals.format(alert.openedAt,'yyyy-MM-dd HH:mm:ss') + ' UTC'}"></time> ·
+                허용 폭 <span th:text="${alert.thresholdPoints + '%p'}"></span> ·
+                담당자 <span th:text="${alert.recipient}"></span> ·
+                <span th:text="${alert.deliveredAt != null ? '웹훅 전달 완료' : (alert.attempts > 0 ? '전달 재시도 대기' : '전달 대기')}"></span></p>
+            <form th:if="${canManageExperiments and alert.closedAt == null and experiment.status.name() == 'ACTIVE'}"
+                  method="post" th:action="@{/admin/experiments/{id}/guardrails/alerts/{alert}/pause(id=${experiment.id},alert=${alert.id})}">
+                <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
+                <button class="btn btn-outline-danger" type="submit">이 실험 일시중지</button>
+            </form>
+        </article>
+    </section>
+    <section class="prism-panel mb-3" aria-labelledby="guardrail-settings">
+        <header class="prism-panel-head"><h3 id="guardrail-settings">이벤트별 감시 기준</h3></header>
+        <div class="prism-panel-body">
+            <p th:if="${events.empty}">실험 설정에서 결제 실패처럼 증가하면 문제인 가드레일 이벤트를 등록하세요.</p>
+            <nav th:unless="${events.empty}" aria-label="감시 이벤트 선택" class="d-flex flex-wrap gap-2 mb-3">
+                <a th:each="name : ${events}" class="btn btn-sm" th:classappend="${name == selected ? 'btn-primary' : 'btn-outline-secondary'}"
+                   th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id},event=${name})}" th:text="${name}"></a>
+            </nav>
+            <th:block th:if="${selected != null}">
+                <p><strong th:text="${rule?.enabled == true ? '감시 사용' : '감시 꺼짐'}"></strong> ·
+                    <span>진행 중인 실험에서 변형과 대조군이 각각 최소 표본을 채우고 이벤트 발생률 차이가 허용 폭 이상이면 담당자에게 알립니다.</span></p>
+                <p th:unless="${webhookConfigured}" class="alert alert-warning">담당자 웹훅이 연결되지 않았습니다. 알림은 이 화면에 기록되며 웹훅 연결 후 전송됩니다.</p>
+                <form th:if="${canManageExperiments and experiment.status.name() != 'ENDED'}" method="post"
+                      th:action="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">
+                    <input type="hidden" name="eventName" th:value="${selected}">
+                    <input type="hidden" name="version" th:value="${rule?.version ?: -1}">
+                    <div class="row g-3">
+                        <div class="col-md-6"><label class="form-label" for="control">대조군</label>
+                            <select class="form-select" id="control" name="controlVariant" required>
+                                <option value="">선택하세요</option>
+                                <option th:if="${missingControl != null}" th:value="${missingControl}" th:text="${missingControl + ' (배정 중단)'}" selected></option>
+                                <option th:each="name : ${variants}" th:value="${name}" th:text="${name}" th:selected="${name == rule?.controlVariant}"></option>
+                            </select></div>
+                        <div class="col-md-6"><label class="form-label" for="recipient" th:text="${slack ? '알림 담당자 Slack 멤버 ID' : '알림 담당자 식별자'}">알림 담당자 식별자</label>
+                            <input class="form-control" id="recipient" name="recipient" th:value="${rule?.recipient}" maxlength="120" required th:placeholder="${slack ? 'U0123456789' : 'payments-oncall'}"></div>
+                        <div class="col-md-6"><label class="form-label" for="sample">변형별 최소 노출 사용자 수</label>
+                            <input class="form-control" id="sample" type="number" name="minimumUsers" min="1" step="1" th:value="${rule?.minimumUsers}" required></div>
+                        <div class="col-md-6"><label class="form-label" for="threshold">허용 악화 폭 (%p)</label>
+                            <input class="form-control" id="threshold" type="number" name="thresholdPoints" min="0.01" max="100" step="0.01" th:value="${rule?.thresholdPoints}" required></div>
+                    </div>
+                    <label class="my-3 d-block"><input type="checkbox" name="enabled" value="true" th:checked="${rule == null or rule.enabled}"> 감시 사용</label>
+                    <button class="btn btn-primary" type="submit">감시 기준 저장</button>
+                </form>
+                <p th:if="${rule != null and (!canManageExperiments or experiment.status.name() == 'ENDED')}"
+                   th:text="${'대조군 ' + rule.controlVariant + ' · 변형별 최소 ' + rule.minimumUsers + '명 · 허용 폭 ' + rule.thresholdPoints + '%p · 담당자 ' + rule.recipient}"></p>
+                <table class="table mt-3"><caption>선택한 이벤트의 누적 발생률</caption>
+                    <thead><tr><th>변형</th><th>노출 사용자</th><th>발생 사용자</th><th>발생률</th></tr></thead>
+                    <tbody><tr th:each="metric : ${metrics}"><th th:text="${metric.variant}"></th><td th:text="${metric.exposedUsers}"></td>
+                        <td th:text="${metric.users}"></td><td th:text="${metric.cvr == null ? '—' : #numbers.formatDecimal(metric.cvr,1,2) + '%'}"></td></tr></tbody>
+                </table>
+            </th:block>
+        </div>
+    </section>
+</main>
+</html>

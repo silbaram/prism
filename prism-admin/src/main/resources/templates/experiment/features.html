@@ -43,7 +43,11 @@
         <div th:each="feature : ${features}" class="prism-panel-body border-bottom">
             <details>
                 <summary><code th:text="${feature.key}"></code> <span th:text="${feature.description}"></span></summary>
-                <pre class="mt-2 mb-0"><code th:text="${feature.parametersJson}"></code></pre>
+                <p class="mt-2 mb-1">현재 운영값 <code class="text-break" th:text="${feature.liveSettingsJson ?: '서비스 기본값'}"></code>
+                    <a th:if="${feature.liveExperimentId != null}" th:href="@{/admin/experiments/{id}(id=${feature.liveExperimentId})} + '#feature-release'">적용한 실험 보기</a>
+                </p>
+                <p class="mb-1">설정 항목 정의</p>
+                <pre class="mb-0"><code th:text="${feature.parametersJson}"></code></pre>
             </details>
         </div>
     </section>

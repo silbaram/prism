@@ -20,20 +20,18 @@ class AnalyticsService(
 ) {
     fun getExperimentStats(experimentKey: String): ExperimentStats {
         val experiment = requireNotNull(experimentRepository.findByKey(experimentKey)) { "Experiment not found: $experimentKey" }
-        val goal = experiment.goalEventName?.takeIf { it.isNotBlank() }
+        val goal = experiment.goalEventName
         val impressions = impressionRepository.countImpressionsByVariant(experimentKey)
             .associate { (it[0] as String) to (it[1] as Long) }
-        val conversions = goal?.let { event ->
-            conversionRepository.countConversionsByVariant(experimentKey, event)
-                .associate { (it[0] as String) to (it[1] as Long) }
-        }.orEmpty()
+        val conversions = conversionRepository.countConversionsByVariant(experimentKey, goal)
+            .associate { (it[0] as String) to (it[1] as Long) }
         val variants = (experiment.variants.map { it.name } + impressions.keys + conversions.keys).distinct()
         val stats = variants.map { variant ->
             val exposed = impressions[variant] ?: 0L
-            val converted = if (goal == null) null else conversions[variant] ?: 0L
+            val converted = conversions[variant] ?: 0L
             VariantStats(variant, exposed, converted,
-                if (exposed > 0 && converted != null) converted.toDouble() / exposed * 100 else null,
-                if (exposed > 0 && converted != null) wilsonInterval(converted, exposed) else null)
+                if (exposed > 0) converted.toDouble() / exposed * 100 else null,
+                if (exposed > 0) wilsonInterval(converted, exposed) else null)
         }
         val srm = sampleRatioMismatch(experiment.variants.map { it.name to it.weight }, impressions,
             impressionRepository.countExposedUsers(experimentKey))
@@ -50,7 +48,7 @@ class AnalyticsService(
         val observed = conversionRepository.eventMetrics(experimentKey, eventName)
         val indexed = observed.associateBy { it.eventName to it.variant }
         val names = if (eventName != null) listOf(eventName) else
-            (listOfNotNull(experiment.goalEventName?.takeIf(String::isNotBlank)) + experiment.guardrailEventNames + observed.map { it.eventName }).distinct().sorted()
+            (listOf(experiment.goalEventName) + experiment.guardrailEventNames + observed.map { it.eventName }).distinct().sorted()
         val variants = (experiment.variants.map { it.name } + exposed.keys + observed.map { it.variant }).distinct()
         return names.flatMap { name ->
             val kind = when (name) {
@@ -86,9 +84,9 @@ internal fun wilsonInterval(successes: Long, trials: Long): ConfidenceInterval {
         (center + margin).coerceAtMost(1.0) * 100)
 }
 
-data class ExperimentStats(val experimentKey: String, val goalEventName: String?, val stats: List<VariantStats>,
+data class ExperimentStats(val experimentKey: String, val goalEventName: String, val stats: List<VariantStats>,
     val srm: SrmResult, val comparison: GroupComparison)
-data class VariantStats(val variant: String, val impressions: Long, val conversions: Long?,
+data class VariantStats(val variant: String, val impressions: Long, val conversions: Long,
     val cvr: Double?, val confidenceInterval: ConfidenceInterval?)
 data class ConfidenceInterval(val lower: Double, val upper: Double)
 data class EventStats(val eventName: String, val variant: String, val users: Long, val events: Long, val kind: String,

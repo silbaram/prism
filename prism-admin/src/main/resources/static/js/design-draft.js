@@ -35,6 +35,7 @@
 
     const sourceMessages = {
         AI_ASSISTED: 'AI가 작성한 초안입니다.',
+        CONFIGURATION_ERROR: '서버의 AI 제공자와 API 주소를 확인하세요. 이벤트 후보는 직접 선택할 수 있습니다.',
         MODEL_UNAVAILABLE: 'AI 초안을 준비하지 못했습니다. 아이디어와 카탈로그 후보로 계속할 수 있습니다.',
         LOCAL: '카탈로그에서 목표 이벤트를 선택할 수 있습니다.'
     };
@@ -227,7 +228,7 @@
                     ? next.message : '초안 요청을 처리할 수 없습니다. 다시 시도하세요.', 'error');
                 return;
             }
-            setStatus(sourceMessages[next.source], next.source === 'MODEL_UNAVAILABLE' ? 'caution' : 'ready');
+            setStatus(sourceMessages[next.source], ['CONFIGURATION_ERROR', 'MODEL_UNAVAILABLE'].includes(next.source) ? 'caution' : 'ready');
             showDraft(next, submitted);
         } catch {
             setStatus('초안을 불러오지 못했습니다. 다시 시도하세요.', 'error');
@@ -284,6 +285,7 @@
         }
         if (selectedGuards.length) {
             experimentGuards.value = [...guardrailNames].join('\n');
+            experimentGuards.closest('details').open = true;
             appliedItems.push(`가드레일 ${selectedGuards.join(', ')}`);
             guards.querySelectorAll('input:checked').forEach(input => { input.checked = false; });
         }

@@ -7,6 +7,7 @@ import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentAiClient
+import io.github.silbaram.prism.admin.service.ExperimentPreflightService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.ResultExplanationService
@@ -16,6 +17,7 @@ import io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto
 import io.github.silbaram.prism.admin.service.dto.TargetingRuleDto
 import io.github.silbaram.prism.admin.service.dto.VariantDto
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ReleaseDecision
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
@@ -38,11 +40,12 @@ class AdminExperimentController(
     private val sampleProgress: SampleProgressService,
     private val resultExplanation: ResultExplanationService,
     private val ai: ExperimentAiClient,
-    private val features: FeatureDefinitionService
+    private val features: FeatureDefinitionService,
+    private val preflight: ExperimentPreflightService
 ) {
 
-    @ModelAttribute("aiProvider")
-    fun aiProvider(): String = ai.providerLabel.orEmpty().takeIf { ai.configured }.orEmpty()
+    @ModelAttribute("aiStatus")
+    fun aiStatus() = ai.status
 
     @ModelAttribute("listContext")
     fun listContext(request: HttpServletRequest): ExperimentListContext = ExperimentListContext(
@@ -82,20 +85,23 @@ class AdminExperimentController(
         return ModelAndView("error/status", mapOf("errorStatus" to 400, "errorMessage" to message), HttpStatus.BAD_REQUEST)
     }
 
-    private fun formError(request: HttpServletRequest, messages: List<String>): ModelAndView {
+    private fun formError(request: HttpServletRequest, messages: List<String>, status: HttpStatus = HttpStatus.BAD_REQUEST): ModelAndView {
         val id = Regex("/admin/experiments/([0-9]+)").matchEntire(request.servletPath)?.groupValues?.get(1)?.toLongOrNull()
-        val entity = try { id?.let(experimentService::getExperimentById) ?: ExperimentEntity(key = "", description = "") }
+        val entity = try { id?.let(experimentService::getExperimentById) }
         catch (_: io.github.silbaram.prism.admin.exception.ExperimentNotFoundException) {
             return ModelAndView("error/status", mapOf("errorStatus" to 404, "errorMessage" to "실험을 찾을 수 없습니다."), HttpStatus.NOT_FOUND)
         }
         val input = request.parameterMap.mapValues { it.value.firstOrNull().orEmpty() }
         return ModelAndView("experiment/form", mapOf("experiment" to formView(entity, input), "formErrors" to messages,
-            "listContext" to listContext(request), "aiProvider" to aiProvider(),
-            "featureDefinitions" to features.list(), "sampleDesignRequested" to (input["next"] == "sample-design")), HttpStatus.BAD_REQUEST)
+            "listContext" to listContext(request), "aiStatus" to aiStatus(),
+            "featureDefinitions" to features.list(), "sampleDesignRequested" to (input["next"] == "sample-design")), status)
     }
 
-    private fun formView(entity: ExperimentEntity, input: Map<String, String>? = null) = ExperimentFormView.from(
-        entity, entity.id?.let(experimentService::isConfigurationLocked) ?: false, input)
+    private fun formView(entity: ExperimentEntity? = null, input: Map<String, String>? = null) = ExperimentFormView.from(
+        entity, entity?.id?.let(experimentService::isConfigurationLocked) ?: false, input)
+
+    private fun ExperimentFormDto.submittedRules() = targetingRules.filter { it.expression.isNotBlank() }
+        .map { TargetingRuleDto(it.expression) }
 
     private fun bindingErrors(result: BindingResult) = result.allErrors.map {
         if (it is org.springframework.validation.FieldError && it.isBindingFailure) "입력 형식을 확인하세요: ${it.field}"
@@ -140,7 +146,7 @@ class AdminExperimentController(
     // 2. 실험 생성 폼 페이지
     @GetMapping("/new")
     fun createForm(model: Model): String {
-        model.addAttribute("experiment", formView(ExperimentEntity(key = "", description = "")))
+        model.addAttribute("experiment", formView())
         model.addAttribute("featureDefinitions", features.list())
         return "experiment/form"
     }
@@ -160,7 +166,7 @@ class AdminExperimentController(
             description = form.description,
             goalEventName = form.goalEventName,
             variants = form.variants.map { VariantDto(it.name, it.weight, it.settingsJson) },
-            targetingRules = form.targetingRules.map { TargetingRuleDto(it.expression) },
+            targetingRules = form.submittedRules(),
             trafficAllocation = form.trafficAllocation,
             startsAt = parseTime(form.startsAt), endsAt = parseTime(form.endsAt),
             guardrailEventNames = form.guardrailEvents.lines().filter(String::isNotBlank).toSet(),
@@ -186,7 +192,7 @@ class AdminExperimentController(
 
     // 5. 실험 수정 처리
     @PostMapping("/{id}")
-    fun update(@PathVariable id: Long, @Valid @ModelAttribute form: ExperimentFormDto,
+    fun update(@PathVariable id: Long, @RequestParam editVersion: Long, @Valid @ModelAttribute form: ExperimentFormDto,
                binding: BindingResult, request: HttpServletRequest, redirect: RedirectAttributes): ModelAndView {
         if (binding.hasErrors()) return formError(request, bindingErrors(binding))
         val updateDto = ExperimentUpdateDto(
@@ -195,14 +201,18 @@ class AdminExperimentController(
             goalEventName = form.goalEventName,
             status = form.status,
             variants = form.variants.map { VariantDto(it.name, it.weight, it.settingsJson) },
-            targetingRules = form.targetingRules.map { TargetingRuleDto(it.expression) },
+            targetingRules = form.submittedRules(),
             trafficAllocation = form.trafficAllocation,
             startsAt = parseTime(form.startsAt), endsAt = parseTime(form.endsAt),
             guardrailEventNames = form.guardrailEvents.lines().filter(String::isNotBlank).toSet(),
             layerKey = form.layerKey.takeIf { it.isNotBlank() }, layerStart = form.layerStart, layerEnd = form.layerEnd,
             stickyBucketing = form.stickyBucketing, featureKey = form.featureKey.takeIf { it.isNotEmpty() }
         )
-        experimentService.updateExperiment(id, updateDto)
+        try {
+            experimentService.updateExperiment(id, editVersion, updateDto)
+        } catch (_: org.springframework.dao.OptimisticLockingFailureException) {
+            return formError(request, listOf("실험이 변경되어 저장할 수 없습니다. 최신 설정을 불러온 뒤 변경 내용을 다시 적용하세요."), HttpStatus.CONFLICT)
+        }
         redirect.addFlashAttribute("experimentNotice", "실험 설정을 저장했습니다.")
         return ModelAndView("redirect:${listContext(request).listUrl()}")
     }
@@ -215,6 +225,7 @@ class AdminExperimentController(
             return "redirect:${listContext(request).keepList("/admin/experiments/$id")}"
         }
         model.addAttribute("experiment", experiment)
+        experiment.featureKey?.let { model.addAttribute("releaseFeature", features.definition(it)) }
         return "experiment/end"
     }
 
@@ -225,6 +236,25 @@ class AdminExperimentController(
         experimentService.endExperiment(id)
         redirect.addFlashAttribute("experimentNotice", "실험을 종료했습니다.")
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}"
+    }
+
+    @PostMapping("/{id}/release")
+    fun release(@PathVariable id: Long, @RequestParam choice: String, @RequestParam editVersion: Long,
+                @RequestParam releaseVersion: Long, @RequestParam(defaultValue = "false") endNow: Boolean,
+                request: HttpServletRequest, redirect: RedirectAttributes): String {
+        val variantId = choice.toLongOrNull()
+        val decision = when (choice) {
+            "KEEP" -> ReleaseDecision.KEEP
+            "DEFER" -> ReleaseDecision.DEFER
+            "ROLLBACK" -> ReleaseDecision.ROLLBACK
+            else -> {
+                require(variantId != null && variantId > 0) { "채택할 변형이나 운영 결정을 선택하세요." }
+                ReleaseDecision.ADOPT
+            }
+        }
+        experimentService.decideRelease(id, decision, variantId, editVersion, releaseVersion, endNow)
+        redirect.addFlashAttribute("experimentNotice", "운영 결정을 저장했습니다. · ${decision.label}")
+        return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#feature-release"
     }
 
     // 6. 실험 삭제 처리
@@ -252,6 +282,14 @@ class AdminExperimentController(
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#experiment-explanation"
     }
 
+    @GetMapping("/{id}/preflight")
+    fun preflightPage(@PathVariable id: Long, model: Model): String {
+        val report = preflight.inspect(id)
+        model.addAttribute("report", report)
+        model.addAttribute("experiment", report.experiment)
+        return "experiment/preflight"
+    }
+
     // 7. 실험 상세 페이지
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long, model: Model): String {
@@ -262,6 +300,9 @@ class AdminExperimentController(
         model.addAttribute("stats", stats)
         model.addAttribute("sampleProgress", sampleProgress.get(id))
         model.addAttribute("changes", experimentService.getChangeHistory(id))
+        if (experiment.status == ExperimentStatus.ENDED) {
+            experiment.featureKey?.let { model.addAttribute("releaseFeature", features.definition(it)) }
+        }
         return "experiment/detail"
     }
 }

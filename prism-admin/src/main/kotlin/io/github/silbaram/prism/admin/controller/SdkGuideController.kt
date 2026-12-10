@@ -4,6 +4,7 @@ import io.github.silbaram.prism.admin.exception.requireValidInput as require
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.SdkGuideService
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import org.springframework.boot.info.BuildProperties
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -16,7 +17,7 @@ class SdkGuideController(private val experiments: ExperimentService, private val
     @GetMapping
     fun index(@PathVariable id: Long, @RequestParam(required = false) eventName: String?, model: Model): String {
         val experiment = experiments.getExperimentById(id)
-        val selected = eventName ?: experiment.goalEventName.orEmpty()
+        val selected = eventName ?: experiment.goalEventName
         require(selected.isEmpty() || (selected.isNotBlank() && selected.length <= 255)) { "이벤트 이름은 1–255자여야 합니다." }
         model.addAttribute("experiment", experiment)
         model.addAttribute("eventName", selected)
@@ -27,6 +28,9 @@ class SdkGuideController(private val experiments: ExperimentService, private val
             else guide.featureExamples(feature, event, features.fields(feature).mapValues { it.value.defaultValue })
         }
         model.addAttribute("examples", examples)
+        if (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) {
+            model.addAttribute("qaExample", guide.qaExample(experiment.key, experiment.goalEventName))
+        }
         return "experiment/integration"
     }
 }

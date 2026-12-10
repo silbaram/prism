@@ -6,7 +6,10 @@ CREATE TABLE IF NOT EXISTS experiment_layers (
 CREATE TABLE IF NOT EXISTS feature_definitions (
     feature_key VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
     description VARCHAR(255) NOT NULL,
-    parameters_json TEXT NOT NULL
+    parameters_json TEXT NOT NULL,
+    live_settings_json TEXT NULL,
+    live_experiment_id BIGINT NULL,
+    release_version BIGINT NOT NULL DEFAULT 0
 );
 
 -- MySQL 8.0.17+. Identity strings use exact, case-sensitive, NO PAD comparisons.
@@ -15,8 +18,14 @@ CREATE TABLE IF NOT EXISTS experiments (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL UNIQUE,
     description VARCHAR(255) NOT NULL,
-    goal_event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+    goal_event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+        CHECK (REGEXP_LIKE(goal_event_name, '[^[:space:]]')),
     status VARCHAR(50) NOT NULL,
+    edit_version BIGINT NOT NULL DEFAULT 0,
+    release_decision VARCHAR(16) NULL,
+    adopted_variant VARCHAR(255) NULL,
+    previous_live_settings TEXT NULL,
+    previous_live_experiment_id BIGINT NULL,
     configuration_locked BOOLEAN NOT NULL DEFAULT FALSE,
     layer_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
     layer_start INT NULL,
@@ -90,12 +99,31 @@ CREATE TABLE IF NOT EXISTS log_impression (
 );
 
 -- 5. 전환 로그 테이블
+CREATE TABLE IF NOT EXISTS experiment_page_views (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    impression_id BIGINT NOT NULL,
+    experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    user_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    session_id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    occurred_at DATETIME(6) NOT NULL,
+    path VARCHAR(512) NOT NULL,
+    entry_path VARCHAR(512) NULL,
+    referrer_host VARCHAR(253) NULL,
+    utm_source VARCHAR(120) NULL,
+    utm_medium VARCHAR(120) NULL,
+    utm_campaign VARCHAR(120) NULL,
+    INDEX idx_page_view_window (experiment_key, occurred_at, id),
+    INDEX idx_page_view_user_window (experiment_key, user_id, occurred_at, id),
+    CONSTRAINT fk_page_view_impression FOREIGN KEY (impression_id) REFERENCES log_impression(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS log_conversion (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     user_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
-    impression_id BIGINT NULL,
+    impression_id BIGINT NOT NULL,
     event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     timestamp TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
@@ -126,6 +154,19 @@ CREATE TABLE IF NOT EXISTS experiment_qa_assignments (
     UNIQUE INDEX uk_qa_assignment_user (experiment_id, user_id),
     INDEX idx_qa_assignment_experiment (experiment_id, id),
     CONSTRAINT fk_qa_assignment_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS experiment_qa_exposures (
+    id VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    assignment_id BIGINT NOT NULL,
+    assignment_version BIGINT NOT NULL,
+    variant_id BIGINT NOT NULL,
+    goal_event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    exposed_at DATETIME(6) NOT NULL,
+    converted_at DATETIME(6) NULL,
+    INDEX idx_qa_exposure_assignment (assignment_id, assignment_version, exposed_at),
+    CONSTRAINT fk_qa_exposure_assignment FOREIGN KEY (assignment_id) REFERENCES experiment_qa_assignments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_qa_exposure_variant FOREIGN KEY (variant_id) REFERENCES variants(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS saved_funnels (
@@ -160,7 +201,7 @@ CREATE TABLE IF NOT EXISTS experiment_changes (
     before_snapshot LONGTEXT NULL,
     after_snapshot LONGTEXT NULL,
     changed_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-    actor VARCHAR(255) NULL,
+    actor VARCHAR(255) NOT NULL CHECK (REGEXP_LIKE(actor, '[^[:space:]]')),
     INDEX idx_experiment_changes (experiment_id, id)
 );
 
@@ -169,6 +210,46 @@ CREATE TABLE IF NOT EXISTS experiment_guardrails (
     event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     PRIMARY KEY (experiment_id, event_name),
     CONSTRAINT fk_guardrail_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS guardrail_rules (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    experiment_id BIGINT NOT NULL,
+    event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    control_variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    minimum_users BIGINT NOT NULL,
+    threshold_points DECIMAL(5,2) NOT NULL,
+    recipient VARCHAR(120) NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    version BIGINT NOT NULL DEFAULT 0,
+    UNIQUE (experiment_id, event_name),
+    FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS guardrail_alerts (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    rule_id BIGINT NOT NULL,
+    variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    control_variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    control_users BIGINT NOT NULL,
+    control_exposed BIGINT NOT NULL,
+    variant_users BIGINT NOT NULL,
+    variant_exposed BIGINT NOT NULL,
+    threshold_points DECIMAL(5,2) NOT NULL,
+    minimum_users BIGINT NOT NULL,
+    recipient VARCHAR(120) NOT NULL,
+    opened_at DATETIME(6) NOT NULL,
+    closed_at DATETIME(6) NULL,
+    close_reason VARCHAR(30) NULL,
+    delivered_at DATETIME(6) NULL,
+    next_attempt_at DATETIME(6) NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    open_variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin
+        GENERATED ALWAYS AS (CASE WHEN closed_at IS NULL THEN variant ELSE NULL END) STORED,
+    CONSTRAINT uk_guardrail_open_variant UNIQUE (rule_id, open_variant),
+    INDEX idx_guardrail_open (rule_id, closed_at),
+    INDEX idx_guardrail_delivery (delivered_at, next_attempt_at, id),
+    FOREIGN KEY (rule_id) REFERENCES guardrail_rules(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS pipeline_inbox (
@@ -185,7 +266,7 @@ CREATE TABLE IF NOT EXISTS pipeline_outbox (
     id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
     kind VARCHAR(16) NOT NULL,
     payload LONGTEXT NOT NULL,
-    created_at TIMESTAMP(6) NULL,
+    created_at TIMESTAMP(6) NOT NULL,
     INDEX idx_pipeline_outbox_created (created_at)
 );
 CREATE TABLE IF NOT EXISTS targeting_attributes (

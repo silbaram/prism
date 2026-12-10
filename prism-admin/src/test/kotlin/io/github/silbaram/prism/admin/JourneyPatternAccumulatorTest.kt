@@ -62,7 +62,7 @@ class JourneyPatternAccumulatorTest {
         }
         fun classify(names: List<String>): JourneyPatternPath {
             val completed = mutableListOf<JourneyPatternUser>()
-            val classifier = JourneyPatternClassifier(5, null, consume = completed::add)
+            val classifier = JourneyPatternClassifier(5, "purchase", consume = completed::add)
             names.forEach { classifier.accept(row("u", it, 0)) }
             classifier.finish()
             return completed.single().path!!
@@ -117,16 +117,16 @@ class JourneyPatternAccumulatorTest {
         assertEquals(listOf("\uD83D\uDE00"), users.items.map { it.userId })
         assertEquals("\uD83D\uDE00", users.nextUser)
         assertEquals(path, users.path)
-        val none = JourneyPatternUserAccumulator("0".repeat(64), null, "ALL", 1)
+        val none = JourneyPatternUserAccumulator("0".repeat(64), "purchase", "ALL", 1)
         users.items.forEach(none::accept)
         assertTrue(none.finish().items.isEmpty()); assertNull(none.finish().path)
-        assertNull(none.finish().goalUsers); assertEquals(0L, none.finish().totalUsers)
+        assertEquals(0L, none.finish().goalUsers); assertEquals(0L, none.finish().totalUsers)
     }
 
     @Test fun `single path user selection does not impose the report distinct pattern limit`() {
         val path = JourneyPatternPath(listOf(listOf("selected")), false)
-        val selected = JourneyPatternUserAccumulator(path.key, null, "ALL", 1)
-        val classifier = JourneyPatternClassifier(2, null, consume = selected::accept)
+        val selected = JourneyPatternUserAccumulator(path.key, "purchase", "ALL", 1)
+        val classifier = JourneyPatternClassifier(2, "purchase", consume = selected::accept)
         repeat(5001) { classifier.accept(row(it.toString().padStart(5, '0'), "different-$it", 0)) }
         classifier.accept(row("last", "selected", 0)); classifier.finish()
         assertEquals(listOf("last"), selected.finish().items.map { it.userId })
@@ -148,7 +148,7 @@ class JourneyPatternAccumulatorTest {
     }
 
     @Test fun `event names cannot collide with delimiters group boundaries case or whitespace`() {
-        val accumulator = JourneyPatternAccumulator(query, null, listOf("A"))
+        val accumulator = JourneyPatternAccumulator(query, "purchase", listOf("A"))
         feed(accumulator, "1", listOf("a → b", "c"))
         feed(accumulator, "2", listOf("a", "b → c"))
         feed(accumulator, "3", listOf("a", "b"))
@@ -158,17 +158,17 @@ class JourneyPatternAccumulatorTest {
         feed(accumulator, "6", listOf("a ", "b"), "A ")
         val groups = accumulator.finish().groups
         assertEquals(6, groups.first().patternCount); assertEquals(1, groups.last().users)
-        assertTrue(groups.flatMap { it.patterns }.all { it.goalPercent == null })
+        assertTrue(groups.flatMap { it.patterns }.all { it.goalPercent == 0.0 })
     }
 
     @Test fun `capacity limits reject incomplete reports and permit their exact boundary`() {
-        val events = JourneyPatternAccumulator(query, null, listOf("A"), maxEvents = 2)
+        val events = JourneyPatternAccumulator(query, "purchase", listOf("A"), maxEvents = 2)
         feed(events, "1", listOf("cart", "checkout"))
         assertThrows(AdminValidationException::class.java) { events.accept(row("1", "purchase", 2)) }
-        val patterns = JourneyPatternAccumulator(query, null, listOf("A"), maxPatterns = 1)
+        val patterns = JourneyPatternAccumulator(query, "purchase", listOf("A"), maxPatterns = 1)
         feed(patterns, "1", listOf("cart")); feed(patterns, "2", listOf("checkout"))
         assertThrows(AdminValidationException::class.java) { patterns.finish() }
-        val exact = JourneyPatternAccumulator(query, null, listOf("A"), maxEvents = 2, maxPatterns = 1)
+        val exact = JourneyPatternAccumulator(query, "purchase", listOf("A"), maxEvents = 2, maxPatterns = 1)
         feed(exact, "1", listOf("cart", "checkout"))
         assertEquals(2, exact.finish().events)
     }

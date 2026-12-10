@@ -25,8 +25,7 @@
     </section>
     <div class="card p-3 mb-3" id="patternUsersSummary">
         <p class="mb-1">이 경로 전체 사용자 <strong th:text="${users.totalUsers}"></strong>명 · 현재 필터에 맞는 사용자 <strong th:text="${users.matchedUsers}"></strong>명</p>
-        <p th:if="${users.goalEventName != null}" class="mb-0">기간 내 목표 <strong style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${users.goalEventName}"></strong> 발생 사용자 <strong th:text="${users.goalUsers}"></strong>명</p>
-        <p th:if="${users.goalEventName == null}" class="mb-0">목표 미설정 · 목표 발생 여부를 집계하지 않습니다.</p>
+        <p class="mb-0">기간 내 목표 <strong style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${users.goalEventName}"></strong> 발생 사용자 <strong th:text="${users.goalUsers}"></strong>명</p>
     </div>
     <p>경로 집계와 동일하게 유효하게 노출에 귀속된 이벤트로 사용자를 분류합니다. 목표 발생 여부는 이 조회 기간 전체를 기준으로 하며 표시한 경로 이후의 목표도 포함합니다.</p>
     <form method="get" th:action="@{/admin/experiments/{id}/journeys/patterns/users(id=${experiment.id})}" class="card p-3 mb-3">
@@ -40,12 +39,11 @@
         <div class="row g-3">
             <div class="col-md-8">
                 <label for="goalState" class="form-label">기간 내 목표 이벤트</label>
-                <select id="goalState" name="goalState" class="form-select" th:disabled="${users.goalEventName == null}">
+                <select id="goalState" name="goalState" class="form-select">
                     <option value="ALL" th:selected="${goalState == 'ALL'}">전체</option>
                     <option value="REACHED" th:selected="${goalState == 'REACHED'}">발생 확인</option>
                     <option value="NOT_REACHED" th:selected="${goalState == 'NOT_REACHED'}">발생 확인 안 됨</option>
                 </select>
-                <div th:if="${users.goalEventName == null}" class="form-text">목표가 없어 발생 여부로 필터링할 수 없습니다.</div>
             </div>
             <div class="col-md-4"><label for="size" class="form-label">페이지 크기</label><input id="size" name="size" type="number" min="1" max="100" required class="form-control" th:value="${size}"></div>
         </div>
@@ -62,7 +60,7 @@
                 <td style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${user.variant}"></td>
                 <td th:text="${user.firstAt}"></td><td th:text="${user.lastAt}"></td>
                 <td th:text="${user.events}"></td>
-                <td th:text="${users.goalEventName == null ? '목표 미설정' : (user.hasGoal ? '발생 확인' : '발생 확인 안 됨')}"></td>
+                <td th:text="${user.hasGoal ? '발생 확인' : '발생 확인 안 됨'}"></td>
             </tr>
             <tr th:if="${users.items.empty}"><td colspan="6" class="text-muted" th:text="${users.totalUsers == 0 ? '조회 기간에서 선택한 경로를 찾을 수 없습니다. 새로 수집된 이벤트로 경로가 달라졌을 수 있습니다. 경로 패턴으로 돌아가 다시 확인하세요.' : (users.matchedUsers == 0 ? '현재 목표 발생 필터에 맞는 사용자가 없습니다.' : '이 페이지에 표시할 사용자가 없습니다. 처음부터 다시 조회하세요.')}"></td></tr>
             </tbody>

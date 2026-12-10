@@ -5,7 +5,13 @@ val verificationRepository = layout.buildDirectory.dir("publication-test/reposit
 val cleanVerificationRepository = tasks.register<Delete>("cleanSdkVerificationRepository") {
     delete(verificationRepository)
 }
-val producers = listOf(project(":prism-common"), project(":prism-core"), project(":prism-targeting-spel"), project(":prism-sdk"))
+val producers = listOf(project(":prism-common"), project(":prism-core"), project(":prism-sdk"), project(":prism-spring-boot-starter"))
+tasks.register("publishSdkToMavenLocal") {
+    group = "publishing"
+    description = "Publishes the SDK, Spring Boot starter, and their Prism dependencies to Maven Local"
+    dependsOn(producers.map { "${it.path}:publishToMavenLocal" })
+}
+
 val publishTaskName = "publishMavenPublicationToSdkVerificationRepository"
 producers.forEach { producer ->
     producer.plugins.withId("maven-publish") {
@@ -21,25 +27,25 @@ producers.forEach { producer ->
     }
 }
 
-val consumerChecks = listOf("", "Spel").flatMap { compatibility -> listOf("Module", "Pom").map { format ->
-    val consumerDirectory = layout.buildDirectory.dir("publication-test/consumer-${compatibility.lowercase()}-${format.lowercase()}")
-    val prepareConsumer = tasks.register<Sync>("prepareSdk${compatibility}${format}Consumer") {
+val consumerChecks = listOf("", "Starter").flatMap { consumerType -> listOf("Module", "Pom").map { format ->
+    val consumerDirectory = layout.buildDirectory.dir("publication-test/consumer-${consumerType.lowercase()}-${format.lowercase()}")
+    val prepareConsumer = tasks.register<Sync>("prepareSdk${consumerType}${format}Consumer") {
         from("src/test/consumer")
         into(consumerDirectory)
     }
-    tasks.register<GradleBuild>("verifySdk${compatibility}${format}Publication") {
+    tasks.register<GradleBuild>("verifySdk${consumerType}${format}Publication") {
         group = "verification"
-        description = "Runs a standalone Java SDK consumer using $format metadata (${compatibility.ifEmpty { "no Spring" }})"
+        description = "Runs a standalone Java SDK consumer using $format metadata (${consumerType.ifEmpty { "no Spring" }})"
         dependsOn(prepareConsumer)
         dependsOn(producers.map { "${it.path}:$publishTaskName" })
         dir = consumerDirectory.get().asFile
-        buildName = "sdk-${compatibility.lowercase()}-${format.lowercase()}-consumer"
+        buildName = "sdk-${consumerType.lowercase()}-${format.lowercase()}-consumer"
         tasks = listOf("run")
         startParameter.projectProperties = mapOf(
             "prismVersion" to project.version.toString(),
             "prismRepository" to verificationRepository.get().asFile.toURI().toString(),
             "metadataFormat" to format.lowercase(),
-            "targetingCompatibility" to compatibility.lowercase()
+            "consumerType" to consumerType.lowercase()
         )
         startParameter.isOffline = gradle.startParameter.isOffline
         startParameter.maxWorkerCount = gradle.startParameter.maxWorkerCount

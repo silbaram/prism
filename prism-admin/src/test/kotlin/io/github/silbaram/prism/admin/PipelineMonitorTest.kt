@@ -18,7 +18,7 @@ class PipelineMonitorTest {
     @Test fun `monitor reads real HTTP responses and hides stale data after errors`() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var status = 200
-        var body = """{"observedAt":"2026-10-23T00:00:00Z","mode":"KAFKA","consumerEnabled":false,"inbox":{"pendingCount":2,"dueCount":1,"attemptedPendingCount":1,"completedCount":5,"rejectedCount":1,"oldestPendingAgeSeconds":20},"outbox":{"pendingCount":1,"warehousePendingCount":0,"deadLetterPendingCount":1,"oldestKnownPendingAgeSeconds":null,"unknownAgeCount":1}}"""
+        var body = """{"observedAt":"2026-10-23T00:00:00Z","mode":"KAFKA","consumerEnabled":false,"inbox":{"pendingCount":2,"dueCount":1,"attemptedPendingCount":1,"completedCount":5,"rejectedCount":1,"oldestPendingAgeSeconds":20},"outbox":{"pendingCount":1,"warehousePendingCount":0,"deadLetterPendingCount":1,"oldestPendingAgeSeconds":null}}"""
         server.createContext("/api/internal/pipeline/diagnostics") { exchange ->
             assertEquals("test-key", exchange.requestHeaders.getFirst("X-Prism-Api-Key"))
             val bytes = body.toByteArray()

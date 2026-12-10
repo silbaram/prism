@@ -1,6 +1,9 @@
 package io.github.silbaram.prism.admin
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import io.github.silbaram.prism.api.qa.QaPreviewService
+import io.github.silbaram.prism.common.rest.dto.qa.QaConversionRequest
+import io.github.silbaram.prism.common.rest.dto.qa.QaPreviewRequest
 
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
@@ -11,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.context.annotation.Import
 import org.springframework.core.env.Environment
 import java.net.URI
 import java.net.URLEncoder
@@ -21,19 +25,28 @@ import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import io.github.silbaram.prism.admin.service.GuardrailRuleInput
+import io.github.silbaram.prism.admin.service.GuardrailService
+import io.github.silbaram.prism.admin.service.GuardrailWebhook
+import io.github.silbaram.prism.admin.service.GuardrailNotifications
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.EventCatalogService
+import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.FunnelAnalysisService
 import io.github.silbaram.prism.admin.service.FunnelQuery
 import io.github.silbaram.prism.admin.service.QaAssignmentInput
 import io.github.silbaram.prism.admin.service.QaAssignmentService
 import io.github.silbaram.prism.admin.service.QaAssignmentState
+import io.github.silbaram.prism.admin.service.SessionFlowKind
+import io.github.silbaram.prism.admin.service.SessionJourneyQuery
+import io.github.silbaram.prism.admin.service.SessionJourneyService
 import io.github.silbaram.prism.admin.service.dto.*
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.util.concurrent.*
 
+@Import(QaPreviewService::class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
     "prism.admin.username=admin", "prism.schedule.enabled=false",
     "prism.admin.password-hash=\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS",
@@ -63,7 +76,15 @@ class AdminMetricsIntegrationTest {
     @Autowired lateinit var populationConversions: PopulationConversionRepository
     @Autowired lateinit var targetingAttributes: TargetingAttributeRepository
     @Autowired lateinit var qaAssignments: QaAssignmentRepository
+    @Autowired lateinit var qaExposures: QaExposureRepository
     @Autowired lateinit var qaService: QaAssignmentService
+    @Autowired lateinit var qaPreview: QaPreviewService
+    @Autowired lateinit var pageViews: PageViewRepository
+    @Autowired lateinit var sessionJourneys: SessionJourneyService
+    @Autowired lateinit var guardrails: GuardrailService
+    @Autowired lateinit var guardrailRules: GuardrailRuleRepository
+    @Autowired lateinit var guardrailAlerts: GuardrailAlertRepository
+    @Autowired lateinit var features: FeatureDefinitionService
     private val http = HttpClient.newBuilder().cookieHandler(java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build()
     private fun uri(path: String) = URI.create("http://localhost:${environment.getProperty("local.server.port")}$path")
     private fun get(path: String): String {
@@ -72,8 +93,14 @@ class AdminMetricsIntegrationTest {
         return response.body()
     }
     private fun csrf(html: String): String = Regex("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").find(html)!!.groupValues[1]
-    private fun post(path: String, values: Map<String, String>, accept: String = "text/html"): HttpResponse<String> =
-        postRaw(http, path, values + ("_csrf" to csrf(get("/admin/experiments/new"))), accept)
+    private fun editVersion(html: String) = Regex("""name="editVersion"[^>]*value="([0-9]+)"""").find(html)!!.groupValues[1]
+    private fun post(path: String, values: Map<String, String>, accept: String = "text/html"): HttpResponse<String> {
+        val route = path.substringBefore('?')
+        val editing = Regex("/admin/experiments/[0-9]+").matches(route)
+        val form = get(if (editing) "$route/edit" else "/admin/experiments/new")
+        val fields = if (editing) mapOf("editVersion" to editVersion(form)) + values else values
+        return postRaw(http, path, fields + ("_csrf" to csrf(form)), accept)
+    }
     private fun postRaw(client: HttpClient, path: String, values: Map<String, String>, accept: String = "text/html"): HttpResponse<String> {
         val form = values.entries.joinToString("&") { (k, v) ->
             URLEncoder.encode(k, StandardCharsets.UTF_8) + "=" + URLEncoder.encode(v, StandardCharsets.UTF_8)
@@ -87,6 +114,7 @@ class AdminMetricsIntegrationTest {
     fun clean() {
         targetingAttributes.deleteAll()
         definitions.deleteAll()
+        pageViews.deleteAllInBatch()
         conversions.deleteAll(); impressions.deleteAll(); experiments.deleteAll(); changes.deleteAll()
         populationConversions.deleteAll(); populationExposures.deleteAll(); layers.deleteAll()
         policies.save(PopulationPolicyEntity())
@@ -210,7 +238,7 @@ class AdminMetricsIntegrationTest {
             qaService.list(id, null, expiry.minusNanos(1)).rows.map { it.state })
         assertTrue(qaService.list(id, null, expiry).rows.all { it.state == QaAssignmentState.EXPIRED })
 
-        service.updateExperiment(id, ExperimentUpdateDto("qa-state", "", "purchase", ExperimentStatus.DRAFT,
+        service.updateExperiment(id, experiments.findById(id).orElseThrow().editVersion, ExperimentUpdateDto("qa-state", "", "purchase", ExperimentStatus.DRAFT,
             listOf(VariantDto("A", 100), VariantDto("C", 0))))
         val rows = qaService.list(id, null, expiry.minusSeconds(1)).rows
         assertEquals(QaAssignmentState.REMOVED_VARIANT, rows.first { it.assignment.userId == "Team" }.state)
@@ -263,10 +291,10 @@ class AdminMetricsIntegrationTest {
     @Test
     fun `experiment overview counts all statuses while the table honors its filter`() {
         experiments.saveAll(listOf(
-            ExperimentEntity(key = "overview-active", description = "", status = ExperimentStatus.ACTIVE),
-            ExperimentEntity(key = "overview-active-two", description = "", status = ExperimentStatus.ACTIVE),
-            ExperimentEntity(key = "overview-ended", description = "", status = ExperimentStatus.ENDED),
-            ExperimentEntity(key = "overview-draft", description = "", status = ExperimentStatus.DRAFT)
+            ExperimentEntity(key = "overview-active", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase"),
+            ExperimentEntity(key = "overview-active-two", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase"),
+            ExperimentEntity(key = "overview-ended", description = "", status = ExperimentStatus.ENDED, goalEventName = "purchase"),
+            ExperimentEntity(key = "overview-draft", description = "", status = ExperimentStatus.DRAFT, goalEventName = "purchase")
         ))
         val page = get("/admin/experiments?status=ACTIVE&size=1")
         for ((status, count) in mapOf("total" to 4, "active" to 2, "draft" to 1, "ended" to 1)) {
@@ -282,8 +310,8 @@ class AdminMetricsIntegrationTest {
     @Test
     fun `experiment detail and edit preserve the filtered list location`() {
         val matching = experiments.saveAll(listOf(
-            ExperimentEntity(key = "review+&-first", description = "", status = ExperimentStatus.ACTIVE),
-            ExperimentEntity(key = "review+&-second", description = "", status = ExperimentStatus.ACTIVE)
+            ExperimentEntity(key = "review+&-first", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase"),
+            ExperimentEntity(key = "review+&-second", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase")
         ))
         val list = "/admin/experiments?page=1&size=1&keyword=review%2B%26&status=ACTIVE"
         val html = get(list)
@@ -317,6 +345,7 @@ class AdminMetricsIntegrationTest {
         funnelEvent(experiment, "u", "observed", funnelStart.plusHours(1))
         funnelEvent(other, "u", "observed", funnelStart.plusHours(2))
         conversions.save(ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "orphan",
+            impressionId = impressions.findFirstByUserIdAndExperimentKeyOrderByIdDesc("u", experiment.key)!!.id!!,
             eventName = "invalid", timestamp = funnelStart))
         val items = catalog.catalog("").items.associateBy { it.name }
         assertEquals(setOf("planned", "goal", "failure", "purchase", "observed"), items.keys)
@@ -363,7 +392,7 @@ class AdminMetricsIntegrationTest {
                 ExperimentEntity(key = "goal-$index", description = "", goalEventName = name)
             })
             "guardrail" -> experiments.saveAll(names.mapIndexed { index, name ->
-                ExperimentEntity(key = "guardrail-$index", description = "", guardrailEventNames = mutableSetOf(name))
+                ExperimentEntity(key = "guardrail-$index", description = "", guardrailEventNames = mutableSetOf(name), goalEventName = "purchase")
             })
             "observed" -> {
                 val experiment = funnelExperiment()
@@ -464,10 +493,11 @@ class AdminMetricsIntegrationTest {
         for (variant in listOf("A", "B")) impressions.save(ImpressionLogEntity(experimentKey = experiment.key,
             userId = "no-event", variant = variant, timestamp = funnelStart))
         conversions.save(ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "orphan",
+            impressionId = impressions.findFirstByUserIdAndExperimentKeyOrderByIdDesc("u", experiment.key)!!.id!!,
             eventName = "cart", timestamp = funnelStart))
         val wrong = impressions.save(ImpressionLogEntity(experimentKey = "other", variant = "A", userId = "u", timestamp = funnelStart))
         conversions.save(ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "u",
-            eventName = "cart", timestamp = funnelStart, impressionId = wrong.id))
+            eventName = "cart", timestamp = funnelStart, impressionId = wrong.id!!))
         val rows = analytics.getEventStats(experiment.key, "cart").associateBy { it.variant }
         assertEquals(2L, rows.getValue("A").exposedUsers)
         assertEquals(1L, rows.getValue("A").users)
@@ -520,14 +550,14 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
-    fun `catalog and guide reject invalid queries and handle an experiment without a goal`() {
-        val legacy = experiments.save(ExperimentEntity(key = "no-goal", description = ""))
-        val page = get("/admin/experiments/${legacy.id}/integration")
+    fun `catalog and guide reject invalid queries and use the configured goal`() {
+        val experiment = experiments.save(ExperimentEntity(key = "guide-goal", description = "", goalEventName = "purchase"))
+        val page = get("/admin/experiments/${experiment.id}/integration")
         assertTrue(page.contains("SDK 적용 가이드"))
-        assertFalse(page.contains("id=\"javaCode\""))
+        assertTrue(page.contains("id=\"javaCode\""))
         for (path in listOf("/admin/events?q=" + "x".repeat(256), "/admin/events/suggestions?q=" + "x".repeat(256),
-            "/admin/experiments/${legacy.id}/integration?eventName=%20", "/admin/experiments/${legacy.id}/events?eventName=%20",
-            "/admin/experiments/${legacy.id}/integration?eventName=" + "x".repeat(256))) {
+            "/admin/experiments/${experiment.id}/integration?eventName=%20", "/admin/experiments/${experiment.id}/events?eventName=%20",
+            "/admin/experiments/${experiment.id}/integration?eventName=" + "x".repeat(256))) {
             val response = http.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString())
             assertEquals(400, response.statusCode(), response.body())
             assertFalse(response.body().contains("Exception"))
@@ -589,11 +619,11 @@ class AdminMetricsIntegrationTest {
         funnelEvent(experiment, "before", "purchase", funnelStart.plusHours(1))
         funnelEvent(experiment, "at-end", "cart", funnelStart.plusDays(2))
         funnelEvent(experiment, "at-end", "purchase", funnelStart.plusDays(2).plusHours(1))
-        conversions.save(ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "no-exposure",
-            eventName = "cart", timestamp = funnelStart))
         val wrong = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = "B", userId = "wrong", timestamp = funnelStart))
+        conversions.save(ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "no-exposure",
+            impressionId = wrong.id!!, eventName = "cart", timestamp = funnelStart))
         conversions.save(ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "wrong",
-            eventName = "cart", timestamp = funnelStart, impressionId = wrong.id))
+            eventName = "cart", timestamp = funnelStart, impressionId = wrong.id!!))
         val report = funnels.report(experiment.id!!, funnelQuery())
         assertEquals(listOf(2L, 1L), report.groups.single { it.variant == "A" }.stages.map { it.users })
     }
@@ -620,19 +650,272 @@ class AdminMetricsIntegrationTest {
         val exposure = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = "A", userId = "000", timestamp = funnelStart))
         conversions.saveAll((0..1000).map {
             ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "000", eventName = "cart",
-                timestamp = funnelStart, impressionId = exposure.id)
+                timestamp = funnelStart, impressionId = exposure.id!!)
         } + ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = "000", eventName = "purchase",
-            timestamp = funnelStart.plusHours(1), impressionId = exposure.id))
+            timestamp = funnelStart.plusHours(1), impressionId = exposure.id!!))
         for (i in 1..1002) {
             val user = "u-$i"
             val shown = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = "A", userId = user, timestamp = funnelStart))
             conversions.saveAll(listOf("cart", "purchase").mapIndexed { step, name ->
                 ConversionLogEntity(experimentKey = experiment.key, variant = "A", userId = user, eventName = name,
-                    timestamp = funnelStart.plusHours(step.toLong()), impressionId = shown.id)
+                    timestamp = funnelStart.plusHours(step.toLong()), impressionId = shown.id!!)
             })
         }
         val report = funnels.report(experiment.id!!, funnelQuery())
         assertEquals(listOf(1003L, 1003L), report.groups.single { it.variant == "A" }.stages.map { it.users })
+    }
+
+    @Test
+    fun `session journeys attribute acquisition and only estimate exits after the inactivity window`() {
+        val until = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        val from = until.minusHours(2)
+        val experiment = experiments.save(ExperimentEntity(key = "session-journeys", description = "", goalEventName = "purchase"))
+        val id = requireNotNull(experiment.id)
+        val session = java.util.UUID.randomUUID().toString()
+        fun pages(user: String, variant: String, entries: List<Pair<LocalDateTime, String>>, source: String? = null) {
+            val exposure = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = variant,
+                userId = user, timestamp = from.minusDays(1)))
+            pageViews.saveAll(entries.map { (at, path) ->
+                PageViewEntity(impressionId = requireNotNull(exposure.id), experimentKey = experiment.key, variant = variant,
+                    userId = user, sessionId = session, occurredAt = at, path = path,
+                    entryPath = source?.let { "/landing" }, referrerHost = source?.let { "search.example" }, utmSource = source,
+                    utmMedium = source?.let { "cpc" })
+            })
+        }
+        pages("alice", "A", listOf(from to "/product", from.plusMinutes(10) to "/cart",
+            from.plusMinutes(40) to "/cart", until.minusMinutes(30) to "/checkout"), "search")
+        pages("bob", "B", listOf(until.minusMinutes(10) to "/open"))
+        pages("earlier-visitor", "A", listOf(from.minusMinutes(2) to "/before", from.plusMinutes(2) to "/continued"))
+        pages("outside", "B", listOf(until to "/outside"))
+
+        val query = SessionJourneyQuery(from, until)
+        val report = sessionJourneys.report(experiment.key, query)
+        assertEquals(listOf("A", "B"), report.variants.map { it.variant })
+        val a = report.variants.first()
+        assertEquals(3, a.sessions)
+        assertEquals(1, a.users)
+        assertEquals(3, a.ended)
+        assertEquals(1, report.variants.last().observing)
+        assertTrue(report.variants.last().breakdowns.last().items.isEmpty())
+        assertTrue(a.patterns.any { it.path.stops == listOf(listOf("/product"), listOf("/cart")) &&
+            it.path.entry.paths == listOf("/landing") })
+        assertEquals(listOf("alice"), sessionJourneys.report(experiment.key, query.copy(source = "search", exitPath = "/checkout"))
+            .recent.map { it.userId })
+
+        val endpoint = "/admin/experiments/$id/journeys/sessions?from=$from&until=$until"
+        val page = get(endpoint)
+        assertTrue(get("/admin/experiments/$id").contains("/journeys/sessions"))
+        assertTrue(page.contains("세션 경로 분석"))
+        assertTrue(page.contains("search · 매체 cpc"))
+        assertTrue(page.contains("/checkout"))
+        assertTrue(page.contains("이 사용자의 이벤트 여정 보기"))
+        assertFalse(page.contains("/continued"))
+        assertFalse(page.contains("/outside"))
+        assertFalse(get("$endpoint&userId=alice").contains("bob"))
+    }
+
+    @Test
+    fun `session journeys handle one visit late acquisition and simultaneous exits`() {
+        val until = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        val from = until.minusHours(3)
+        val experiment = experiments.save(ExperimentEntity(key = "session-journeys-edge", description = "", goalEventName = "purchase"))
+        val id = requireNotNull(experiment.id)
+        fun visit(user: String, variant: String, paths: List<Pair<LocalDateTime, String>>,
+                  referrer: String? = null, source: String? = null, metadataStartsAt: Int = 0) {
+            val exposure = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = variant,
+                userId = user, timestamp = from.minusDays(1)))
+            val session = java.util.UUID.randomUUID().toString()
+            pageViews.saveAll(paths.mapIndexed { index, (at, path) ->
+                val hasMetadata = index >= metadataStartsAt
+                PageViewEntity(impressionId = requireNotNull(exposure.id), experimentKey = experiment.key,
+                    variant = variant, userId = user, sessionId = session, occurredAt = at, path = path,
+                    entryPath = source?.takeIf { hasMetadata }?.let { "/promo" },
+                    referrerHost = referrer?.takeIf { hasMetadata }, utmSource = source?.takeIf { hasMetadata },
+                    utmMedium = source?.takeIf { hasMetadata }?.let { "cpc" })
+            })
+        }
+        visit("search-one", "A", listOf(from to "/product"), "first.example", "search")
+        visit("search-two", "A", listOf(from to "/product"), "second.example", "search")
+        visit("late-source", "A", listOf(from to "/product", from.plusMinutes(1) to "/cart"), "partner.example", "partner", 1)
+        val tie = from.plusMinutes(3)
+        visit("tie-one", "B", listOf(from to "/browse", tie to "/cart", tie to "/checkout"))
+        visit("tie-two", "B", listOf(from to "/browse", tie to "/checkout", tie to "/cart"))
+
+        val query = SessionJourneyQuery(from, until)
+        val report = sessionJourneys.report(experiment.key, query)
+        val a = report.variants.first()
+        val b = report.variants.last()
+        assertEquals(mapOf("search · 매체 cpc" to 2, "partner · 매체 cpc" to 1),
+            a.breakdowns.first().items.associate { it.label to it.sessions })
+        assertEquals("late-source", sessionJourneys.report(experiment.key, query.copy(source = "partner")).recent.single().userId)
+        assertEquals(listOf("/promo"), report.recent.single { it.userId == "late-source" }.entry.paths)
+        assertEquals("search-one", sessionJourneys.report(experiment.key, query.copy(source = "FIRST.EXAMPLE")).recent.single().userId)
+        assertEquals(2, b.patterns.single().sessions)
+        assertEquals(listOf(listOf("/browse"), listOf("/cart", "/checkout")), b.patterns.single().path.stops)
+        assertEquals(2, b.ended)
+        assertEquals("종료 후보 · /cart + /checkout", b.breakdowns.last().items.single().label)
+        assertTrue(sessionJourneys.report(experiment.key, query.copy(variant = "B", exitPath = "/cart")).recent.isEmpty())
+        val tiedStep = b.flow.stages.flatMap { it.nodes }.single { it.kind == SessionFlowKind.PAGE && it.note == "동일 시각" }
+        assertEquals(listOf("/cart", "/checkout"), tiedStep.labels)
+        assertEquals(2, tiedStep.sessions)
+        val exit = b.flow.edges.single { it.from.id == tiedStep.id }
+        assertEquals(SessionFlowKind.EXIT_CANDIDATES, exit.to.kind)
+        assertEquals(2, exit.sessions)
+        assertEquals(2, b.flow.shownSessions)
+        assertEquals(setOf("tie-one", "tie-two"), tiedStep.recentVisits.map { it.userId }.toSet())
+        assertEquals(tiedStep.recentVisits.map { it.id }.toSet(), b.flow.recentVisits.map { it.id }.toSet())
+
+        val endpoint = "/admin/experiments/$id/journeys/sessions?from=$from&until=$until"
+        val one = get("$endpoint&userId=search-one")
+        assertTrue(one.contains("최근 세션 <small>1개"))
+        assertTrue(one.contains("data-flow-variant=\"A\""))
+        assertTrue(one.contains("data-flow-scale=\"1\""))
+        val ambiguous = get("$endpoint&variant=B")
+        assertTrue(ambiguous.contains("동일 시각"))
+        assertTrue(ambiguous.contains("종료 후보"))
+        assertTrue(ambiguous.contains("data-flow-kind=\"EXIT_CANDIDATES\""))
+        assertTrue(ambiguous.contains("data-flow-layout=\"horizontal\""))
+        assertTrue(ambiguous.contains("data-flow-orientation=\"vertical\""))
+        assertTrue(ambiguous.contains("data-flow-visits=\"${tiedStep.visitIds}\""))
+        assertTrue(tiedStep.recentVisits.all { ambiguous.contains("data-flow-visit=\"${it.id}\"") })
+    }
+
+    @Test
+    fun `session movement rates include hidden routes and distinguish zero from no arrivals`() {
+        val until = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        val from = until.minusHours(2)
+        val experiment = experiments.save(ExperimentEntity(key = "session-rates", description = "", goalEventName = "purchase").apply {
+            for (name in listOf("A", "B", "C", "D")) addVariant(VariantEntity(name = name, weight = 25))
+        })
+        fun visit(variant: String, user: String, next: String) {
+            val impression = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = variant,
+                userId = user, timestamp = from))
+            val session = java.util.UUID.randomUUID().toString()
+            pageViews.saveAll(listOf("/shop", next).mapIndexed { index, path ->
+                PageViewEntity(impressionId = impression.id!!, experimentKey = experiment.key, variant = variant,
+                    userId = user, sessionId = session, occurredAt = from.plusMinutes(index.toLong()), path = path)
+            })
+        }
+        visit("A", "visitor", "/cart")
+        visit("A", "visitor", "/other")
+        for (path in 1..5) repeat(2) { visit("B", "visitor-$it", "/other-$path") }
+        visit("B", "rare", "/cart")
+        visit("C", "visitor", "/other")
+        val query = SessionJourneyQuery(from, until)
+        val report = sessionJourneys.report(experiment.key, query)
+        assertEquals(10, report.variants.single { it.variant == "B" }.flow.shownSessions)
+        val move = report.comparisons.single {
+            it.edge.from.kind == SessionFlowKind.PAGE && it.edge.from.labels == listOf("/shop") &&
+                it.edge.to.kind == SessionFlowKind.PAGE && it.edge.to.labels == listOf("/cart")
+        }
+        val bShop = report.variants.single { it.variant == "B" }.flow.stages.flatMap { it.nodes }
+            .single { it.kind == SessionFlowKind.PAGE && it.labels == listOf("/shop") }
+        assertEquals(11, bShop.sessions)
+        assertEquals(10, bShop.shownSessions)
+        assertEquals("rare", bShop.recentVisits.first().userId)
+        assertEquals(listOf("rare"), move.rates.single { it.variant == "B" }.recentVisits.map { it.userId })
+        assertTrue(move.rates.single { it.variant == "C" }.recentVisits.isEmpty())
+        assertTrue(report.sampleVisits.any { it.userId == "rare" })
+        assertEquals("A", move.reference)
+        assertEquals(listOf(1 to 2, 1 to 11, 0 to 1, 0 to 0), move.rates.map { it.moved to it.reached })
+        assertEquals(-40.909, move.difference(move.rates[1])!!, 0.001)
+        assertEquals(0.0, move.rates[2].percent)
+        assertNull(move.rates[3].percent)
+        assertNull(move.difference(move.rates[3]))
+    }
+
+    @Test
+    fun `page view coverage uses linked in-window exposures and preserves variants without sessions`() {
+        val until = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        val from = until.minusHours(2)
+        val experiment = qaExperiment("page-coverage")
+        fun expose(variant: String, user: String, time: LocalDateTime) = impressions.save(
+            ImpressionLogEntity(experimentKey = experiment.key, variant = variant, userId = user, timestamp = time))
+        fun page(exposure: ImpressionLogEntity, at: LocalDateTime) = pageViews.save(
+            PageViewEntity(impressionId = exposure.id!!, experimentKey = experiment.key, variant = exposure.variant,
+                userId = exposure.userId, sessionId = java.util.UUID.randomUUID().toString(), occurredAt = at, path = "/shop"))
+        val linked = expose("A", "repeat", from)
+        page(linked, from.plusMinutes(1))
+        page(linked, from.plusMinutes(2))
+        expose("A", "repeat", from.plusMinutes(3))
+        page(expose("A", "returning", from.minusDays(1)), from.plusMinutes(5))
+        expose("A", "returning", from)
+        page(expose("A", "after-window", from), until)
+        expose("B", "no-page", from)
+        expose("B", "outside", until)
+        val query = SessionJourneyQuery(from, until, source = "unseen-source")
+        val report = sessionJourneys.report(experiment.key, query)
+        assertTrue(report.recent.isEmpty())
+        val a = report.collection.getValue("A")
+        assertEquals(3L, a.exposed)
+        assertEquals(1L, a.linked)
+        assertEquals(from.plusMinutes(5), a.lastPageAt)
+        val b = report.variants.single { it.variant == "B" }
+        assertEquals(0, b.sessions)
+        assertEquals(0.0, report.collection.getValue("B").percent)
+        assertNull(report.collection.getValue("B").lastPageAt)
+        val scoped = sessionJourneys.report(experiment.key, query.copy(variant = "A", userId = "repeat"))
+        assertEquals(100.0, scoped.collection.values.single().percent)
+        val empty = sessionJourneys.report(experiment.key, query.copy(userId = "nobody"))
+        assertTrue(empty.collection.values.all { it.percent == null })
+        val html = get("/admin/experiments/${experiment.id}/journeys/sessions?from=$from&until=$until")
+        assertTrue(html.contains("data-collection-variant=\"B\""))
+        assertTrue(html.contains("노출 1명 · 페이지뷰 연결 0명"))
+        assertTrue(html.contains("data-flow-variant=\"B\""))
+        assertTrue(html.contains("이동별 진행률 비교"))
+    }
+
+    @Test
+    fun `collection remains available above the session detail limit`() {
+        val until = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        val from = until.minusHours(2)
+        val experiment = qaExperiment("session-limit")
+        val impression = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = "A",
+            userId = "reader", timestamp = from))
+        dataSource.connection.use { connection ->
+            connection.prepareStatement("""
+                INSERT INTO experiment_page_views (impression_id, experiment_key, variant, user_id, session_id, occurred_at, path)
+                SELECT ?, ?, 'A', 'reader', '00000000-0000-0000-0000-000000000001', ?, '/shop' FROM SYSTEM_RANGE(1, 10000)
+            """.trimIndent()).use { insert ->
+                insert.setLong(1, impression.id!!)
+                insert.setString(2, experiment.key)
+                insert.setObject(3, from.minusMinutes(10))
+                insert.executeUpdate()
+            }
+        }
+        val query = SessionJourneyQuery(from, until)
+        assertFalse(sessionJourneys.report(experiment.key, query).detailLimited)
+        val time = from.plusHours(1)
+        pageViews.save(PageViewEntity(impressionId = impression.id!!, experimentKey = experiment.key, variant = "A",
+            userId = "reader", sessionId = java.util.UUID.randomUUID().toString(), occurredAt = time, path = "/cart"))
+        val limited = sessionJourneys.report(experiment.key, query)
+        assertTrue(limited.detailLimited)
+        assertEquals(time, limited.collection.getValue("A").lastPageAt)
+        assertEquals(100.0, limited.collection.getValue("A").percent)
+        val html = get("/admin/experiments/${experiment.id}/journeys/sessions?from=$from&until=$until&source=shop")
+        assertTrue(html.contains("기간을 절반으로 줄여 다시 조회"))
+        assertTrue(html.contains("페이지뷰 연결 1명"))
+        assertFalse(html.contains("조건에 맞는 세션이 없습니다"))
+        assertEquals(1, sessionJourneys.report(experiment.key, query.copy(from = query.narrowerFrom!!)).recent.size)
+    }
+
+    @Test
+    fun `session journeys show the most recent visits that passed through a node`() {
+        val until = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        val from = until.minusHours(2)
+        val experiment = experiments.save(ExperimentEntity(key = "session-flow-samples", description = "", goalEventName = "purchase"))
+        for (index in 0..7) {
+            val user = "visitor-$index"
+            val exposure = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = "A",
+                userId = user, timestamp = from))
+            pageViews.save(PageViewEntity(impressionId = requireNotNull(exposure.id), experimentKey = experiment.key, variant = "A",
+                userId = user, sessionId = java.util.UUID.randomUUID().toString(), occurredAt = from.plusMinutes(index.toLong()),
+                path = if (index == 7) "/other" else "/cart"))
+        }
+        val flow = sessionJourneys.report(experiment.key, SessionJourneyQuery(from, until)).variants.single().flow
+        val cart = flow.stages.flatMap { it.nodes }.single { it.kind == SessionFlowKind.PAGE && it.labels == listOf("/cart") }
+        assertEquals(7, cart.sessions)
+        assertEquals((6 downTo 2).map { "visitor-$it" }, cart.recentVisits.map { it.userId })
     }
 
     @Test
@@ -720,7 +1003,7 @@ class AdminMetricsIntegrationTest {
         val exposure = impressions.save(ImpressionLogEntity(experimentKey = experiment.key, variant = variant, userId = user,
             timestamp = funnelStart.minusDays(1)))
         conversions.save(ConversionLogEntity(experimentKey = experiment.key, variant = variant, userId = user, eventName = event,
-            timestamp = at, impressionId = exposure.id))
+            timestamp = at, impressionId = exposure.id!!))
     }
 
     @Test
@@ -767,8 +1050,8 @@ class AdminMetricsIntegrationTest {
         assertEquals(302, post("/admin/experiments/${experiment.id}", fields + ("goalEventName" to "signup")).statusCode())
         assertEquals("signup", experiments.findByKey("checkout")!!.goalEventName)
         assertEquals(302, post("/admin/experiments/${experiment.id}", fields).statusCode())
-        impressions.save(ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = "u"))
-        conversions.save(ConversionLogEntity(experimentKey = "checkout", variant = "A", userId = "u", eventName = "purchase"))
+        val shown = impressions.save(ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = "u"))
+        conversions.save(ConversionLogEntity(experimentKey = "checkout", variant = "A", userId = "u", eventName = "purchase", impressionId = shown.id!!))
         val detail = get("/admin/experiments/${experiment.id}")
         assertTrue(detail.contains("100.00%"))
         assertTrue(detail.contains("95% 신뢰구간"))
@@ -782,15 +1065,15 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
-    fun `legacy goals and variants without samples render as unmeasured`() {
-        val legacy = ExperimentEntity(key = "legacy", description = "")
-        legacy.addVariant(VariantEntity(name = "A", weight = 100))
-        val saved = experiments.save(legacy)
+    fun `variants without samples render an unmeasured rate for their goal`() {
+        val experiment = ExperimentEntity(key = "unsampled", description = "", goalEventName = "purchase")
+        experiment.addVariant(VariantEntity(name = "A", weight = 100))
+        val saved = experiments.save(experiment)
         val html = get("/admin/experiments/${saved.id}")
-        assertTrue(html.contains("미설정"))
+        assertTrue(html.contains("purchase"))
         assertTrue(html.contains("—"))
         assertFalse(html.contains("NaN"))
-        assertTrue(get("/admin/experiments/${saved.id}/events").contains("이벤트 데이터가 없습니다"))
+        assertTrue(get("/admin/experiments/${saved.id}/events").contains("purchase"))
     }
 
     @Test
@@ -838,7 +1121,7 @@ class AdminMetricsIntegrationTest {
             active + mapOf("variants[0].weight" to "10", "variants[1].weight" to "90"),
             active + mapOf("variants[0].name" to "B", "variants[1].name" to "A"),
             active + ("key" to "renamed"), active + ("goalEventName" to "signup"),
-            active + ("targetingRules[0].expression" to "country == 'KR'"),
+            active + ("targetingRules[0].expression" to """prism:v1:{"attribute":"country","op":"eq","value":"KR"}"""),
             active + ("status" to "DRAFT")
         ).forEach { assertEquals(400, post("/admin/experiments/$id", it).statusCode()) }
         assertEquals(2, changes.findTop50ByExperimentIdOrderByIdDesc(id).size)
@@ -876,6 +1159,30 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `saving an older active form after pause reports a conflict and preserves the pause`() {
+        val experiment = service.createExperiment(ExperimentCreateDto("stale-form", "original", "purchase", listOf(VariantDto("A", 100))))
+        val id = experiment.id!!
+        service.startExperiment(id)
+        val path = "/admin/experiments/$id"
+        val firstTab = get("$path/edit")
+        val fields = mapOf("key" to experiment.key, "goalEventName" to "purchase", "variants[0].name" to "A",
+            "variants[0].weight" to "100", "description" to "original", "status" to "PAUSED")
+        assertEquals(302, post(path, fields).statusCode())
+        val stale = fields + mapOf("description" to "edited", "status" to "ACTIVE", "_csrf" to csrf(firstTab),
+            "editVersion" to editVersion(firstTab))
+        val response = postRaw(http, path, stale)
+        assertEquals(409, response.statusCode(), response.body())
+        assertEquals(editVersion(firstTab), editVersion(response.body()))
+        assertTrue(response.body().contains("최신 설정"))
+        val paused = experiments.findById(id).orElseThrow()
+        assertEquals(ExperimentStatus.PAUSED, paused.status)
+        assertEquals("original", paused.description)
+        assertEquals(400, postRaw(http, path, stale - "editVersion").statusCode())
+        assertEquals(302, post(path, fields + ("description" to "edited")).statusCode())
+        assertEquals("edited", experiments.findById(id).orElseThrow().description)
+    }
+
+    @Test
     fun `concurrent start prevents a stale draft edit and audit rolls back with mutation`() {
         val draft = service.createExperiment(ExperimentCreateDto("race", "before", "purchase",
             listOf(VariantDto("A", 50), VariantDto("B", 50))))
@@ -894,13 +1201,13 @@ class AdminMetricsIntegrationTest {
                 val entered = CountDownLatch(1)
                 stale = workers.submit {
                     entered.countDown()
-                    service.updateExperiment(id, ExperimentUpdateDto("race", "after", "purchase", ExperimentStatus.DRAFT,
+                    service.updateExperiment(id, draft.editVersion, ExperimentUpdateDto("race", "after", "purchase", ExperimentStatus.DRAFT,
                         listOf(VariantDto("A", 10), VariantDto("B", 90))))
                 }
                 assertTrue(entered.await(2, TimeUnit.SECONDS))
                 assertThrows(TimeoutException::class.java) { stale.get(100, TimeUnit.MILLISECONDS) }
             }
-            assertInstanceOf(IllegalArgumentException::class.java,
+            assertInstanceOf(org.springframework.dao.OptimisticLockingFailureException::class.java,
                 assertThrows(ExecutionException::class.java) { stale.get(5, TimeUnit.SECONDS) }.cause)
             assertEquals(ExperimentStatus.ACTIVE, experiments.findById(id).orElseThrow().status)
             assertEquals(2, changes.findTop50ByExperimentIdOrderByIdDesc(id).size)
@@ -1034,7 +1341,8 @@ class AdminMetricsIntegrationTest {
         }
         assertEquals(0L, experiments.count())
         assertEquals(0L, changes.count())
-        assertEquals(404, post("/admin/experiments/999999999", fields + ("variants[256].name" to "B")).statusCode())
+        assertEquals(404, postRaw(http, "/admin/experiments/999999999", fields + mapOf("variants[256].name" to "B",
+            "editVersion" to "0", "_csrf" to csrf(get("/admin/experiments/new")))).statusCode())
     }
 
     @Test
@@ -1070,7 +1378,7 @@ class AdminMetricsIntegrationTest {
         assertTrue(matched.body().contains("\"matched\":true"))
         assertTrue(preview(rule, """{"id":9007199254740992,"country":"KR"}""").body().contains("\"matched\":false"))
         assertTrue(preview(rule, """{"id":"9007199254740993"}""").body().contains("\"matched\":false"))
-        assertTrue(preview("age / 10 == 2", """{"age":29}""").body().contains("\"matched\":true"))
+        assertTrue(preview("""prism:v1:{"attribute":"age","op":"eq","value":29}""", """{"age":29}""").body().contains("\"matched\":true"))
         assertEquals(400, preview("prism:v2:{}", "{}").statusCode())
         assertEquals(400, preview(rule, """{"id":1,"id":2}""").statusCode())
         assertEquals(0L, experiments.count())
@@ -1204,18 +1512,293 @@ class AdminMetricsIntegrationTest {
         assertEquals(400, post("/admin/experiments", fields + ("targetingRules[0].expression" to "age >")).statusCode())
         assertEquals(400, post("/admin/experiments", fields + ("startsAt" to "not-a-date")).statusCode())
         assertEquals(400, post("/admin/experiments", fields + ("description" to "x".repeat(256))).statusCode())
-        assertEquals(302, post("/admin/experiments", fields).statusCode())
+        val withBlankRow = fields + ("targetingRules[0].expression" to "  ")
+        assertEquals(302, post("/admin/experiments", withBlankRow).statusCode())
         val id = experiments.findByKey("operations")!!.id!!
-        val active = fields + ("status" to "ACTIVE")
+        val active = withBlankRow + ("status" to "ACTIVE")
         assertEquals(302, post("/admin/experiments/$id", active).statusCode())
         assertEquals(302, post("/admin/experiments/$id", active + ("trafficAllocation" to "25")).statusCode())
         assertEquals(400, post("/admin/experiments/$id", active).statusCode())
         assertEquals(400, post("/admin/experiments/$id", active + mapOf("trafficAllocation" to "25", "guardrailEvents" to "other")).statusCode())
-        impressions.save(ImpressionLogEntity(experimentKey = "operations", variant = "A", userId = "u"))
-        conversions.save(ConversionLogEntity(experimentKey = "operations", variant = "A", userId = "u", eventName = "payment_failed"))
+        val shown = impressions.save(ImpressionLogEntity(experimentKey = "operations", variant = "A", userId = "u"))
+        conversions.save(ConversionLogEntity(experimentKey = "operations", variant = "A", userId = "u", eventName = "payment_failed", impressionId = shown.id!!))
         assertTrue(get("/admin/experiments/$id/events").contains("가드레일"))
         val missing = http.send(HttpRequest.newBuilder(uri("/admin/experiments/999999999")).GET().build(), HttpResponse.BodyHandlers.ofString())
         assertEquals(404, missing.statusCode())
+    }
+
+    @Test
+    fun `draft edits cannot silently invalidate an enabled guardrail`() {
+        val variants = listOf(VariantDto("control", 50), VariantDto("new", 50))
+        val exp = service.createExperiment(ExperimentCreateDto("guardrail-design", "", "paid", variants, guardrailEventNames = setOf("failed")))
+        val rule = GuardrailRuleInput("failed", "control", 1, java.math.BigDecimal.ONE, "oncall", true, -1)
+        guardrails.configure(exp.id!!, rule)
+        val draft = ExperimentUpdateDto(exp.key, "", "paid", ExperimentStatus.DRAFT, variants, guardrailEventNames = setOf("failed"))
+        for (change in listOf(draft.copy(guardrailEventNames = emptySet()), draft.copy(variants = listOf(VariantDto("new", 100))),
+                draft.copy(status = ExperimentStatus.ACTIVE, variants = listOf(VariantDto("control", 100), VariantDto("new", 0))))) {
+            val error = assertThrows(IllegalArgumentException::class.java) { service.updateExperiment(exp.id!!, exp.editVersion, change) }
+            assertTrue(error.message.orEmpty().contains("failed"))
+        }
+        val version = guardrailRules.findByExperimentIdAndEventName(exp.id!!, "failed")!!.version
+        guardrails.configure(exp.id!!, rule.copy(enabled = false, version = version))
+        service.updateExperiment(exp.id!!, exp.editVersion, draft.copy(guardrailEventNames = emptySet()))
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `pause and resume between scheduled checks starts a new alert episode`(scheduledEnd: Boolean) {
+        val variants = listOf(VariantDto("A", 50), VariantDto("B", 50))
+        val endsAt = if (scheduledEnd) LocalDateTime.now(ZoneOffset.UTC).plusDays(1).withNano(0) else null
+        val exp = service.createExperiment(ExperimentCreateDto("guardrail-state", "", "paid", variants, endsAt = endsAt,
+            guardrailEventNames = setOf("failed")))
+        val id = exp.id!!
+        guardrails.configure(id, GuardrailRuleInput("failed", "A", 1, java.math.BigDecimal.ONE, "oncall", true, -1))
+        service.startExperiment(id)
+        impressions.save(ImpressionLogEntity(experimentKey = exp.key, variant = "A", userId = "alice"))
+        val b = impressions.save(ImpressionLogEntity(experimentKey = exp.key, variant = "B", userId = "bob"))
+        conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = "B", userId = "bob", eventName = "failed", impressionId = b.id!!))
+        guardrails.check(id)
+        val original = guardrailAlerts.findAll().single()
+        val edit = ExperimentUpdateDto(exp.key, "", "paid", ExperimentStatus.PAUSED, variants, endsAt = endsAt, guardrailEventNames = setOf("failed"))
+        service.updateExperiment(id, experiments.findById(id).orElseThrow().editVersion, edit)
+        assertEquals("운영자 일시중지", guardrailAlerts.findById(original.id!!).orElseThrow().closeReason)
+        val running = service.startExperiment(id)
+        assertFalse(guardrails.pause(id, original.id!!, running.editVersion))
+        assertEquals(1L, guardrailAlerts.count(), "A rejected pause must not create an alert")
+        guardrails.check(id)
+        val fresh = guardrailAlerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).single()
+        assertNotEquals(original.id, fresh.id)
+        if (endsAt != null) service.advanceSchedule(id, endsAt) else service.endExperiment(id)
+        assertEquals("감시 종료", guardrailAlerts.findById(fresh.id!!).orElseThrow().closeReason)
+    }
+
+    @Test
+    fun `guardrail notification links open the specific historical alert and its event`() {
+        val exp = service.createExperiment(ExperimentCreateDto("guardrail-links", "", "paid", listOf(VariantDto("A", 50), VariantDto("B", 50)),
+            guardrailEventNames = setOf("a-first", "payment-failed")))
+        val id = exp.id!!
+        guardrails.configure(id, GuardrailRuleInput("payment-failed", "A", 1, java.math.BigDecimal.ONE, "oncall", true, -1))
+        val rule = guardrailRules.findByExperimentIdAndEventName(id, "payment-failed")!!
+        val now = LocalDateTime.now(ZoneOffset.UTC)
+        val oldest = guardrailAlerts.saveAll((1..31).map { GuardrailAlertEntity(rule = rule, variant = "B", controlVariant = "A",
+            controlUsers = 0, controlExposed = 1, variantUsers = 1, variantExposed = 1, minimumUsers = 1,
+            thresholdPoints = java.math.BigDecimal.ONE, recipient = "oncall", openedAt = now, closedAt = now, closeReason = "감시 종료") }).first()
+        val path = "/admin/experiments/$id/guardrails"
+        val element = """id="alert-${oldest.id}""""
+        assertFalse(get(path).contains(element))
+        val linked = get("$path?alertId=${oldest.id}")
+        assertTrue(linked.contains(element))
+        assertTrue(linked.contains("""name="eventName" value="payment-failed""""))
+        val other = qaExperiment("unrelated-guardrail")
+        val foreign = http.send(HttpRequest.newBuilder(uri("/admin/experiments/${other.id}/guardrails?alertId=${oldest.id}")).GET().build(),
+            HttpResponse.BodyHandlers.ofString())
+        assertEquals(404, foreign.statusCode())
+    }
+
+    @Test
+    fun `guardrails compare unique attributed users against an explicit control and pause only a current breach`() {
+        val key = "guardrail-checkout"
+        val event = "payment_failed"
+        val experiment = service.createExperiment(ExperimentCreateDto(key, "", "paid",
+            listOf(VariantDto("B", 45), VariantDto("C", 10), VariantDto("A", 45)), guardrailEventNames = setOf(event, "cancel")))
+        val id = experiment.id!!
+        val path = "/admin/experiments/$id/guardrails"
+        val fields = mapOf("eventName" to event, "controlVariant" to "A", "minimumUsers" to "4",
+            "thresholdPoints" to "25.00", "recipient" to "payment-team", "enabled" to "true", "version" to "-1")
+        assertTrue(get("/admin/experiments/$id").contains(path))
+        assertTrue(get("$path?event=$event").contains("변형별 최소 노출 사용자 수"))
+        assertEquals(403, postRaw(http, path, fields).statusCode())
+        for ((name, value) in listOf("thresholdPoints" to "0", "minimumUsers" to "0", "controlVariant" to "missing",
+                "eventName" to "paid", "recipient" to " ")) {
+            assertEquals(400, post(path, fields + (name to value)).statusCode())
+        }
+        assertEquals(302, post(path, fields).statusCode())
+        assertEquals(409, post(path, fields).statusCode())
+        service.startExperiment(id)
+        fun show(variant: String, user: Int) = impressions.save(ImpressionLogEntity(experimentKey = key,
+            variant = variant, userId = "$variant-$user"))
+        fun eventFor(shown: ImpressionLogEntity, variant: String = shown.variant, name: String = event) =
+            conversions.save(ConversionLogEntity(experimentKey = key, variant = variant, userId = shown.userId,
+                impressionId = shown.id!!, eventName = name))
+        val control = (1..3).map { show("A", it) }
+        val treatment = (1..4).map { show("B", it) }
+        eventFor(control.first())
+        eventFor(treatment.first())
+        eventFor(treatment.first()) // Repeated failures by the same user count once.
+        eventFor(treatment.last(), name = "cancel")
+        eventFor(control.last(), "B") // Does not match the linked exposure variant.
+        eventFor(treatment[1])
+        guardrails.check(id)
+        assertTrue(guardrailAlerts.findAll().isEmpty())
+        show("A", 4)
+        assertFalse(guardrails.pause(id, -1L, experiments.findById(id).orElseThrow().editVersion))
+        assertTrue(guardrailAlerts.findAll().isEmpty())
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val runs = (1..2).map { pool.submit { guardrails.check(id) } }
+            runs.forEach { it.get(10, TimeUnit.SECONDS) }
+        } finally { pool.shutdownNow() }
+        val first = guardrailAlerts.findAll().single()
+        assertEquals(listOf(1L, 4L, 2L, 4L), listOf(first.controlUsers, first.controlExposed, first.variantUsers, first.variantExposed))
+        assertEquals(ExperimentStatus.ACTIVE, experiments.findByKey(key)!!.status)
+        assertTrue(get(path).contains("payment-team"))
+        val firstPause = "$path/alerts/${first.id}/pause"
+        val version = editVersion(get(path))
+        eventFor(control[1]) // Recovered between the screen render and the manual action.
+        assertEquals(400, post(firstPause, mapOf("editVersion" to version)).statusCode())
+        guardrails.check(id)
+        assertNotNull(guardrailAlerts.findById(first.id!!).orElseThrow().closedAt)
+        assertEquals(ExperimentStatus.ACTIVE, experiments.findByKey(key)!!.status)
+
+        eventFor(treatment[2])
+        guardrails.check(id)
+        val second = guardrailAlerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).single()
+        assertNotEquals(first.id, second.id)
+        val pause = "$path/alerts/${second.id}/pause"
+        assertEquals(400, post(firstPause, mapOf("editVersion" to version)).statusCode())
+        assertEquals(409, post(pause, mapOf("editVersion" to "-1")).statusCode())
+        assertEquals(403, postRaw(http, pause, mapOf("editVersion" to version)).statusCode())
+        assertEquals(302, post(pause, mapOf("editVersion" to version)).statusCode())
+        assertEquals(ExperimentStatus.PAUSED, experiments.findByKey(key)!!.status)
+        assertEquals("admin", changes.findAll().single { it.action == "PAUSE" }.actor)
+        assertTrue(get(path).contains("운영자 일시중지"))
+        assertEquals(409, post(pause, mapOf("editVersion" to version)).statusCode())
+    }
+
+    @Test
+    fun `notification is durably retried with the same recipient and idempotency key across rule edits`() {
+        val exp = service.createExperiment(ExperimentCreateDto("guardrail-delivery", "", "goal",
+            listOf(VariantDto("A", 50), VariantDto("B", 50)), guardrailEventNames = setOf("error")))
+        val id = exp.id!!
+        val initial = GuardrailRuleInput("error", "A", 1, java.math.BigDecimal.ONE, "checkout-oncall", true, -1)
+        guardrails.configure(id, initial)
+        service.startExperiment(id)
+        impressions.save(ImpressionLogEntity(experimentKey = exp.key, variant = "A", userId = "1"))
+        val shown = impressions.save(ImpressionLogEntity(experimentKey = exp.key, variant = "B", userId = "2"))
+        conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = "B", userId = "2", eventName = "error", impressionId = shown.id!!))
+        guardrails.check(id)
+        val alert = guardrailAlerts.findAll().single()
+        val rule = guardrailRules.findByExperimentIdAndEventName(id, "error")!!
+        guardrails.configure(id, initial.copy(recipient = "new-owner", enabled = false, version = rule.version))
+        assertTrue(guardrailRules.monitoredExperiments().isEmpty())
+
+        val requests = CopyOnWriteArrayList<Pair<String, String>>()
+        val firstReceived = CountDownLatch(1)
+        val reply = CountDownLatch(1)
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/notify") { exchange ->
+            exchange.use {
+                requests.add(it.requestHeaders.getFirst("Idempotency-Key") to it.requestBody.bufferedReader().readText())
+                if (requests.size == 1) {
+                    firstReceived.countDown()
+                    reply.await(10, TimeUnit.SECONDS)
+                }
+                it.sendResponseHeaders(if (requests.size == 1) 503 else 204, -1)
+            }
+        }
+        server.start()
+        try {
+            val webhook = GuardrailWebhook("http://127.0.0.1:${server.address.port}/notify", "")
+            val sender = GuardrailNotifications(guardrailRules, guardrailAlerts, guardrails, webhook, transactions, true)
+            val now = LocalDateTime.now(ZoneOffset.UTC)
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val pending = executor.submit { sender.deliverDue(now) }
+                assertTrue(firstReceived.await(5, TimeUnit.SECONDS))
+                GuardrailNotifications(guardrailRules, guardrailAlerts, guardrails, webhook, transactions, true).deliverDue(now)
+                reply.countDown()
+                pending.get(5, TimeUnit.SECONDS)
+                assertEquals(1, requests.size)
+            } finally {
+                reply.countDown()
+                executor.shutdownNow()
+            }
+            val failed = guardrailAlerts.findById(alert.id!!).orElseThrow()
+            assertNull(failed.deliveredAt)
+            assertEquals(1, failed.attempts)
+            sender.deliverDue(now)
+            assertEquals(1, requests.size)
+            sender.deliverDue(failed.nextAttemptAt.plusSeconds(1))
+            sender.deliverDue(failed.nextAttemptAt.plusMinutes(2))
+            assertEquals(2, requests.size)
+            assertEquals(requests[0], requests[1])
+            assertEquals("prism-guardrail-${alert.id}", requests[0].first)
+            val payload = ObjectMapper().readTree(requests[0].second)
+            assertEquals("checkout-oncall", payload.path("recipient").asText())
+            assertEquals("error", payload.path("eventName").asText())
+            assertEquals(1L, payload.path("variantUsers").asLong())
+            assertNotNull(guardrailAlerts.findById(alert.id!!).orElseThrow().deliveredAt)
+
+            val slack = GuardrailWebhook("http://127.0.0.1:${server.address.port}/notify", "", "slack", "https://admin.example/prism/")
+            assertFalse(slack.acceptsRecipient("<!channel>"))
+            assertTrue(slack.acceptsRecipient("U123ABC"))
+            val disabled = guardrailRules.findByExperimentIdAndEventName(id, "error")!!
+            guardrails.configure(id, initial.copy(recipient = "U123ABC", version = disabled.version))
+            guardrails.check(id)
+            val reopened = guardrailAlerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).single()
+            GuardrailNotifications(guardrailRules, guardrailAlerts, guardrails, slack, transactions, true).deliverDue()
+            assertEquals(3, requests.size)
+            val message = ObjectMapper().readTree(requests.last().second)
+            assertTrue(message.path("text").asText().contains("<@U123ABC>"))
+            assertTrue(message.path("blocks")[0].path("text").path("text").asText()
+                .contains("https://admin.example/prism/admin/experiments/$id/guardrails?alertId=${reopened.id}#alert-${reopened.id}"))
+            assertEquals("plain_text", message.path("blocks")[1].path("text").path("type").asText())
+        } finally { server.stop(0) }
+    }
+
+
+    @Test
+    fun `feature releases end atomically preserve the previous settings and only roll back the current owner`() {
+        val feature = "release.checkout"
+        features.register(feature, "Checkout", """{"layout":{"default":"standard"}}""")
+        fun create(key: String, layout: String) = service.createExperiment(ExperimentCreateDto(key, "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50, """{"layout":"$layout"}""")), featureKey = feature))
+        val first = create("first-release", "compact")
+        val second = create("second-release", "wide")
+        val firstPath = "/admin/experiments/${first.id}"
+        val secondPath = "/admin/experiments/${second.id}"
+        fun form(html: String, choice: String, ending: Boolean = false) = mapOf(
+            "choice" to choice, "endNow" to ending.toString(), "editVersion" to editVersion(html),
+            "releaseVersion" to Regex("""name="releaseVersion"[^>]*value="([0-9]+)"""").find(html)!!.groupValues[1])
+        fun submit(path: String, fields: Map<String, String>, expected: Int) {
+            val response = post("$path/release", fields)
+            assertEquals(expected, response.statusCode(), response.body())
+        }
+        fun current() = features.definition(feature)
+
+        service.startExperiment(first.id!!)
+        val end = get("$firstPath/end")
+        assertTrue(end.contains("B 채택"))
+        val chooseFirst = form(end, first.variants.last().id.toString(), true)
+        assertEquals(403, postRaw(http, "$firstPath/release", chooseFirst).statusCode())
+        submit(firstPath, chooseFirst + ("choice" to second.variants.last().id.toString()), 400)
+        assertEquals(ExperimentStatus.ACTIVE, experiments.findByKey(first.key)!!.status)
+        assertNull(current().liveSettingsJson)
+        submit(firstPath, chooseFirst, 302)
+        submit(firstPath, chooseFirst, 409)
+        assertEquals(ExperimentStatus.ENDED, experiments.findByKey(first.key)!!.status)
+        assertEquals(first.id, current().liveExperimentId)
+        assertEquals("""{"layout":"compact"}""", current().liveSettingsJson)
+        assertEquals("admin", changes.findAll().single { it.action == "RELEASE_ADOPT" }.actor)
+        val oldRollback = form(get(firstPath), "ROLLBACK")
+
+        service.startExperiment(second.id!!)
+        submit(secondPath, form(get("$secondPath/end"), "DEFER", true), 302)
+        submit(secondPath, form(get(secondPath), "KEEP"), 302)
+        assertEquals(ReleaseDecision.KEEP, experiments.findByKey(second.key)!!.releaseDecision)
+        assertEquals(first.id, current().liveExperimentId)
+        submit(secondPath, form(get(secondPath), second.variants.last().id.toString()), 302)
+        assertEquals("""{"layout":"wide"}""", current().liveSettingsJson)
+        assertTrue(get("/admin/features").contains("$secondPath#feature-release"))
+        submit(firstPath, oldRollback, 409)
+        submit(firstPath, oldRollback + ("releaseVersion" to current().releaseVersion.toString()), 400)
+        submit(secondPath, form(get(secondPath), "ROLLBACK"), 302)
+        assertEquals(first.id, current().liveExperimentId)
+        assertEquals("""{"layout":"compact"}""", current().liveSettingsJson)
+        submit(firstPath, form(get(firstPath), "ROLLBACK"), 302)
+        assertNull(current().liveSettingsJson)
+        assertNull(current().liveExperimentId)
+        assertEquals(0L, impressions.count())
     }
 
     @Test
@@ -1257,6 +1840,186 @@ class AdminMetricsIntegrationTest {
         service.pauseExperiment(firstId)
         service.startExperiment(secondId)
         assertThrows(IllegalArgumentException::class.java) { service.startExperiment(firstId) }
+    }
+
+    @Test
+    fun `preflight compares effective settings and checks attributable QA evidence without modifying the draft`() {
+        val key = "preflight-checkout"
+        val goal = "preflight_purchase"
+        val feature = "preflight.checkout"
+        features.register(feature, "Checkout", """{"layout":{"default":"standard","options":["standard","compact"]}}""")
+        val a = VariantDto("A", 50)
+        val b = VariantDto("B", 50, """{"layout":"standard"}""")
+        val disabled = VariantDto("disabled", 0, """{"layout":"compact"}""")
+        val experiment = service.createExperiment(ExperimentCreateDto(key, "", goal, listOf(a, b, disabled), featureKey = feature))
+        val id = requireNotNull(experiment.id)
+        val detail = "/admin/experiments/$id"
+        val path = "$detail/preflight"
+        fun qaRow(html: String, variant: String): String =
+            requireNotNull(Regex("""<li data-qa-variant="${Regex.escape(variant)}">(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)
+                .find(html)).groupValues[1]
+        val isoTimes = """<time datetime="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}[^"]*Z">""".toRegex()
+
+        assertTrue(get(detail).contains("실험 시작 전 점검"))
+        assertTrue(get("$detail/edit").contains("실험 시작 전 점검"))
+
+        val initial = get("$path?listKeyword=checkout")
+        assertTrue(initial.contains("같은 값을 공유하는 변형 A, B"))
+        assertTrue(initial.contains("목표 이벤트의 귀속된 수집 기록이 없습니다"))
+        assertTrue(initial.contains("만료되지 않은 QA 배정"))
+        assertTrue(initial.contains("기준 전환율과 최소 검출 효과"))
+        assertTrue(initial.contains("다음 조치"))
+        val actionLinks = Regex("""href="#preflight-([A-Z_]+)"""")
+        assertEquals(listOf("VARIANTS", "GOAL_EVENT", "SAMPLE_DESIGN", "QA"),
+            actionLinks.findAll(initial).map { it.groupValues[1] }.toList())
+        assertTrue(initial.contains("$detail/analysis#sample-design-inputs"))
+        assertTrue(initial.contains("$detail?listKeyword=checkout"))
+        assertTrue(initial.contains("변형별 QA 진단"))
+        assertTrue(qaRow(initial, "A").contains("QA 배정 필요"))
+        assertTrue(qaRow(initial, "B").contains("0명"))
+        assertFalse(initial.contains("data-qa-variant=\"disabled\""))
+        assertEquals(403, postRaw(http, path, emptyMap()).statusCode())
+
+        service.updateExperiment(id, experiments.findById(id).orElseThrow().editVersion, ExperimentUpdateDto(key, "", goal, ExperimentStatus.DRAFT,
+            listOf(a, b.copy(settingsJson = """{"layout":"compact"}"""), disabled), featureKey = feature))
+        val plan = post("$detail/analysis/plan", mapOf("controlVariant" to "A", "sampleDesignEnabled" to "true",
+            "hypothesis" to "A more compact checkout improves purchases", "baselinePercent" to "10",
+            "effectPoints" to "1", "dailyUsers" to "200", "minimumDays" to "7"))
+        assertEquals(302, plan.statusCode(), plan.body())
+
+        fun record(experimentKey: String, variant: String, user: String, timestamp: LocalDateTime) {
+            val exposure = impressions.save(ImpressionLogEntity(experimentKey = experimentKey, variant = variant, userId = user, timestamp = timestamp))
+            conversions.save(ConversionLogEntity(experimentKey = experimentKey, variant = variant, userId = user, eventName = goal,
+                impressionId = exposure.id!!, timestamp = timestamp.plusSeconds(1)))
+        }
+
+        val now = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        record("older-checkout", "A", "other-user", now.minusDays(31))
+        val past = get(path)
+        assertTrue(past.contains("과거 수집 이력이 있습니다"))
+        assertTrue(past.contains("필요 표본 수와 운영 기간이 분석 계획에 고정돼 있습니다"))
+        assertTrue(past.contains("양수 비중의 변형에 서로 다른 값이 전달됩니다"))
+
+        qaService.create(id, QaAssignmentInput("qa-a", "A", now.plusDays(1)))
+        qaService.create(id, QaAssignmentInput("qa-b", "B", now.plusDays(1)))
+        qaAssignments.save(QaAssignmentEntity(experiment = experiment, userId = "expired-b", variant = "B", expiresAt = now.minusDays(1)))
+        record(key, "A", "qa-a", now.minusHours(1))
+        record(key, "B", "expired-b", now.minusDays(2))
+        record(key, "A", "qa-b", now.minusHours(1))
+        record("other-checkout", "B", "qa-b", now.minusHours(1))
+        val exposures = """data-qa-exposure(?:="[^"]*")?>([^<]+)""".toRegex()
+        val converted = """data-qa-conversion(?:="[^"]*")?>([^<]+)""".toRegex()
+        val ordinaryLogs = get(path)
+        assertEquals("0/2개 변형", exposures.find(ordinaryLogs)?.groupValues?.get(1))
+        assertEquals("0/2개 변형", converted.find(ordinaryLogs)?.groupValues?.get(1))
+        assertTrue(qaRow(ordinaryLogs, "B").contains("노출 미수집"))
+        assertTrue(qaRow(ordinaryLogs, "B").contains("1명"))
+        assertFalse(qaRow(ordinaryLogs, "B").contains("<time"))
+        assertTrue(ordinaryLogs.contains("$detail/integration#qa-preview"))
+        val qaGuide = get("$detail/integration")
+        assertTrue(qaGuide.contains("prism.evaluateQa"))
+        assertTrue(qaGuide.contains("""href="$path""""))
+
+        val aPreview = qaPreview.preview(QaPreviewRequest("qa-a", key))
+        qaPreview.recordExposure(aPreview.exposure)
+        qaPreview.recordConversion(QaConversionRequest(key, aPreview.exposure.id, goal))
+        val partial = get(path)
+        assertTrue(partial.contains("최근 30일 내 이 목표 이벤트의 수집 이력이 있습니다"))
+        assertEquals("1/2개 변형", exposures.find(partial)?.groupValues?.get(1))
+        assertEquals("1/2개 변형", converted.find(partial)?.groupValues?.get(1))
+        assertTrue(qaRow(partial, "A").contains("노출·전환 확인"))
+        assertEquals(2, isoTimes.findAll(qaRow(partial, "A")).count())
+        assertFalse(partial.contains("qa-a"))
+
+        val bPreview = qaPreview.preview(QaPreviewRequest("qa-b", key))
+        qaPreview.recordExposure(bPreview.exposure)
+        val unlinked = get(path)
+        assertEquals("2/2개 변형", exposures.find(unlinked)?.groupValues?.get(1))
+        assertEquals("1/2개 변형", converted.find(unlinked)?.groupValues?.get(1))
+        assertTrue(qaRow(unlinked, "B").contains("목표 전환 미수집"))
+        assertEquals(1, isoTimes.findAll(qaRow(unlinked, "B")).count())
+        qaPreview.recordConversion(QaConversionRequest(key, bPreview.exposure.id, goal))
+        val completed = get(path)
+        assertTrue(completed.contains("<strong>4/4</strong>"))
+        assertTrue(completed.contains("추가 확인할 항목이 없습니다."))
+        assertFalse(actionLinks.containsMatchIn(completed))
+        assertEquals("2/2개 변형", converted.find(completed)?.groupValues?.get(1))
+        assertEquals(ExperimentStatus.DRAFT, experiments.findById(id).orElseThrow().status)
+
+        val bAssignment = requireNotNull(qaAssignments.findByExperimentIdAndUserId(id, "qa-b"))
+        qaService.update(id, requireNotNull(bAssignment.id), requireNotNull(bAssignment.version),
+            QaAssignmentInput("qa-b", "B", now.plusDays(2)))
+        val revised = get(path)
+        assertEquals("1/2개 변형", exposures.find(revised)?.groupValues?.get(1))
+        assertEquals("1/2개 변형", converted.find(revised)?.groupValues?.get(1))
+        assertTrue(qaRow(revised, "B").contains("노출 미수집"))
+        assertFalse(qaRow(revised, "B").contains("<time"))
+
+        service.startExperiment(id)
+        val active = http.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(409, active.statusCode())
+        assertFalse(get(detail).contains("실험 시작 전 점검"))
+    }
+
+    @Test
+    fun `preflight shows QA exposure while the goal conversion is pending`() {
+        val experiment = experiments.save(ExperimentEntity(key = "preflight-pending", description = "", goalEventName = "purchase").apply {
+            addVariant(VariantEntity(name = "A", weight = 100))
+        })
+        val id = requireNotNull(experiment.id)
+        qaService.create(id, QaAssignmentInput("pending-qa", "A", LocalDateTime.now(ZoneOffset.UTC).withNano(0).plusDays(1)))
+        val preview = qaPreview.preview(QaPreviewRequest("pending-qa", experiment.key))
+        qaPreview.recordExposure(preview.exposure)
+        val page = get("/admin/experiments/$id/preflight")
+        assertTrue(page.contains("data-qa-stage=\"CONVERSION_PENDING\">목표 전환 미수집"))
+        assertTrue(page.contains(">1/1개 변형</span>"))
+        assertTrue(page.contains("aria-label=\"QA 목표 전환이 확인된 변형\""))
+    }
+
+    @Test
+    fun `preflight shows delayed QA conversions and distinguishes QA from production goal evidence`() {
+        val goal = "preflight_new_goal"
+        val experiment = experiments.save(ExperimentEntity(key = "preflight-delayed-goal", description = "", goalEventName = goal).apply {
+            addVariant(VariantEntity(name = "A", weight = 100))
+        })
+        val id = requireNotNull(experiment.id)
+        val path = "/admin/experiments/$id/preflight"
+        val now = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        qaService.create(id, QaAssignmentInput("delayed-qa", "A", now.plusDays(1)))
+        val old = qaPreview.preview(QaPreviewRequest("delayed-qa", experiment.key)).exposure
+        val assignment = qaAssignments.findById(old.assignmentId).orElseThrow()
+        qaExposures.save(QaExposureEntity(old.id, assignment, old.assignmentVersion, experiment.variants.single(),
+            goal, now.minusDays(31)))
+        val exposures = """data-qa-exposure(?:="[^"]*")?>([^<]+)""".toRegex()
+        val conversions = """data-qa-conversion(?:="[^"]*")?>([^<]+)""".toRegex()
+
+        val initial = get(path)
+        assertTrue(initial.contains("SDK에서 보내는 이름을 확인하세요."))
+        qaPreview.recordConversion(QaConversionRequest(experiment.key, old.id, goal))
+
+        val delayed = get(path)
+        val convertedAt = requireNotNull(qaExposures.findById(old.id).orElseThrow().convertedAt)
+        assertEquals("0/1개 변형", exposures.find(delayed)?.groupValues?.get(1))
+        assertEquals("1/1개 변형", conversions.find(delayed)?.groupValues?.get(1))
+        assertTrue(delayed.contains("datetime=\"${convertedAt}Z\""))
+        assertTrue(delayed.contains("운영 수집 이력 없음 · QA 전환 확인됨"))
+        assertFalse(delayed.contains("SDK에서 보내는 이름을 확인하세요."))
+
+        val fresh = qaPreview.preview(QaPreviewRequest("delayed-qa", experiment.key)).exposure
+        qaPreview.recordExposure(fresh)
+        val unpaired = get(path)
+        assertEquals("1/1개 변형", exposures.find(unpaired)?.groupValues?.get(1))
+        assertEquals("1/1개 변형", conversions.find(unpaired)?.groupValues?.get(1))
+        val completed = """data-qa-completed(?:="[^"]*")?>([^<]+)""".toRegex()
+        assertEquals("0/1개 변형", completed.find(unpaired)?.groupValues?.get(1))
+        assertTrue(unpaired.contains("최근 QA 노출로 목표 행동을 다시 실행하세요."))
+        assertTrue(unpaired.contains("data-qa-stage=\"RECENT_EXPOSURE_CONVERSION_PENDING\">최근 노출의 전환 필요"))
+
+        qaPreview.recordConversion(QaConversionRequest(experiment.key, fresh.id, goal))
+        val complete = get(path)
+        assertEquals("1/1개 변형", completed.find(complete)?.groupValues?.get(1))
+        assertTrue(complete.contains("data-qa-stage=\"COMPLETE\">노출·전환 확인"))
+        assertTrue(complete.contains("운영 수집 이력 없음 · QA 전환 확인됨"))
     }
 
     @Test
@@ -1346,7 +2109,17 @@ class AdminMetricsIntegrationTest {
         assertEquals(200, list.statusCode())
         assertFalse(list.body().contains("새 실험 만들기"))
         assertEquals(403, request("/admin/experiments/new").statusCode())
+        assertEquals(403, postRaw(anonymous, "$detail/guardrails", mapOf("_csrf" to csrf(list.body()))).statusCode())
+        assertEquals(403, postRaw(anonymous, "$detail/guardrails/alerts/1/pause", mapOf("_csrf" to csrf(list.body()))).statusCode())
         assertEquals(403, request(endPath).statusCode())
+        assertEquals(403, postRaw(anonymous, "$detail/release", mapOf("_csrf" to csrf(list.body()))).statusCode())
+        assertEquals(403, request("$detail/preflight").statusCode())
+        assertEquals(403, postRaw(anonymous, "$detail/preflight", mapOf("_csrf" to csrf(list.body()))).statusCode())
+        assertFalse(request(detail).body().contains("실험 시작 전 점검"))
+        val viewerGuide = request("$detail/integration")
+        assertEquals(200, viewerGuide.statusCode())
+        assertTrue(viewerGuide.body().contains("prism.evaluateQa"))
+        assertFalse(viewerGuide.body().contains("""href="$detail/preflight""""))
         assertEquals(403, postRaw(anonymous, endPath, mapOf("confirmed" to "true", "_csrf" to csrf(list.body()))).statusCode())
         assertFalse(request(detail).body().contains("해설 보기"))
         assertEquals(403, postRaw(anonymous, "$detail/explanation", mapOf("_csrf" to csrf(list.body()))).statusCode())
@@ -1365,8 +2138,8 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
-    fun `invalid historical locked configuration can stop without rewriting its original values`() {
-        val experiment = experiments.save(ExperimentEntity(key = "old", description = "", status = ExperimentStatus.ACTIVE).apply {
+    fun `ending an experiment with invalid weights preserves the recorded configuration`() {
+        val experiment = experiments.save(ExperimentEntity(key = "old", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "A", weight = 40)); addVariant(VariantEntity(name = "B", weight = 40))
             addTargetingRule(TargetingRuleEntity(expression = ""))
         })
@@ -1374,7 +2147,7 @@ class AdminMetricsIntegrationTest {
         val stopped = experiments.findById(experiment.id!!).orElseThrow()
         assertEquals(ExperimentStatus.ENDED, stopped.status)
         assertTrue(stopped.configurationLocked)
-        assertNull(stopped.goalEventName)
+        assertEquals("purchase", stopped.goalEventName)
         val weights = TransactionTemplate(transactions).execute {
             experiments.findById(experiment.id!!).orElseThrow().variants.map { it.weight }
         }
@@ -1395,9 +2168,12 @@ class AdminMetricsIntegrationTest {
         })
         val insufficient = get("/admin/experiments/${experiment.id}")
         assertTrue(insufficient.contains("배정 검정에 필요한 표본 부족"))
-        expose("A", 100); expose("B", 100)
-        conversions.saveAll((0 until 10).map { ConversionLogEntity(experimentKey = "srm", variant = "A", userId = "A-$it", eventName = "purchase") } +
-            (0 until 30).map { ConversionLogEntity(experimentKey = "srm", variant = "B", userId = "B-$it", eventName = "purchase") })
+        val groupA = expose("A", 100)
+        val groupB = expose("B", 100)
+        conversions.saveAll((groupA.take(10) + groupB.take(30)).map { shown ->
+            ConversionLogEntity(experimentKey = shown.experimentKey, variant = shown.variant, userId = shown.userId,
+                eventName = "purchase", impressionId = shown.id!!)
+        })
         // Repeat rows must not cause SRM or change the user-level conversion test.
         expose("A", 100)
         val balanced = get("/admin/experiments/${experiment.id}")

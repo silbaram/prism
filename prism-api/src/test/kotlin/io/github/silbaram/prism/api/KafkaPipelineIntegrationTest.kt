@@ -59,7 +59,7 @@ class KafkaPipelineIntegrationTest {
         assertTrue(condition())
     }
     @Test fun `broker acknowledgement precedes eventual materialization and exports both experiment and population events`() {
-        experiments.save(ExperimentEntity(key = "checkout", description = "", status = ExperimentStatus.ACTIVE).apply {
+        experiments.save(ExperimentEntity(key = "checkout", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "A", weight = 100))
         })
         policies.save(PopulationPolicyEntity(holdoutBasisPoints = 0))

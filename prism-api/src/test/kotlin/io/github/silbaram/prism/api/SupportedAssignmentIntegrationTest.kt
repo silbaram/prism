@@ -18,9 +18,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.support.StaticApplicationContext
 import org.springframework.core.env.Environment
 import java.net.URI
-import java.net.URLEncoder
 import java.net.http.*
-import java.nio.charset.StandardCharsets
 import java.time.Duration
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
@@ -183,21 +181,40 @@ class SupportedAssignmentIntegrationTest {
     }
 
     @Test
+    fun `explicit remote outcome tracks its own impression after reassignment`() {
+        experiment(controlWeight = 100)
+        client(EvaluationMode.REMOTE).use { transport ->
+            val sdk = PrismExperimentClient(transport)
+            val first = sdk.assign("u", "checkout")
+            val second = sdk.assignSupported("u", "checkout", setOf("control", "B"))
+            assertNotNull(first.remoteImpressionId)
+            assertNotEquals(first.remoteImpressionId, second.remoteImpressionId)
+            assertTrue(sdk.track(first, "purchase"))
+            assertTrue(sdk.trackIfAssigned("u", "checkout", "latest"))
+            assertFalse(sdk.track(first.copy(userId = "other"), "purchase"))
+            assertFalse(sdk.track(first.copy(experimentKey = "other"), "purchase"))
+            assertFalse(sdk.track(first.copy(variant = "B"), "purchase"))
+            assertFalse(sdk.track(first.copy(remoteImpressionId = null), "purchase"))
+            assertEquals(mapOf("purchase" to first.remoteImpressionId, "latest" to second.remoteImpressionId),
+                conversions.findAll().associate { it.eventName to it.impressionId })
+        }
+    }
+
+    @Test
     fun `assignment HTTP rejects blank and oversized identities before sticky or exposure writes`() {
         experiment(stickyBucketing = true)
         HttpClient.newHttpClient().use { http ->
             for ((user, key) in listOf("" to "checkout", " \t " to "checkout", "u".repeat(256) to "checkout",
                 "u" to "", "u" to " \t ", "u" to "k".repeat(256))) {
-                val encode = { value: String -> URLEncoder.encode(value, StandardCharsets.UTF_8) }
-                val get = request("/v1/assign?userId=${encode(user)}&experimentKey=${encode(key)}").GET().build()
-                assertEquals(400, http.send(get, HttpResponse.BodyHandlers.ofString()).statusCode(), "$user / $key")
+                assertEquals(400, http.send(post("/v1/assign", mapOf("userId" to user, "experimentKey" to key)),
+                    HttpResponse.BodyHandlers.ofString()).statusCode())
                 val body = mapOf("userId" to user, "experimentKey" to key, "supportedVariants" to listOf("control", "B"))
-                assertEquals(400, http.send(post("/v1/assign/supported", body), HttpResponse.BodyHandlers.ofString()).statusCode())
+                assertEquals(400, http.send(post("/v1/assign", body), HttpResponse.BodyHandlers.ofString()).statusCode())
             }
             for (variants in listOf(emptyList(), listOf(" "), listOf("v".repeat(256)), (1..1001).map { "v$it" })) {
                 val body = mapOf("userId" to "u", "experimentKey" to "checkout", "supportedVariants" to variants)
-                assertEquals(400, http.send(post("/v1/assign/supported", body), HttpResponse.BodyHandlers.ofString()).statusCode())
-                assertEquals(400, http.send(post("/v1/conversions/supported", body + ("eventName" to "purchase")),
+                assertEquals(400, http.send(post("/v1/assign", body), HttpResponse.BodyHandlers.ofString()).statusCode())
+                assertEquals(400, http.send(post("/v1/conversions", body + ("eventName" to "purchase")),
                     HttpResponse.BodyHandlers.ofString()).statusCode())
             }
         }

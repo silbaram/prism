@@ -30,13 +30,18 @@ class LogPersistenceAdapter(
         impressions.findFirstByUserIdAndExperimentKeyOrderByTimestampDescEventIdDescIdDesc(userId, experimentKey)
             ?.toImpression()
 
+    @Transactional(readOnly = true)
+    override fun loadImpression(id: Long, userId: String, experimentKey: String): Impression? =
+        impressions.findById(id).orElse(null)?.takeIf { it.userId == userId && it.experimentKey == experimentKey }?.toImpression()
+
     private fun ImpressionLogEntity.toImpression() = Impression(requireNotNull(id), variant, eventId,
-        eventId?.let { receipts.findById(it).orElse(null)?.configVersion })
+        eventId?.let { receipts.findById(it).orElse(null)?.configVersion }, timestamp.toInstant(java.time.ZoneOffset.UTC))
 
     // Synchronous persistence: an assignment response is sent only after its exposure commits.
-    override fun recordImpression(experimentKey: String, variantName: String, userId: String) {
+    override fun recordImpression(experimentKey: String, variantName: String, userId: String): Long {
         val recorded = impressions.saveAndFlush(ImpressionLogEntity(experimentKey = experimentKey, variant = variantName, userId = userId))
         analysis.exposure(recorded)
+        return requireNotNull(recorded.id)
     }
 
     override fun recordConversion(experimentKey: String, userId: String, eventName: String, impression: Impression) {

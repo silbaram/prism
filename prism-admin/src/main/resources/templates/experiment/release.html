@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<section th:fragment="decision(ending)" id="feature-release" class="prism-panel my-3" aria-labelledby="release-heading"
+         th:with="decision=${experiment.releaseDecision?.name()},mayChoose=${decision != 'ADOPT' and decision != 'ROLLBACK'},ownsRelease=${releaseFeature.liveExperimentId == experiment.id}">
+    <header class="prism-panel-head"><h3 id="release-heading">종료 후 운영값</h3><code th:text="${releaseFeature.key}"></code></header>
+    <div class="prism-panel-body">
+        <p th:if="${!ending}" class="mb-2">
+            <strong th:text="${experiment.releaseDecision?.label ?: '결정 대기'}"></strong>
+            <span th:if="${experiment.adoptedVariant != null}" th:text="${' · ' + experiment.adoptedVariant}"></span>
+        </p>
+        <dl class="mb-3">
+            <dt>현재 운영값</dt>
+            <dd><code class="text-break" th:text="${releaseFeature.liveSettingsJson ?: '서비스 기본값'}"></code>
+                <a th:if="${releaseFeature.liveExperimentId != null and !ownsRelease}" th:href="@{/admin/experiments/{id}(id=${releaseFeature.liveExperimentId})}">적용한 실험 보기</a>
+            </dd>
+            <th:block th:if="${ownsRelease}">
+                <dt>복구 시 적용할 값</dt><dd><code class="text-break" th:text="${experiment.previousLiveSettings ?: '서비스 기본값'}"></code></dd>
+            </th:block>
+        </dl>
+        <form th:if="${canManageExperiments and (mayChoose or ownsRelease)}" method="post"
+              th:action="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/release')}}">
+            <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
+            <input type="hidden" name="releaseVersion" th:value="${releaseFeature.releaseVersion}">
+            <input type="hidden" name="endNow" th:value="${ending}">
+            <fieldset th:if="${mayChoose}" class="mb-3">
+                <legend class="fs-6 fw-semibold">운영 결정</legend>
+                <label class="d-block mb-2"><input type="radio" name="choice" value="DEFER" th:checked="${decision != 'KEEP'}"> 판단 보류</label>
+                <label class="d-block mb-2"><input type="radio" name="choice" value="KEEP" th:checked="${decision == 'KEEP'}"> 기존 운영값 유지</label>
+                <label th:each="variant : ${experiment.variants}" class="d-block mb-2">
+                    <input type="radio" name="choice" th:value="${variant.id}">
+                    <span th:text="${variant.name + ' 채택'}"></span>
+                    <code class="text-break ms-1" th:text="${variant.settingsJson}"></code>
+                </label>
+                <p class="form-text mb-0">채택한 값은 SDK가 설정을 갱신한 뒤 적용됩니다. 이 값만 제공한 방문은 실험 노출로 집계하지 않습니다.</p>
+            </fieldset>
+            <input th:if="${ownsRelease}" type="hidden" name="choice" value="ROLLBACK">
+            <div class="prism-action-group">
+                <a th:if="${ending}" class="btn btn-outline-secondary" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">취소</a>
+                <button type="submit" class="btn" th:classappend="${ownsRelease ? 'btn-outline-danger' : 'btn-primary'}"
+                        th:text="${ending ? '실험 종료 및 결정 저장' : (ownsRelease ? '이전 운영값으로 복구' : '운영 결정 저장')}"></button>
+            </div>
+        </form>
+    </div>
+</section>
+</html>

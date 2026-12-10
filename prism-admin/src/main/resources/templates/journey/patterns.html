@@ -23,8 +23,7 @@
     <p class="text-muted">같은 시각의 묶음이 최대 이벤트 수를 넘으면 그 묶음 직전까지 표시합니다. 첫 묶음부터 한도를 넘는 사용자는 별도 제외 수로 표시합니다.
         세션을 구분하지 않으며 기간 밖의 행동은 포함하지 않습니다. 기간 내 마지막 행동은 영구 이탈을 뜻하지 않습니다. 늦게 수집된 데이터로 재조회 결과가 달라질 수 있습니다.</p>
     <p id="patternSummary" th:text="${'조회 이벤트 ' + report.events + '건 · 변형별 사용자 수 내림차순'}"></p>
-    <p th:if="${report.goalEventName != null}">집계 목표: <strong style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${report.goalEventName}"></strong></p>
-    <p th:if="${report.goalEventName == null}">목표 미설정 · 경로별 목표 발생률을 계산하지 않습니다.</p>
+    <p>집계 목표: <strong style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${report.goalEventName}"></strong></p>
     <section th:each="group : ${report.groups}" class="card p-3 mb-3 pattern-group">
         <h4 style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${'변형 ' + group.variant}"></h4>
         <p class="pattern-counts" th:text="${'사용자 ' + group.users + '명 · 서로 다른 경로 ' + group.patternCount + '개 · 표시하지 않은 경로의 사용자 ' + group.unlistedUsers + '명 · 첫 동일 시각 묶음의 길이 초과로 제외 ' + group.excludedUsers + '명'}"></p>
@@ -46,7 +45,7 @@
                 </td>
                 <td class="pattern-users"><a th:text="${row.users}" th:href="@{/admin/experiments/{id}/journeys/patterns/users(id=${experiment.id},from=${query.from},until=${query.until},variant=${group.variant},depth=${query.depth},top=${query.top},pathKey=${row.path.key},goalState='ALL',allVariants=${query.variant == null})}" aria-label="이 경로의 전체 사용자 조회"></a></td>
                 <td th:text="${#numbers.formatDecimal(row.sharePercent, 1, 2) + '%'}"></td>
-                <td><span th:if="${row.goalPercent == null}">목표 미설정</span><th:block th:if="${row.goalPercent != null}"><a class="pattern-goal-users" th:text="${row.goals + '명'}" th:href="@{/admin/experiments/{id}/journeys/patterns/users(id=${experiment.id},from=${query.from},until=${query.until},variant=${group.variant},depth=${query.depth},top=${query.top},pathKey=${row.path.key},goalState='REACHED',allVariants=${query.variant == null})}" aria-label="이 경로에서 목표가 발생한 사용자 조회"></a><span th:text="${' / ' + #numbers.formatDecimal(row.goalPercent, 1, 2) + '%'}"></span></th:block></td>
+                <td><a class="pattern-goal-users" th:text="${row.goals + '명'}" th:href="@{/admin/experiments/{id}/journeys/patterns/users(id=${experiment.id},from=${query.from},until=${query.until},variant=${group.variant},depth=${query.depth},top=${query.top},pathKey=${row.path.key},goalState='REACHED',allVariants=${query.variant == null})}" aria-label="이 경로에서 목표가 발생한 사용자 조회"></a><span th:text="${' / ' + #numbers.formatDecimal(row.goalPercent, 1, 2) + '%'}"></span></td>
                 <td><a th:each="user : ${row.sampleUsers}" class="d-block pattern-user" style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${user}" th:href="@{/admin/experiments/{id}/journeys/user(id=${experiment.id},userId=${user},variant=${group.variant},from=${query.from},until=${query.until},listSource=${navigation.listSource},listFilterVariant=${navigation.listFilterVariant},patternDepth=${navigation.patternDepth},patternTop=${navigation.patternTop})}"></a></td>
             </tr>
             <tr th:if="${group.patterns.empty}"><td colspan="5">표시할 경로가 없습니다.</td></tr>
@@ -56,6 +55,7 @@
     <p th:if="${report.groups.empty}">조건에 맞는 변형 또는 경로가 없습니다.</p>
     <p class="small text-muted">한 번에 이벤트 200,000건·서로 다른 경로 5,000개까지 집계합니다. 한도를 넘으면 기간이나 변형을 좁혀 다시 조회하세요. 부분 집계는 표시하지 않습니다.</p>
     <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id},from=${query.from},until=${query.until},variant=${query.variant})}">사용자 여정 목록</a>
+    <a class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/journeys/sessions(id=${experiment.id},variant=${query.variant})}">세션 경로 분석</a>
 </div>
 </th:block>
 </html>

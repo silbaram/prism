@@ -55,7 +55,7 @@ class JourneyPatternUsersIntegrationTest {
     private fun expose(user: String, variant: String = "A", at: LocalDateTime = from.minusHours(1), key: String = experiment.key) =
         impressions.saveAndFlush(ImpressionLogEntity(experimentKey = key, userId = user, variant = variant, timestamp = at))
     private fun event(shown: ImpressionLogEntity, name: String, second: Long = 0, at: LocalDateTime = from.plusSeconds(second),
-        impressionId: Long? = shown.id) = conversions.saveAndFlush(ConversionLogEntity(experimentKey = shown.experimentKey,
+        impressionId: Long = shown.id!!) = conversions.saveAndFlush(ConversionLogEntity(experimentKey = shown.experimentKey,
         userId = shown.userId, variant = shown.variant, eventName = name, timestamp = at, impressionId = impressionId))
     private fun path(user: String, names: List<String>, variant: String = "A") = expose(user, variant).also { shown ->
         names.forEachIndexed { index, name -> event(shown, name, index.toLong()) }
@@ -106,21 +106,21 @@ class JourneyPatternUsersIntegrationTest {
             event(shown, "cart"); event(shown, "purchase", 1)
             event(shown, "outside", at = until); event(shown, "outside", at = from.minusNanos(1000))
         }
-        val legacy = expose("legacy"); expose("legacy")
-        event(legacy, "cart", impressionId = null); event(legacy, "purchase", 1, impressionId = null)
+        val repeated = expose("repeated"); expose("repeated")
+        event(repeated, "cart"); event(repeated, "purchase", 1)
         val skew = expose("clock-skew", at = from.plusMinutes(1))
         event(skew, "cart"); event(skew, "purchase", 1)
         path("u", listOf("cart", "purchase"), "A ")
         path("u", listOf("cart", "purchase"), "B")
         val invalid = expose("invalid")
-        event(invalid, "cart"); event(invalid, "purchase", 1, impressionId = expose("wrong-user").id)
+        event(invalid, "cart"); event(invalid, "purchase", 1, impressionId = requireNotNull(expose("wrong-user").id))
         val orphan = ImpressionLogEntity(experimentKey = experiment.key, userId = "orphan", variant = "A", timestamp = from)
-        event(orphan, "cart", impressionId = null); event(orphan, "purchase", 1, impressionId = null)
+        event(orphan, "cart", impressionId = invalid.id!!); event(orphan, "purchase", 1, impressionId = invalid.id!!)
         val different = expose("u", key = "other-experiment"); event(different, "cart"); event(different, "purchase", 1)
         val selected = query.copy(variant = "A")
         val row = patterns.report(experiment.id!!, selected).groups.single().patterns.single { it.path.groups.size == 2 }
         val result = patterns.users(experiment.id!!, selected, row.path.key)
-        assertEquals(setOf("u", "U", "u ", "u & ? + / <script>", "legacy", "clock-skew"), result.items.map { it.userId }.toSet())
+        assertEquals(setOf("u", "U", "u ", "u & ? + / <script>", "repeated", "clock-skew"), result.items.map { it.userId }.toSet())
         assertEquals(6, result.totalUsers); assertEquals(6L, result.goalUsers)
         assertTrue(result.items.all { it.events == 2L && it.variant == "A" })
         assertEquals(listOf("u"), patterns.users(experiment.id!!, selected.copy(variant = "A "), row.path.key).items.map { it.userId })
@@ -131,7 +131,7 @@ class JourneyPatternUsersIntegrationTest {
         val heavy = expose("00-heavy")
         conversions.saveAllAndFlush((0..1003).map { index -> ConversionLogEntity(experimentKey = experiment.key,
             userId = heavy.userId, variant = "A", eventName = when (index) { 0 -> "cart"; 1 -> "purchase"; else -> "noise" },
-            timestamp = from.plusSeconds(index.toLong()), impressionId = heavy.id) })
+            timestamp = from.plusSeconds(index.toLong()), impressionId = heavy.id!!) })
         for (user in listOf("A", "a", "a ", "a&+? /", "ü", "한글", "\uE000", "😀")) {
             path(user, listOf("cart", "purchase", "noise"))
         }
@@ -224,15 +224,7 @@ class JourneyPatternUsersIntegrationTest {
             }
             assertEquals(400, get(client, "$base/users?" + params(valid - "variant")).statusCode())
             assertEquals(404, get(client, "/admin/experiments/999999999/journeys/patterns/users?" + params(valid)).statusCode())
-            experiment.goalEventName = null; experiments.saveAndFlush(experiment)
-            val noGoal = patterns.users(experiment.id!!, selected, pathKey)
-            assertNull(noGoal.goalUsers); assertNull(noGoal.goalEventName)
-            val noGoalHtml = ok(client, "$base/users?" + params(valid))
-            val goalSelect = Regex("<select\\b[^>]*name=\"goalState\"[^>]*>").find(noGoalHtml)!!.value
-            assertTrue(goalSelect.contains("disabled"), goalSelect)
-            for (goal in listOf("REACHED", "NOT_REACHED")) {
-                assertEquals(400, get(client, "$base/users?" + params(valid + ("goalState" to goal))).statusCode())
-            }
+            assertEquals(experiment.goalEventName, patterns.users(experiment.id!!, selected, pathKey).goalEventName)
         }
     }
 

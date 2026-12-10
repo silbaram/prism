@@ -58,8 +58,7 @@ class UserJourneyService(private val experiments: ExperimentRepository, private 
         require((afterUser == null) == (afterVariant == null)) { "사용자 목록의 다음 페이지 조건을 확인하세요." }
         validateJourneyIdentity(afterUser); validateJourneyIdentity(afterVariant)
         val experiment = experiments.findById(id).orElseThrow { ExperimentNotFoundException(id) }
-        val goal = experiment.goalEventName?.takeIf(String::isNotBlank)
-        require(goal != null || query.goalState == "ALL") { "목표 이벤트가 없는 실험은 달성 여부로 검색할 수 없습니다." }
+        val goal = experiment.goalEventName
         val rows = journeys.users(experiment.key, query.from, query.until, goal, query.userId, query.variant,
             query.goalState, afterUser, afterVariant, query.size + 1)
         val items = rows.take(query.size)
@@ -88,7 +87,7 @@ class UserJourneyService(private val experiments: ExperimentRepository, private 
             previous = row.timestamp
             JourneyEntry(row, duration?.let { "${it.toSeconds()}.${(it.nano / 1000).toString().padStart(6, '0')}초" }, duration?.isZero == true)
         }
-        val summary = journeys.users(experiment.key, query.from, query.until, experiment.goalEventName?.takeIf(String::isNotBlank),
+        val summary = journeys.users(experiment.key, query.from, query.until, experiment.goalEventName,
             user, variant, "ALL", null, null, 1).firstOrNull()
         val next = entries.lastOrNull()?.log?.takeIf { rows.size > query.size }?.let { JourneyCursor(it.timestamp, it.kind, it.id) }
         return JourneyTimeline(summary, entries, next)

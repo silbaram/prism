@@ -10,7 +10,7 @@ class TargetingRuleEntity(
     val id: Long? = null,
 
     @Column(name = "rule_expression", nullable = false, columnDefinition = "TEXT")
-    var expression: String, // SpEL expression, e.g., "age >= 20 && country == 'KR'"
+    var expression: String,
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "experiment_id")

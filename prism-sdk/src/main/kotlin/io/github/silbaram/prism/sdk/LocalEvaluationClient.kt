@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.sdk
 
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.github.benmanes.caffeine.cache.Caffeine
@@ -7,7 +8,6 @@ import io.github.silbaram.prism.common.rest.ResponseCode
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.dto.config.ConfigResponse
 import io.github.silbaram.prism.common.rest.dto.config.ExperimentConfig
-import io.github.silbaram.prism.common.rest.dto.config.FEATURE_SETTINGS_HEADER
 import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.core.model.Experiment
@@ -24,6 +24,7 @@ import java.net.http.*
 import java.time.Duration
 import java.time.Instant
 import java.time.Clock
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.*
 import java.util.concurrent.atomic.*
@@ -40,16 +41,26 @@ internal class LocalEvaluationClient(
     private data class Snapshot(val version: String, val etag: String?, val experiments: Map<String, Experiment>,
                                 val holdout: io.github.silbaram.prism.core.model.HoldoutPolicy, val revision: Long, val holdoutConfigured: Boolean,
                                 val targetingErrors: Map<String, String>, val features: Map<String, ExperimentConfig>,
-                                val featureExperimentKeys: Set<String>, val confirmedAt: Instant, val confirmedAtNanos: Long)
+                                val featureExperimentKeys: Set<String>, val liveFeatures: Map<String, Map<String, Any>>,
+                                val confirmedAt: Instant, val confirmedAtNanos: Long)
     private data class Key(val userId: String, val experimentKey: String)
     private data class CachedExposure(val event: ClientEvent, val cachedAt: Long = System.nanoTime())
+    private data class CommittedExposure(val occurredAt: Instant, val event: ClientEvent?) {
+        fun precedes(pending: ClientEvent): Boolean {
+            val order = occurredAt.compareTo(Instant.parse(pending.timestamp))
+            return order < 0 || (order == 0 && event?.eventId.orEmpty() < pending.eventId)
+        }
+    }
     private sealed interface ExposureAdmission {
         data class Recorded(val event: ClientEvent) : ExposureAdmission
         data object Unavailable : ExposureAdmission
         data object CapacityReached : ExposureAdmission
         data object StaleConfiguration : ExposureAdmission
     }
-    private val mapper = jacksonObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+    private val mapper = jacksonObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+    private val configReader = mapper.readerFor(ConfigResponse::class.java)
+        .with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+        .without(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
     private val logger = LoggerFactory.getLogger(javaClass)
     private val snapshot = AtomicReference<Snapshot?>()
     val targetingConfigurationErrors: Map<String, String> get() = snapshot.get()?.targetingErrors?.toMap() ?: emptyMap()
@@ -110,10 +121,10 @@ internal class LocalEvaluationClient(
         if (closed.get()) return false
         synchronized(refreshLock) { configAttemptAt = clock.instant() }
         try {
-            val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config")).header(FEATURE_SETTINGS_HEADER, "1").timeout(timeout).GET()
+            val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/config")).timeout(timeout).GET()
             val requestedState = snapshot.get()
             requestedState?.etag?.let { request.header("If-None-Match", it) }
-            val response = send(request.build())
+            val response = send(request)
             if (closed.get()) return false
             if (response.statusCode() == 304) return synchronized(refreshLock) {
                 if (closed.get()) return false
@@ -155,7 +166,7 @@ internal class LocalEvaluationClient(
 
     private fun installConfig(body: String, etag: String?): Boolean = synchronized(refreshLock) {
         if (closed.get()) return false
-        val config = mapper.readValue<ConfigResponse>(body)
+        val config = configReader.readValue<ConfigResponse>(body)
         require(config.revision >= 0)
         if (config.revision < (snapshot.get()?.revision ?: 0)) throw DiagnosticException(SdkDiagnosticFailure.OUTDATED_REVISION)
         require(config.version.matches(Regex("[0-9a-f]{64}"))) { "Invalid configuration version" }
@@ -176,7 +187,10 @@ internal class LocalEvaluationClient(
         }
         val targetingErrors = definitions.values.mapNotNull { experiment ->
             try {
-                experiment.targetingRules.forEach { options.targetingEvaluator.validateSyntax(it.condition) }
+                experiment.targetingRules.forEach { rule ->
+                    require(rule.condition.isNotBlank()) { "Targeting rule cannot be blank" }
+                    options.targetingEvaluator.validateSyntax(rule.condition)
+                }
                 null
             } catch (exception: IllegalArgumentException) {
                 logger.warn("Targeting configuration rejected: experimentKey={}, reason={}", experiment.key, exception.javaClass.simpleName)
@@ -194,7 +208,7 @@ internal class LocalEvaluationClient(
             .mapNotNull { (key, candidates) -> candidates.singleOrNull()?.let { key to it } }.toMap()
         val featureExperimentKeys = config.experiments.filter { it.featureKey != null }.mapTo(mutableSetOf()) { it.key }
         snapshot.set(Snapshot(config.version, etag, definitions, holdout, config.revision, config.holdout.configured,
-            targetingErrors, features, featureExperimentKeys, clock.instant(), ticker()))
+            targetingErrors, features, featureExperimentKeys, config.liveFeatures, clock.instant(), ticker()))
         configSyncResult = ConfigSyncResult.SUCCESS
         configFailureCount = 0
         initialized.countDown()
@@ -205,8 +219,7 @@ internal class LocalEvaluationClient(
     fun evaluate(userId: String, experimentKey: String, attributes: Map<String, Any>, supportedVariants: Set<String>? = null): AssignmentResponse {
         if (closed.get() || !validIdentity(userId) || !validIdentity(experimentKey)) return failed(userId, experimentKey)
         val state = awaitSnapshot() ?: return failed(userId, experimentKey)
-        if (experimentKey in state.featureExperimentKeys) return failed(userId, experimentKey)
-        return evaluate(userId, experimentKey, attributes, supportedVariants, state)
+        return evaluate(userId, experimentKey, attributes, supportedVariants, state, viaFeatureKey = false)
     }
 
     private fun awaitSnapshot(): Snapshot? {
@@ -218,7 +231,7 @@ internal class LocalEvaluationClient(
     }
 
     private fun evaluate(userId: String, experimentKey: String, attributes: Map<String, Any>,
-                         supportedVariants: Set<String>?, state: Snapshot): AssignmentResponse {
+                         supportedVariants: Set<String>?, state: Snapshot, viaFeatureKey: Boolean): AssignmentResponse {
         if (rejectStale(state)) return failed(userId, experimentKey, SdkResponseCode.STALE_CONFIGURATION)
         if (experimentKey in state.targetingErrors)
             return failed(userId, experimentKey, SdkResponseCode.TARGETING_CONFIGURATION_REJECTED)
@@ -228,6 +241,7 @@ internal class LocalEvaluationClient(
             if (experiment.variants.any { it.weight > 0 && it.name !in supportedVariants })
                 return AssignmentResponse(userId, experimentKey, null, SdkResponseCode.CLIENT_ERROR.code, "Experiment variants are not supported")
         }
+        if (!viaFeatureKey && experimentKey in state.featureExperimentKeys) return failed(userId, experimentKey)
         val variant = try { experiment?.let {
             val proposed = TrafficSplitter.assign(it, userId, UserContext(attributes), targetingEvaluator = options.targetingEvaluator) ?: return@let null
             if (!it.stickyBucketing) proposed else {
@@ -243,21 +257,30 @@ internal class LocalEvaluationClient(
     }
 
     fun evaluateFeature(userId: String, featureKey: String, defaults: Map<String, Any>,
-                        attributes: Map<String, Any>): FeatureEvaluation {
-        fun fallback() = FeatureEvaluation(defaults, null)
-        if (closed.get() || !validIdentity(userId) || !FeatureSettings.validKey(featureKey)) return fallback()
-        val state = awaitSnapshot() ?: return fallback()
-        val definition = state.features[featureKey] ?: return fallback()
-        val assignment = evaluate(userId, definition.key, attributes, null, state)
-        val settings = definition.variants.firstOrNull { it.name == assignment.variant }?.settings ?: return fallback()
-        if (settings.keys != defaults.keys || settings.any { (key, value) ->
-                value !is String && value !is Boolean && value !is Int || defaults[key]?.javaClass != value.javaClass
-            }) return fallback()
+                        attributes: Map<String, Any>, supportedVariants: (String) -> Set<String>?): FeatureEvaluation {
+        if (closed.get() || !validIdentity(userId) || !FeatureSettings.validKey(featureKey)) return FeatureEvaluation(defaults, null)
+        val state = awaitSnapshot() ?: return FeatureEvaluation(defaults, null)
+        fun baseline(): FeatureEvaluation {
+            val live = state.liveFeatures[featureKey]?.takeIf { compatibleSettings(it, defaults) }
+            return FeatureEvaluation(live ?: defaults, null)
+        }
+        val definition = state.features[featureKey]
+            ?: return if (rejectStale(state)) FeatureEvaluation(defaults, null) else baseline()
+        val assignment = evaluate(userId, definition.key, attributes, supportedVariants(definition.key), state, viaFeatureKey = true)
+        if (assignment.resultCode == SdkResponseCode.STALE_CONFIGURATION.code) return FeatureEvaluation(defaults, null)
+        val settings = definition.variants.firstOrNull { it.name == assignment.variant }?.settings ?: return baseline()
+        if (!compatibleSettings(settings, defaults)) return baseline()
         return FeatureEvaluation(settings, assignment)
     }
 
+    private fun compatibleSettings(settings: Map<String, Any>, defaults: Map<String, Any>) =
+        settings.keys == defaults.keys && settings.all { (key, value) ->
+            (value is String || value is Boolean || value is Int) && defaults[key]?.javaClass == value.javaClass
+        }
+
     fun recordFeatureExposure(evaluation: FeatureEvaluation, analysis: ExposureAnalysisContext?): AssignmentResponse? {
         val assignment = evaluation.assignment ?: return null
+        if (snapshot.get()?.featureExperimentKeys?.contains(assignment.experimentKey) != true) return null
         val recorded = enqueueExposure(assignment, analysis) as? ExposureAdmission.Recorded ?: return null
         return assignment.copy(configVersion = recorded.event.configVersion, exposureEventId = recorded.event.eventId)
     }
@@ -325,7 +348,7 @@ internal class LocalEvaluationClient(
         if (result.resultCode != ResponseCode.SUCCESS.code || !version.matches(Regex("[0-9a-f]{64}")) ||
             !validIdentity(result.userId) || !validIdentity(result.experimentKey) || !validIdentity(variant)) return ExposureAdmission.Unavailable
         val event = ClientEvent(UUID.randomUUID().toString(), "exposure", result.userId, result.experimentKey,
-            variant, Instant.now().toString(), version, analysis = analysis?.copy(segments = analysis.segments.toMap()))
+            variant, clock.instant().truncatedTo(ChronoUnit.MICROS).toString(), version, analysis = analysis?.copy(segments = analysis.segments.toMap()))
         synchronized(queue) {
             if (closed.get()) return ExposureAdmission.Unavailable
             if (rejectStale(snapshot.get())) return ExposureAdmission.StaleConfiguration
@@ -353,7 +376,7 @@ internal class LocalEvaluationClient(
         return if (exposure == null) AssignmentResponse(userId, experimentKey, null,
             ResponseCode.IMPRESSION_NOT_FOUND.code, ResponseCode.IMPRESSION_NOT_FOUND.message)
         else AssignmentResponse(userId, experimentKey, exposure.variant, ResponseCode.SUCCESS.code,
-            ResponseCode.SUCCESS.message, exposure.configVersion, exposure.eventId)
+            ResponseCode.SUCCESS.message, exposure.configVersion, exposure.eventId, exposureOccurredAt = exposure.timestamp)
     }
 
     /** Resolve and consume under one monitor; cache admission/eviction must not change the result. */
@@ -362,7 +385,7 @@ internal class LocalEvaluationClient(
         if (closed.get()) return null
         val key = Key(userId, experimentKey)
         val before = synchronized(queue) {
-            pendingExposures[key]?.let { return consume(it) }
+            pendingExposures[key]?.takeIf { it.eventId in queue }?.let { return consume(it) }
             exposures.getIfPresent(key)?.also {
                 if (Duration.ofNanos(System.nanoTime() - it.cachedAt) < cacheTtl) return consume(it.event)
             }
@@ -371,32 +394,52 @@ internal class LocalEvaluationClient(
         val lookedUp = lookupExposure(userId, experimentKey)
         return synchronized(queue) {
             if (closed.get()) return null
-            pendingExposures[key]?.let { return consume(it) }
+            pendingExposures[key]?.takeIf { it.eventId in queue }?.let { return consume(it) }
             val current = exposures.getIfPresent(key)
             // An assignment/lookup completed while HTTP was in flight: keep its newer reference.
-            val resolved = if (current != null && current !== before) current.event
-                else lookedUp?.also { exposures.put(key, CachedExposure(it)) }
-            resolved?.let(consume)
+            if (current != null && current !== before) return consume(current.event)
+            val pending = pendingExposures[key]
+            // A QUEUED exposure may not have reached the database yet. Follow its occurrence
+            // order (including the event ID tie-break) until the server has caught up.
+            val resolved = when {
+                pending == null -> lookedUp?.event
+                lookedUp == null || lookedUp.precedes(pending) -> pending
+                else -> {
+                    pendingExposures.remove(key)
+                    lookedUp.event
+                }
+            }
+            if (resolved == null) {
+                if (lookedUp != null) exposures.invalidate(key)
+                return null
+            }
+            exposures.put(key, CachedExposure(resolved))
+            consume(resolved)
         }
     }
 
-    private fun lookupExposure(userId: String, experimentKey: String): ClientEvent? {
+    private fun lookupExposure(userId: String, experimentKey: String): CommittedExposure? {
         if (!validIdentity(userId) || !validIdentity(experimentKey) || closed.get()) return null
         return try {
             val user = URLEncoder.encode(userId, StandardCharsets.UTF_8)
             val key = URLEncoder.encode(experimentKey, StandardCharsets.UTF_8)
             val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/assignments?userId=$user&experimentKey=$key&order=OCCURRED_AT"))
-                .timeout(timeout).GET().build()
+                .timeout(timeout).GET()
             val response = send(request)
             if (response.statusCode() != 200 || closed.get()) return null
             val result = mapper.readValue<AssignmentResponse>(response.body())
-            val id = result.exposureEventId ?: return null
+            if (result.userId != userId || result.experimentKey != experimentKey ||
+                result.resultCode != ResponseCode.SUCCESS.code) return null
+            val timestamp = result.exposureOccurredAt ?: return null
+            val occurredAt = Instant.parse(timestamp)
+            if (!isValidEventTime(occurredAt)) return null
+            // A synchronous REMOTE impression has no LOCAL event reference. Its timestamp
+            // still matters: a newer REMOTE exposure supersedes a pending LOCAL conversion target.
+            val id = result.exposureEventId ?: return CommittedExposure(occurredAt, null)
             val version = result.configVersion ?: return null
             val variant = result.variant ?: return null
-            if (result.userId != userId || result.experimentKey != experimentKey ||
-                result.resultCode != ResponseCode.SUCCESS.code || UUID.fromString(id).toString() != id ||
-                !version.matches(Regex("[0-9a-f]{64}")) || !validIdentity(variant)) return null
-            ClientEvent(id, "exposure", userId, experimentKey, variant, Instant.now().toString(), version)
+            if (!canonicalUuid(id) || !version.matches(Regex("[0-9a-f]{64}")) || !validIdentity(variant)) return null
+            CommittedExposure(occurredAt, ClientEvent(id, "exposure", userId, experimentKey, variant, timestamp, version))
         } catch (e: Exception) {
             if (e is InterruptedException) Thread.currentThread().interrupt()
             logger.warn("Exposure lookup failed: {}", e.javaClass.simpleName)
@@ -419,19 +462,37 @@ internal class LocalEvaluationClient(
 
     /** An explicit reference can cross process boundaries even before the exposure batch arrives. */
     fun trackConversion(assignment: AssignmentResponse, eventName: String, supportedVariants: Set<String>? = null): Boolean {
-        if (hasTargetingError(assignment.experimentKey)) return false
-        val id = assignment.exposureEventId ?: return false
-        val version = assignment.configVersion ?: return false
-        val variant = assignment.variant ?: return false
-        if (supportedVariants != null && variant !in supportedVariants) return false
-        if (assignment.resultCode != ResponseCode.SUCCESS.code || !validIdentity(eventName) ||
-            !listOf(assignment.userId, assignment.experimentKey, variant).all(::validIdentity) ||
-            !version.matches(Regex("[0-9a-f]{64}")) || !canonicalUuid(id)) return false
-        val exposure = ClientEvent(id, "exposure", assignment.userId, assignment.experimentKey,
-            variant, Instant.now().toString(), version)
+        if (!validIdentity(eventName)) return false
+        val exposure = explicitExposure(assignment, supportedVariants) ?: return false
         val queued = synchronized(queue) { enqueueConversion(exposure, eventName) }
         if (queued) scheduleFlush()
         return queued
+    }
+
+    fun trackPageView(assignment: AssignmentResponse, page: PageViewContext, occurredAt: Instant, supportedVariants: Set<String>?): Boolean {
+        if (!isValidEventTime(occurredAt)) return false
+        val exposure = explicitExposure(assignment, supportedVariants) ?: return false
+        try { page.validate() } catch (_: IllegalArgumentException) { return false }
+        val event = ClientEvent(UUID.randomUUID().toString(), PAGE_VIEW_EVENT, exposure.userId, exposure.experimentKey,
+            exposure.variant, occurredAt.toString(), exposure.configVersion, exposureEventId = exposure.eventId,
+            extensions = mapOf(PAGE_VIEW_CONTEXT to page.metadata()))
+        val queued = synchronized(queue) {
+            rejectedExposures.getIfPresent(exposure.eventId) != true && enqueue(event)
+        }
+        if (queued) scheduleFlush()
+        return queued
+    }
+
+    private fun explicitExposure(assignment: AssignmentResponse, supportedVariants: Set<String>?): ClientEvent? {
+        if (hasTargetingError(assignment.experimentKey)) return null
+        val id = assignment.exposureEventId ?: return null
+        val version = assignment.configVersion ?: return null
+        val variant = assignment.variant ?: return null
+        if (supportedVariants != null && variant !in supportedVariants) return null
+        if (assignment.resultCode != ResponseCode.SUCCESS.code ||
+            !listOf(assignment.userId, assignment.experimentKey, variant).all(::validIdentity) ||
+            !version.matches(Regex("[0-9a-f]{64}")) || !canonicalUuid(id)) return null
+        return ClientEvent(id, "exposure", assignment.userId, assignment.experimentKey, variant, Instant.now().toString(), version)
     }
 
     private fun enqueueConversion(exposure: ClientEvent, eventName: String, type: String = "conversion"): Boolean {
@@ -512,7 +573,7 @@ internal class LocalEvaluationClient(
                 val request = HttpRequest.newBuilder(URI.create("$baseUrl/v1/events"))
                     .timeout(Duration.ofNanos(minOf(timeout.toNanos(), budget)))
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(EventsRequest(batch)))).build()
+                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(EventsRequest(batch))))
                 val remainingNanos = deadline - System.nanoTime()
                 if (remainingNanos <= 0) return false
                 synchronized(queue) { delivery.beginBatch() }
@@ -593,7 +654,7 @@ internal class LocalEvaluationClient(
     }
 
     /** Bound the entire response body, including a peer that sends headers but never finishes its body. */
-    private fun send(request: HttpRequest, budget: Duration = timeout) = sendWithTimeout(http, request, budget, options.apiKey)
+    private fun send(request: HttpRequest.Builder, budget: Duration = timeout) = sendWithTimeout(http, request, budget, options.apiKey)
 
     private fun validIdentity(value: String) = value.isNotBlank() && value.length <= 255
     private fun failed(userId: String, experimentKey: String, code: SdkResponseCode = SdkResponseCode.CLIENT_ERROR) =

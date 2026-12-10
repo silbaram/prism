@@ -3,7 +3,7 @@ package io.github.silbaram.prism.starter
 import io.github.silbaram.prism.sdk.PrismClient
 import io.github.silbaram.prism.sdk.PrismClientOptions
 import io.github.silbaram.prism.sdk.PrismExperimentClient
-import io.github.silbaram.prism.core.targeting.RuleEvaluator
+import io.github.silbaram.prism.core.targeting.JsonTargetingEvaluator
 import io.github.silbaram.prism.core.targeting.TargetingEvaluator
 import io.github.silbaram.prism.starter.aop.PrismExperimentAspect
 import io.github.silbaram.prism.starter.aop.PrismTrackConversionAspect
@@ -67,7 +67,7 @@ class PrismAutoConfiguration(
 
     @Bean
     @ConditionalOnMissingBean(TargetingEvaluator::class)
-    fun prismTargetingEvaluator(): TargetingEvaluator = RuleEvaluator
+    fun prismTargetingEvaluator(): TargetingEvaluator = JsonTargetingEvaluator
 
     @Bean
     @ConditionalOnBean(PrismClient::class)

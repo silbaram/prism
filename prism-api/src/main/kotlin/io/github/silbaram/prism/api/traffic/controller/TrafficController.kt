@@ -4,16 +4,14 @@ import io.github.silbaram.prism.api.traffic.application.port.`in`.AssignVariantC
 import io.github.silbaram.prism.api.traffic.application.port.`in`.AssignVariantUseCase
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.ResponseCode
-import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
-import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.http.HttpStatus
-import io.github.silbaram.prism.common.rest.dto.assign.SupportedAssignmentRequest
+import io.github.silbaram.prism.common.rest.dto.assign.AssignmentRequest
 
 /**
  * 트래픽 분배 컨트롤러 (Inbound Adapter).
@@ -36,44 +34,8 @@ class TrafficController(
     private val assignVariantUseCase: AssignVariantUseCase
 ) {
 
-    /**
-     * 사용자를 A/B 테스트 변형에 할당합니다.
-     *
-     * ## API 명세
-     * - Method: GET
-     * - Path: /v1/assign
-     * - Parameters:
-     *   - userId: 사용자 고유 식별자 (필수)
-     *   - experimentKey: 실험 키 (필수)
-     *
-     * ## 처리 흐름
-     * 1. 요청 파라미터를 Command 객체로 변환
-     * 2. Use Case 호출
-     * 3. 도메인 결과를 REST 응답으로 변환
-     *
-     * @param userId 사용자 고유 식별자
-     * @param experimentKey 실험 키
-     * @return 변형 할당 결과
-     */
-    @GetMapping
-    @Deprecated("Use GET /v1/config and SDK local evaluation; retained for remote clients")
-    fun assign(
-        @RequestParam userId: String,
-        @RequestParam experimentKey: String
-    ): AssignmentResponse {
-        // 1단계: Command 생성
-        val command = AssignVariantCommand(
-            userId = userId,
-            experimentKey = experimentKey
-        )
-
-        return assign(command)
-    }
-
-    // A separate endpoint makes older API versions fail closed instead of silently ignoring
-    // a new query parameter while recording an unsupported treatment.
-    @PostMapping("/supported")
-    fun assignSupported(@RequestBody request: SupportedAssignmentRequest): AssignmentResponse =
+    @PostMapping
+    fun assign(@RequestBody request: AssignmentRequest): AssignmentResponse =
         assign(AssignVariantCommand(request.userId, request.experimentKey, request.supportedVariants))
 
     private fun assign(command: AssignVariantCommand): AssignmentResponse {
@@ -86,7 +48,8 @@ class TrafficController(
                 experimentKey = result.experimentKey,
                 variant = result.variantName,
                 resultCode = ResponseCode.SUCCESS.code,
-                resultMessage = ResponseCode.SUCCESS.message
+                resultMessage = ResponseCode.SUCCESS.message,
+                remoteImpressionId = result.impressionId
             )
         } else {
             AssignmentResponse(
