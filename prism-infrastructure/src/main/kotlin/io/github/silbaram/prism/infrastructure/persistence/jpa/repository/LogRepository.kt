@@ -10,6 +10,10 @@ import java.time.LocalDateTime
 
 @Repository
 interface ImpressionLogRepository : JpaRepository<ImpressionLogEntity, Long> {
+    @Query("SELECT i.experimentKey, COUNT(DISTINCT i.userId) FROM ImpressionLogEntity i " +
+        "WHERE i.experimentKey IN :keys GROUP BY i.experimentKey")
+    fun exposureTotals(keys: Collection<String>): List<Array<Any>>
+
     fun existsByExperimentKey(experimentKey: String): Boolean
     @Query("SELECT COUNT(DISTINCT i.userId) FROM ImpressionLogEntity i WHERE i.experimentKey = :experimentKey")
     fun countExposedUsers(experimentKey: String): Long
@@ -34,8 +38,29 @@ internal const val ATTRIBUTED_CONVERSION = """
 """
 private const val ELIGIBLE_CONVERSION = "c.experimentKey = :experimentKey AND " + ATTRIBUTED_CONVERSION
 
+private const val OBSERVATION_CONVERSIONS = """
+    FROM AnalysisObservationEntity o JOIN ConversionLogEntity c ON c.userId = o.userId AND c.variant = o.variant
+    WHERE o.id IN :ids AND c.eventName = :eventName AND c.timestamp >= o.exposedAt
+      AND c.timestamp < o.outcomeEndsAt AND """ + ELIGIBLE_CONVERSION
+
+interface WindowTotals {
+    val observationId: String
+    val gross: java.math.BigDecimal?
+    val orders: Long
+    val priced: Long
+}
+
+interface WindowRefunds {
+    val observationId: String
+    val refunded: java.math.BigDecimal
+}
+
 @Repository
 interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM ConversionLogEntity c WHERE c.eventId = :eventId")
+    fun lockPurchase(eventId: String): ConversionLogEntity?
+
     @Query("SELECT DISTINCT c.eventName FROM ConversionLogEntity c WHERE " + ATTRIBUTED_CONVERSION +
         " AND c.eventName LIKE :pattern ESCAPE '!' ORDER BY c.eventName")
     fun findEventNames(pattern: String, pageable: Pageable): List<String>
@@ -89,6 +114,23 @@ interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
     fun findJourneyPatternEvents(experimentKey: String, from: LocalDateTime, until: LocalDateTime, variant: String?,
         afterUserId: String, afterVariant: String, afterTimestamp: LocalDateTime, afterId: Long,
         pageable: Pageable, afterUser: String? = null): List<JourneyPatternEventRow>
+
+    @Query("""SELECT o.id AS observationId, COUNT(c) AS orders,
+              SUM(CAST(c.amountMinor AS bigdecimal)) AS gross,
+              COUNT(CASE WHEN c.currency = :currency AND c.amountMinor IS NOT NULL THEN 1 END) AS priced
+            """ + OBSERVATION_CONVERSIONS + """
+            AND c.timestamp >= timestampadd(hour, :startHours, o.exposedAt) GROUP BY o.id""")
+    fun windowTotals(ids: List<String>, experimentKey: String, eventName: String,
+                     startHours: Int, currency: String?): List<WindowTotals>
+
+    // Aggregate refunds separately. Joining multiple refunds into the purchase sum would inflate gross sales.
+    @Query("""SELECT o.id AS observationId, SUM(CAST(r.amountMinor AS bigdecimal)) AS refunded
+        FROM AnalysisObservationEntity o JOIN ConversionLogEntity c ON c.userId = o.userId AND c.variant = o.variant
+        JOIN RevenueRefundEntity r ON r.purchaseId = c.id
+        WHERE o.id IN :ids AND c.eventName = :eventName AND c.timestamp >= o.exposedAt
+          AND c.timestamp < o.outcomeEndsAt AND r.occurredAt < o.maturesAt AND """ + ELIGIBLE_CONVERSION +
+        " GROUP BY o.id")
+    fun windowRefunds(ids: List<String>, experimentKey: String, eventName: String): List<WindowRefunds>
 
     @Query("SELECT COUNT(c) FROM ConversionLogEntity c WHERE " + ELIGIBLE_CONVERSION +
         " AND c.userId = :userId AND c.variant = :variant AND c.eventName = :eventName AND c.timestamp >= :start AND c.timestamp < :end")

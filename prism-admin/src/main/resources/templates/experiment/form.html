@@ -11,6 +11,15 @@
                 </div>
             </header>
 
+            <p th:if="${copiedKey != null}" class="alert alert-info">
+                <strong th:text="${copiedKey}"></strong>의 설정을 가져왔습니다. 새 실험 키와 일정을 입력하고 레이어, 분석 계획, 가드레일 감시 기준과 QA를 확인하세요.
+            </p>
+            <nav th:if="${experiment.id == null}" class="d-flex flex-wrap gap-2 mb-3" aria-label="실험 준비 순서">
+                <a href="#experiment-basics" class="btn btn-outline-primary btn-sm">가설과 목표</a>
+                <a href="#experiment-variants" class="btn btn-outline-primary btn-sm">변형 설정</a>
+                <a href="#experiment-participation" class="btn btn-outline-primary btn-sm">대상과 참여율</a>
+                <a href="#experiment-save-heading" class="btn btn-outline-primary btn-sm">표본 설계 · 시작 전 점검</a>
+            </nav>
             <section th:if="${experiment.id == null}" th:insert="~{experiment/design-draft :: panel}"
                      class="prism-panel prism-design-draft mb-3" aria-labelledby="design-draft-heading"></section>
 
@@ -51,11 +60,11 @@
                            list="eventOptions" data-event-search>
                     <datalist id="eventOptions"></datalist>
                     <div class="form-text">등록·수집된 이름을 검색하거나 새 이름을 입력하세요. 대소문자와 앞뒤 공백을 구분합니다.
-                        <a th:href="@{/admin/events}">이벤트 카탈로그</a>에서 수집 여부를 확인할 수 있습니다.</div>
+                        <a th:href="@{/admin/events}">이벤트 카탈로그</a>에서 수집 여부를 확인할 수 있습니다. 반복 횟수를 주 지표로 쓰려면 초안 저장 후 고급 분석에서 선택하세요.</div>
                 </div>
 
                 <div class="mb-3">
-                    <label class="form-label" for="experiment-description">설명</label>
+                    <label class="form-label" for="experiment-description">가설과 설명</label>
                     <textarea id="experiment-description" name="description" class="form-control" rows="3" maxlength="255"
                               th:text="${experiment.description}"></textarea>
                 </div>
@@ -140,7 +149,7 @@
                     <label class="form-label" for="experiment-traffic">실험 참여 비율 (%)</label>
                     <input id="experiment-traffic" type="number" name="trafficAllocation" class="form-control" th:value="${experiment.trafficAllocation}"
                            th:min="${experiment.minimumAllocation}" max="100" required
-                           th:readonly="${experiment.status.name() == 'ENDED'}">
+                           th:readonly="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'DRAFT')}">
                     <div class="form-text">전체 사용자 중 참여 비율입니다. 변형 간 가중치와 별개이며 시작 후에는 확대만 가능합니다.</div>
                 </div>
                 <input th:if="${experiment.id == null}" type="hidden" name="status" value="DRAFT">
@@ -150,16 +159,17 @@
                         <option th:if="${!#lists.contains({'DRAFT', 'SCHEDULED', 'ACTIVE', 'PAUSED', 'ENDED'}, experiment.selectedStatus)}"
                                 th:value="${experiment.selectedStatus}" th:text="${experiment.selectedStatus + ' (잘못된 상태)'}" selected></option>
                         <option value="DRAFT" th:disabled="${locked and experiment.status.name() != 'DRAFT'}" th:selected="${experiment.selectedStatus == 'DRAFT'}">DRAFT (작성중)</option>
-                        <option value="SCHEDULED" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'SCHEDULED'}">SCHEDULED (예약)</option>
-                        <option value="ACTIVE" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'ACTIVE'}">ACTIVE (진행중)</option>
+                        <option value="SCHEDULED" th:disabled="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'SCHEDULED')}" th:selected="${experiment.selectedStatus == 'SCHEDULED'}">SCHEDULED (예약)</option>
+                        <option value="ACTIVE" th:disabled="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'ACTIVE')}" th:selected="${experiment.selectedStatus == 'ACTIVE'}">ACTIVE (진행중)</option>
                         <option value="PAUSED" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'PAUSED'}">PAUSED (일시중지)</option>
                         <option th:if="${experiment.status.name() == 'ENDED'}" value="ENDED" selected>ENDED (종료)</option>
                     </select>
                     <div th:if="${experiment.status.name() != 'ENDED'}" class="form-text">
                         <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">실험 상세</a>에서 종료할 수 있습니다.
+                        <span th:if="${production}">운영 시작·예약과 참여 비율 확대는 실험 상세에서 승인을 요청하세요.</span>
                     </div>
                     <div th:if="${experiment.status.name() == 'DRAFT' or experiment.status.name() == 'SCHEDULED'}" class="form-text">
-                        <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/preflight')}}">실험 시작 전 점검</a>에서 저장된 설정을 확인할 수 있습니다.
+                        <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/preflight')}}">실험 시작 전 점검</a>에서 연동과 QA를 확인하세요. 시작·예약한 뒤에는 분석 계획을 추가하거나 변경할 수 없습니다.
                     </div>
                 </div>
 
@@ -276,14 +286,14 @@
                 <div class="prism-editor-actions" th:classappend="${experiment.id == null ? 'prism-editor-save' : ''}">
                     <div th:if="${experiment.id == null}" class="prism-editor-save-copy">
                         <h3 id="experiment-save-heading" tabindex="-1">실험 저장</h3>
-                        <p id="design-draft-save-help">초안으로 저장한 뒤 실험을 시작하거나 예약할 수 있습니다.</p>
+                        <p id="design-draft-save-help">저장 후 표본 설계, 연동과 QA를 점검하고 시작하세요.</p>
                     </div>
                     <div class="prism-action-group">
                         <a th:href="@{${listContext.listUrl()}}" class="btn btn-outline-secondary">취소</a>
-                        <button type="submit" class="btn btn-primary" id="submitBtn" th:text="${experiment.id == null ? '실험 초안 저장' : '저장하기'}">저장하기</button>
+                        <button type="submit" class="btn btn-primary" id="submitBtn" name="next" value="preflight" th:text="${experiment.id == null ? '저장하고 시작 전 점검' : '저장하기'}">저장하기</button>
                         <button th:if="${experiment.id == null}" class="btn btn-outline-primary" type="submit"
                                 name="next" value="sample-design" data-save-sample-design
-                                th:hidden="${sampleDesignRequested != true}" aria-describedby="design-draft-save-help">저장하고 표본 설계</button>
+                                aria-describedby="design-draft-save-help">저장하고 표본 설계</button>
                     </div>
                 </div>
             </form>

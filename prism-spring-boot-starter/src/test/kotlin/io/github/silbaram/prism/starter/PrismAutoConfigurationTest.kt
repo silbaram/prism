@@ -23,6 +23,26 @@ class PrismAutoConfigurationTest {
 
     private val contextRunner = unconfigured.withPropertyValues("prism.client.api-key=prism-test-api-key-0123456789abcdef")
 
+    @Test fun `durable delivery policy prevents accidental volatile startup`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        val guarded = contextRunner.withPropertyValues("prism.client.url=http://127.0.0.1:1",
+            "prism.client.require-durable-events=true")
+        guarded.run { context ->
+            assertThat(context).hasFailed()
+            assertThat(context.startupFailure).hasRootCauseMessage(
+                "LOCAL durable delivery requires prism.client.event-store-directory on persistent storage")
+        }
+        guarded.withPropertyValues("prism.client.event-store-directory=$directory").run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context.getBean(PrismClient::class.java).diagnostics.persistentEvents).isTrue()
+        }
+        guarded.withPropertyValues("prism.client.evaluation-mode=REMOTE").run { context ->
+            assertThat(context).hasNotFailed()
+            assertThat(context.getBean(PrismClient::class.java).diagnostics.events).isNull()
+        }
+    }
+
     @Test fun `configured client requires an API key at startup`() {
         unconfigured.withPropertyValues("prism.client.url=http://127.0.0.1:1").run { context ->
             assertThat(context).hasFailed()

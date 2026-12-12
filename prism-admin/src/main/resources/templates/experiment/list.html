@@ -69,17 +69,18 @@
         <div class="prism-empty" th:if="${experiments.empty}">
             <span class="prism-empty-icon" aria-hidden="true">⊞</span>
             <strong th:text="${totalExperiments == 0 ? '생성된 실험이 없습니다.' : '조건에 맞는 실험이 없습니다.'}"></strong>
+            <p th:if="${totalExperiments == 0 and canManageExperiments}">문구나 레이아웃을 바꿔 보려면 <a th:href="@{/admin/features}">기능 키 등록</a>부터 시작하세요. 이미 서비스에서 변형을 구분한다면 바로 실험을 만들 수 있습니다.</p>
             <p th:if="${totalExperiments != 0}">검색어나 상태 필터를 확인하세요.</p>
         </div>
 
         <table class="table prism-list-table" th:unless="${experiments.empty}" role="table" aria-label="실험 검색 결과">
             <thead role="rowgroup"><tr role="row">
                 <th scope="col" role="columnheader">실험 키</th><th scope="col" role="columnheader">목표 이벤트</th>
-                <th scope="col" role="columnheader">상태</th><th scope="col" role="columnheader">생성일</th>
+                <th scope="col" role="columnheader">상태</th><th scope="col" role="columnheader">노출 · 표본 진행률</th>
                 <th scope="col" role="columnheader">작업</th>
             </tr></thead>
             <tbody role="rowgroup">
-            <tr role="row" th:each="exp : ${experiments.content}">
+            <tr role="row" th:each="exp : ${experiments.content}" th:with="info=${overview[exp.id]}">
                 <td class="prism-list-name" role="cell">
                     <a th:href="@{${listContext.keepList('/admin/experiments/' + exp.id)}}" th:text="${exp.key}"></a>
                     <small th:if="${!#strings.isEmpty(exp.description)}" th:text="${exp.description}"></small>
@@ -88,10 +89,20 @@
                     <span class="prism-mobile-label" aria-hidden="true">목표 이벤트</span>
                     <code th:text="${exp.goalEventName}"></code>
                 </td>
-                <td class="prism-list-status" role="cell"><span th:replace="~{layout/status :: badge(${exp.status})}"></span></td>
+                <td class="prism-list-status" role="cell">
+                    <span th:replace="~{layout/status :: badge(${exp.status})}"></span>
+                    <a class="d-block small mt-1" th:classappend="${info.alert ? 'text-danger fw-bold' : ''}"
+                       th:if="${canManageExperiments or info.destination != '/preflight'}"
+                       th:href="@{${listContext.keepList('/admin/experiments/' + exp.id + info.destination)}}" th:text="${info.next}"></a>
+                </td>
                 <td class="prism-list-date" role="cell">
-                    <span class="prism-mobile-label" aria-hidden="true">생성일</span>
-                    <time th:datetime="${exp.createdAt}" th:text="${#temporals.format(exp.createdAt, 'yyyy-MM-dd HH:mm')}"></time>
+                    <span class="prism-mobile-label" aria-hidden="true">노출</span>
+                    <strong th:text="${#numbers.formatInteger(info.users, 1, 'COMMA') + '명'}"></strong>
+                    <div th:if="${info.progress != null}" class="d-flex gap-1 align-items-center">
+                        <progress class="w-50" max="100" th:value="${info.progress}" aria-label="최저 변형 표본 달성률"></progress>
+                        <small th:text="${info.progress + '%'}"></small>
+                    </div>
+                    <time class="d-block" th:datetime="${exp.createdAt}" th:text="${#temporals.format(exp.createdAt, 'yyyy-MM-dd') + ' 생성'}"></time>
                 </td>
                 <td class="prism-list-actions" role="cell">
                     <div class="prism-row-actions">

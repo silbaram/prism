@@ -183,7 +183,9 @@ class ExperimentPreflightService(
                 impressions.existsByExperimentKey(experiment.key) -> PreflightFinding.SAMPLE_LOCKED
             else -> PreflightFinding.SAMPLE_MISSING
         }
-        return PreflightCheck(PreflightArea.SAMPLE_DESIGN, finding)
+        return PreflightCheck(PreflightArea.SAMPLE_DESIGN, finding, plan?.let {
+            "주 지표 · ${it.primaryMetric.label} (${it.displayUnit}) · 관측 종료 ${it.outcomeHours}시간 · 수집 대기 ${it.latenessHours}시간"
+        })
     }
 
     companion object {

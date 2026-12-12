@@ -37,7 +37,9 @@ class ExperimentService(
     private val population: PopulationService,
     private val features: FeatureDefinitionService,
     private val guardrailRules: GuardrailRuleRepository,
-    private val guardrailAlerts: GuardrailAlertRepository
+    private val guardrailAlerts: GuardrailAlertRepository,
+    private val reviews: ReleaseReviewService,
+    private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment
 ) {
     private val mapper = jacksonObjectMapper()
 
@@ -75,6 +77,10 @@ class ExperimentService(
         population.lock()
         val experiment = findForUpdate(id)
         if (experiment.editVersion != expectedVersion) throw OptimisticLockingFailureException("Experiment changed")
+        if ((dto.status in reservingStatuses && dto.status != experiment.status) ||
+            (experiment.status != ExperimentStatus.DRAFT && dto.trafficAllocation > experiment.trafficAllocation)) {
+            deployment.requireApproval()
+        }
         require(dto.status != ExperimentStatus.ENDED || experiment.status == ExperimentStatus.ENDED) {
             "실험 상세의 ‘실험 종료’에서 종료를 확인하세요."
         }
@@ -151,7 +157,7 @@ class ExperimentService(
     }
 
     fun decideRelease(id: Long, decision: ReleaseDecision, variantId: Long?, editVersion: Long,
-                      releaseVersion: Long, endNow: Boolean) {
+                      releaseVersion: Long, endNow: Boolean, exceptionReason: String? = null) {
         population.lock()
         val experiment = findForUpdate(id)
         val feature = features.definition(requireNotNull(experiment.featureKey) { "기능 키가 연결된 실험을 선택하세요." })
@@ -159,11 +165,12 @@ class ExperimentService(
             throw OptimisticLockingFailureException("Experiment or live settings changed")
         }
         if (endNow) {
-            require(experiment.status != ExperimentStatus.ENDED && decision != ReleaseDecision.ROLLBACK) { "이미 종료되었거나 종료할 수 없는 요청입니다." }
+            require(experiment.status != ExperimentStatus.ENDED && decision in setOf(ReleaseDecision.DEFER, ReleaseDecision.KEEP)) { "이미 종료되었거나 종료할 수 없는 요청입니다." }
             endLocked(experiment)
         }
         require(experiment.status == ExperimentStatus.ENDED) { "실험을 종료한 뒤 운영값을 선택하세요." }
         val before = snapshot(experiment)
+        var evidence: ReleaseEvidence? = null
         when (decision) {
             ReleaseDecision.ROLLBACK -> {
                 require(experiment.releaseDecision == ReleaseDecision.ADOPT && feature.liveExperimentId == id) {
@@ -177,7 +184,9 @@ class ExperimentService(
                     "이미 채택한 실험입니다. 운영값을 변경하려면 현재 채택을 복구하세요."
                 }
                 if (decision == ReleaseDecision.ADOPT) {
+                    deployment.requireApproval()
                     val variant = requireNotNull(experiment.variants.singleOrNull { it.id == variantId }) { "이 실험에서 채택할 변형을 선택하세요." }
+                    evidence = reviews.review(experiment).approve(variant.name, exceptionReason)
                     val json = requireNotNull(variant.settingsJson) { "채택할 변형의 설정값이 없습니다." }
                     require(FeatureSettings.readValues(json) == FeatureSettings.resolve(FeatureSettings.fields(feature.parametersJson), json)) {
                         "변형 설정이 기능 키의 정의와 일치하지 않습니다."
@@ -191,7 +200,7 @@ class ExperimentService(
             }
         }
         experiment.releaseDecision = decision
-        saveWithHistory(experiment, "RELEASE_${decision.name}", before)
+        saveWithHistory(experiment, "RELEASE_${decision.name}", before, evidence = evidence)
     }
 
     fun deleteExperiment(id: Long) {
@@ -234,9 +243,12 @@ class ExperimentService(
         }
     }
 
-    fun startExperiment(id: Long): ExperimentEntity {
+    fun startExperiment(id: Long, draftVersion: Long? = null): ExperimentEntity {
+        deployment.requireApproval()
         population.lock() // Audit IDs must follow commit order for SSE revisions.
         val experiment = findForUpdate(id)
+        if (draftVersion != null && (experiment.editVersion != draftVersion || experiment.status != ExperimentStatus.DRAFT))
+            throw OptimisticLockingFailureException("Draft changed")
         val before = snapshot(experiment)
         validateTransition(experiment, ExperimentStatus.ACTIVE)
         validateExperimentIdentities(experiment.key, experiment.variants.map { it.name })
@@ -262,14 +274,15 @@ class ExperimentService(
         return saveWithHistory(experiment, "PAUSE", before)
     }
 
-    fun endExperiment(id: Long): ExperimentEntity {
+    fun endExperiment(id: Long, expectedVersion: Long): ExperimentEntity {
         population.lock() // Audit IDs must follow commit order for SSE revisions.
         val experiment = findForUpdate(id)
+        if (experiment.status == ExperimentStatus.ENDED) return experiment
+        if (experiment.editVersion != expectedVersion) throw OptimisticLockingFailureException("Experiment changed")
         return endLocked(experiment)
     }
 
     private fun endLocked(experiment: ExperimentEntity): ExperimentEntity {
-        if (experiment.status == ExperimentStatus.ENDED) return experiment
         val before = snapshot(experiment)
         changeStatus(experiment, ExperimentStatus.ENDED)
         experiment.configurationLocked = true
@@ -306,22 +319,24 @@ class ExperimentService(
         }
     }
 
-    private fun snapshot(experiment: ExperimentEntity): String = mapper.writeValueAsString(linkedMapOf(
-        "key" to experiment.key, "description" to experiment.description, "goalEventName" to experiment.goalEventName,
-        "status" to experiment.status, "configurationLocked" to experiment.configurationLocked,
-        "trafficAllocation" to experiment.trafficAllocation, "startsAt" to experiment.startsAt?.toString(),
-        "endsAt" to experiment.endsAt?.toString(), "guardrailEventNames" to experiment.guardrailEventNames.sorted(),
-        "layerKey" to experiment.layerKey, "layerStart" to experiment.layerStart, "layerEnd" to experiment.layerEnd,
-        "stickyBucketing" to experiment.stickyBucketing,
-        "featureKey" to experiment.featureKey,
-        "releaseDecision" to experiment.releaseDecision, "adoptedVariant" to experiment.adoptedVariant,
-        "previousLiveExperimentId" to experiment.previousLiveExperimentId, "previousLiveSettings" to experiment.previousLiveSettings,
-        "variants" to experiment.variants.map { linkedMapOf("name" to it.name, "weight" to it.weight, "settings" to it.settingsJson) },
-        "targetingRules" to experiment.targetingRules.map { it.expression }
-    ))
+    private fun snapshot(experiment: ExperimentEntity, evidence: ReleaseEvidence? = null): String =
+        mapper.writeValueAsString(linkedMapOf<String, Any?>(
+            "key" to experiment.key, "description" to experiment.description, "goalEventName" to experiment.goalEventName,
+            "status" to experiment.status, "configurationLocked" to experiment.configurationLocked,
+            "trafficAllocation" to experiment.trafficAllocation, "startsAt" to experiment.startsAt?.toString(),
+            "endsAt" to experiment.endsAt?.toString(), "guardrailEventNames" to experiment.guardrailEventNames.sorted(),
+            "layerKey" to experiment.layerKey, "layerStart" to experiment.layerStart, "layerEnd" to experiment.layerEnd,
+            "stickyBucketing" to experiment.stickyBucketing,
+            "featureKey" to experiment.featureKey,
+            "releaseDecision" to experiment.releaseDecision, "adoptedVariant" to experiment.adoptedVariant,
+            "previousLiveExperimentId" to experiment.previousLiveExperimentId, "previousLiveSettings" to experiment.previousLiveSettings,
+            "variants" to experiment.variants.map { linkedMapOf("name" to it.name, "weight" to it.weight, "settings" to it.settingsJson) },
+            "targetingRules" to experiment.targetingRules.map { it.expression }
+        ).apply { if (evidence != null) put("releaseEvidence", evidence) })
 
-    private fun saveWithHistory(experiment: ExperimentEntity, action: String, before: String?, actor: String = currentActor()): ExperimentEntity {
-        val after = snapshot(experiment)
+    private fun saveWithHistory(experiment: ExperimentEntity, action: String, before: String?, actor: String = currentActor(),
+                                evidence: ReleaseEvidence? = null): ExperimentEntity {
+        val after = snapshot(experiment, evidence)
         if (before == after) return experiment
         experiment.updatedAt = java.time.LocalDateTime.now()
         val saved = experimentRepository.save(experiment)

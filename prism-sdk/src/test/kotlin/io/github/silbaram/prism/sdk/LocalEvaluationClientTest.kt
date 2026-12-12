@@ -24,6 +24,7 @@ class LocalEvaluationClientTest {
     private val loseEventResponse = AtomicBoolean()
     private val malformedAck = AtomicBoolean()
     private val rejectExposure = AtomicBoolean()
+    private val rejectOrder = AtomicReference<String?>()
     private val queueEvents = AtomicBoolean()
     private val retryUser = AtomicReference<String?>()
     private val delayEventBody = AtomicBoolean()
@@ -63,6 +64,7 @@ class LocalEvaluationClientTest {
                     val result = events.events.map { event ->
                         val status = when {
                             queueEvents.get() -> EventStatus.QUEUED
+                            event.eventId == rejectOrder.get() -> EventStatus.REJECTED
                             event.userId == retryUser.get() -> EventStatus.RETRY
                             rejectExposure.get() -> if (event.type == "exposure") EventStatus.REJECTED else EventStatus.RETRY
                             committedIds.add(event.eventId) -> EventStatus.ACCEPTED
@@ -383,6 +385,111 @@ class LocalEvaluationClientTest {
         assertNull(client.assign("u", "checkout").variant)
         assertEquals(0, client.pendingEventCount)
         assertEquals(requests, configRequests.get())
+    }
+
+    @Test
+    fun `revenue references the original exposure and prevents duplicate pending order IDs`() {
+        create()
+        val exposure = client.assign("buyer", "checkout", mapOf("age" to 25, "country" to "KR"))
+        val order = java.util.UUID.randomUUID()
+        val now = java.time.Instant.now()
+        repeat(2) { assertTrue(client.trackRevenue(exposure, "purchase", order, Revenue(5300, "KRW"), now)) }
+        assertFalse(client.trackRevenue(exposure, "purchase", order, Revenue(5301, "KRW"), now))
+        assertTrue(client.trackRevenue(exposure, "purchase", java.util.UUID.randomUUID(), Revenue(100, "KRW", order.toString()), now))
+        assertTrue(client.flush())
+        val events = eventRequests.single().events
+        assertEquals(3, events.size)
+        assertEquals(5300L, Revenue.parse(events[1])!!.amountMinor)
+        assertEquals(order.toString(), Revenue.parse(events[2])!!.purchaseEventId)
+        assertEquals(exposure.exposureEventId, events[2].exposureEventId)
+    }
+
+    @Test fun `durable retries retain order identity and clear refunds on terminal order failure`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        val options = PrismClientOptions(apiKey = SDK_TEST_KEY, eventStoreDirectory = directory,
+            eventFlushInterval = Duration.ofHours(1))
+        create(options)
+        val assignment = client.assign("buyer", "checkout", mapOf("age" to 25, "country" to "KR"))
+        assertTrue(client.flush())
+        val order = java.util.UUID.randomUUID()
+        val now = java.time.Instant.now()
+        retryUser.set("buyer")
+        assertTrue(client.trackRevenue(assignment, "purchase", order, Revenue(3250, "USD"), now))
+        assertTrue(client.trackRevenue(assignment, "purchase", java.util.UUID.randomUUID(), Revenue(500, "USD", order.toString()), now))
+        client.close()
+        create(options)
+        assertTrue(client.trackRevenue(assignment, "purchase", order, Revenue(3250, "USD"), now))
+        assertEquals(2, client.pendingEventCount)
+        rejectOrder.set(order.toString())
+        assertFalse(client.flush())
+        assertEquals(1, client.diagnostics.events!!.discardedDependentCount)
+        assertEquals(0, client.pendingEventCount)
+        client.close()
+        create(options)
+        assertEquals(0, client.pendingEventCount)
+    }
+
+    @Test
+    fun `persistent queue restores exact references and retries beyond memory capacity`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        val options = PrismClientOptions(apiKey = SDK_TEST_KEY, eventStoreDirectory = directory,
+            eventFlushInterval = Duration.ofHours(1), exposureDedupCapacity = 1)
+        val attributes = mapOf("age" to 25, "country" to "KR")
+        create(options)
+        val original = client.assign("original", "checkout", attributes)
+        assertTrue(client.trackConversion(original, "purchase"))
+        val other = client.assign("other", "checkout", attributes)
+        assertNotNull(other.variant)
+        assertEquals(original.exposureEventId, client.assign("original", "checkout", attributes).exposureEventId)
+        loseEventResponse.set(true)
+        client.close()
+        val sent = eventRequests.single()
+        assertEquals(3, sent.events.size)
+        assertThrows(IllegalArgumentException::class.java) {
+            create(options.copy(eventBatchSize = 1, eventQueueCapacity = 2))
+        }
+        create(options)
+        assertEquals(3, client.pendingEventCount)
+        assertTrue(client.diagnostics.persistentEvents)
+        assertEquals(3, client.diagnostics.restoredEventCount)
+        assertTrue(client.flush())
+        assertEquals(sent, eventRequests.last())
+        assertEquals(3, committedIds.size)
+        client.close()
+        create(options)
+        assertEquals(0, client.pendingEventCount)
+        assertEquals(original.exposureEventId, client.assign("original", "checkout", attributes).exposureEventId)
+        assertEquals(other.exposureEventId, client.assign("other", "checkout", attributes).exposureEventId)
+        assertEquals(0, client.pendingEventCount)
+    }
+
+    @Test
+    fun `persistent store drops rejected dependencies and prevents cross endpoint replay`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        val options = PrismClientOptions(apiKey = SDK_TEST_KEY, eventStoreDirectory = directory,
+            eventFlushInterval = Duration.ofHours(1))
+        val attributes = mapOf("age" to 25, "country" to "KR")
+        create(options)
+        val original = client.assign("rejected", "checkout", attributes)
+        assertTrue(client.trackConversion(original, "purchase"))
+        rejectExposure.set(true)
+        assertFalse(client.flush())
+        assertEquals(0, client.pendingEventCount)
+        client.close()
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalEventStore.open(directory, "another-endpoint", mapper) { fail<Unit>() }
+        }
+        create(options)
+        assertEquals(0, client.pendingEventCount)
+        rejectExposure.set(false)
+        val retry = client.assign("rejected", "checkout", attributes)
+        assertNotNull(retry.exposureEventId)
+        assertNotEquals(original.exposureEventId, retry.exposureEventId)
+        assertTrue(client.flush())
+        assertEquals(1, committedIds.size)
     }
 
     @Test

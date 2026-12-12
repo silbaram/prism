@@ -4,6 +4,7 @@ plugins {
 }
 
 dependencies {
+    api(project(":prism-core"))
     api("com.fasterxml.jackson.core:jackson-annotations:2.20")
 }
 

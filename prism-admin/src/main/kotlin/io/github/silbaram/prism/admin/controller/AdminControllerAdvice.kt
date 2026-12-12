@@ -14,7 +14,10 @@ import org.springframework.web.bind.MethodArgumentNotValidException
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 
 @ControllerAdvice
-class AdminControllerAdvice {
+class AdminControllerAdvice(private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment) {
+    @ModelAttribute("deploymentStage") fun deploymentStage() = deployment.environment
+    @ModelAttribute("production") fun production() = deployment.production
+    @ModelAttribute("canApprove") fun canApprove() = deployment.approver
     @ModelAttribute("canManageExperiments") fun canManage(): Boolean =
         SecurityContextHolder.getContext().authentication?.authorities?.any { it.authority == "ROLE_ADMIN" } == true
     @ModelAttribute("currentUser") fun currentUser(): String = SecurityContextHolder.getContext().authentication?.name.orEmpty()

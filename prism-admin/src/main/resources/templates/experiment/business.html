@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#business})}">
+<main id="business" class="prism-form-page">
+    <a class="prism-back" th:href="@{/admin/experiments/{id}(id=${experiment.id})}" th:text="${'← ' + experiment.key}"></a>
+    <header class="prism-page-head">
+        <div><h2>매출과 리텐션</h2><p>첫 노출 기준 · 운영 판단을 돕는 보조 지표</p></div>
+        <span class="badge text-bg-light" th:text="${'대조군 ' + report.control}"></span>
+    </header>
+    <section class="prism-panel mb-4">
+        <header class="prism-panel-head"><h3>첫 7일 매출</h3></header>
+        <div class="prism-panel-body">
+            <p th:if="${report.revenue.empty}" class="alert alert-info">금액을 포함한 구매가 없습니다. 구매 전환에 금액과 통화 코드를 함께 보내세요.</p>
+            <p th:if="${report.caution != null}" class="alert alert-warning" th:text="${report.caution}"></p>
+            <div class="table-responsive" th:unless="${report.revenue.empty}">
+                <table class="table align-middle text-nowrap">
+                    <thead><tr><th>통화</th><th>변형</th><th>노출</th><th>관측 중</th><th>유효 주문</th><th>총매출</th><th>환불</th><th>순매출</th><th>객단가</th><th>사용자당 순매출</th><th>대조군 대비 차이</th><th>증감률</th><th>차이의 95% 구간</th></tr></thead>
+                    <tbody><tr th:each="row : ${report.revenue}">
+                        <td th:text="${row.currency}"></td><th scope="row" th:text="${row.variant}"></th>
+                        <td th:text="${row.users}"></td><td th:text="${row.pending}"></td><td th:text="${row.orders}"></td>
+                        <td th:text="${row.gross}"></td><td th:text="${row.refunds}"></td><td th:text="${row.net}"></td>
+                        <td th:text="${row.aov ?: '—'}"></td><td><strong th:text="${row.arpu}"></strong></td>
+                        <td th:text="${row.difference == null ? '기준' : #numbers.formatDecimal(row.difference,1,2)}"></td>
+                        <td th:text="${row.liftPercent == null ? '—' : #numbers.formatDecimal(row.liftPercent,1,2) + '%'}"></td>
+                        <td th:text="${row.interval == null ? '—' : #numbers.formatDecimal(row.interval.lower,1,3) + ' ~ ' + #numbers.formatDecimal(row.interval.upper,1,3)}"></td>
+                    </tr></tbody>
+                </table>
+            </div>
+            <p class="small mb-1">화폐 단위별로 집계합니다. 순매출은 현재까지의 환불을 차감합니다. 객단가는 순매출을 전액 취소되지 않은 주문 수로 나눈 값입니다. 사용자당 순매출에는 미구매자도 포함합니다.</p>
+            <p class="small mb-0">사용자당 순매출 차이는 종료 후 관측이 끝나고 배정 검사를 통과하면 Welch 방식으로 계산합니다. 통화·변형 비교 수를 보정합니다. 표본이나 분산이 부족하면 구간을 표시하지 않습니다.</p>
+        </div>
+    </section>
+    <section class="prism-panel">
+        <header class="prism-panel-head"><h3>재방문 리텐션</h3></header>
+        <div class="prism-panel-body">
+            <form method="get" class="d-flex flex-wrap gap-2 align-items-center mb-3"
+                  th:action="@{/admin/experiments/{id}/business(id=${experiment.id})}">
+                <label for="activity">재방문 기준 이벤트</label>
+                <input id="activity" name="activity" class="form-control w-auto" th:value="${report.activity}" required maxlength="255">
+                <button class="btn btn-outline-primary" type="submit">조회</button>
+            </form>
+            <p class="small">D1은 첫 노출 24시간 후부터 48시간 전까지입니다. 각 구간이 끝난 사용자만 포함하고 같은 사람의 반복 이벤트는 한 번으로 셉니다.</p>
+            <p th:if="${report.retention.empty}">아직 노출된 사용자가 없습니다.</p>
+            <div class="table-responsive" th:unless="${report.retention.empty}">
+                <table class="table align-middle"><thead><tr><th>변형</th><th>구간</th><th>관측 완료</th><th>재방문</th><th>리텐션</th></tr></thead>
+                    <tbody><tr th:each="row : ${report.retention}">
+                        <th scope="row" th:text="${row.variant}"></th><td th:text="${'D' + row.day}"></td>
+                        <td th:text="${row.eligible}"></td><td th:text="${row.returned}"></td>
+                        <td th:text="${row.percent == null ? '관측 대기' : #numbers.formatDecimal(row.percent,1,2) + '%'}"></td>
+                    </tr></tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+</main>
+</html>

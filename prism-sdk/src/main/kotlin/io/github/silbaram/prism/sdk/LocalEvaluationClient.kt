@@ -11,10 +11,10 @@ import io.github.silbaram.prism.common.rest.dto.config.ExperimentConfig
 import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.core.model.Experiment
-import io.github.silbaram.prism.core.model.Variant
+import io.github.silbaram.prism.common.rest.dto.config.featureExperiments
+import io.github.silbaram.prism.common.rest.dto.config.toExperiment
 import io.github.silbaram.prism.core.model.validateExperimentIdentities
 import io.github.silbaram.prism.core.splitter.TrafficSplitter
-import io.github.silbaram.prism.core.targeting.TargetingRule
 import io.github.silbaram.prism.core.targeting.UserContext
 import org.slf4j.LoggerFactory
 import java.net.URI
@@ -83,13 +83,13 @@ internal class LocalEvaluationClient(
     private val exposures = Caffeine.newBuilder().maximumSize(options.exposureCacheMaximumSize).build<Key, CachedExposure>()
     // Pending exposures must survive cache expiry/eviction until the collector acknowledges them.
     private val pendingExposures = HashMap<Key, ClientEvent>()
-    // Lifetime deduplication is separate from the bounded, expiring server lookup cache.
+    // With persistence these maps cache the latest receipts, with a disk lookup on misses.
     // Keep the original reference/version so conversions still point to an actual exposure.
-    private val recordedExposures = HashMap<Key, ClientEvent>()
+    private val recordedExposures = LinkedHashMap<Key, ClientEvent>()
     // Only retain definitions used by registered strategies. They remain valid for conversions
     // after pause/end removes the experiment from the active snapshot (its design is locked).
     private val supportedDefinitions = ConcurrentHashMap<String, Experiment>()
-    private val populationExposures = HashMap<String, ClientEvent>()
+    private val populationExposures = LinkedHashMap<String, ClientEvent>()
     private val exposureDedupDiagnostics = ExposureDedupDiagnostics { total, sinceLastWarning ->
         logger.warn("Exposure deduplication capacity reached; rejecting new user/experiment exposures: used={}, capacity={}, rejectedSinceLastWarning={}, rejectedTotal={}",
             recordedExposures.size, options.exposureDedupCapacity, sinceLastWarning, total)
@@ -100,6 +100,18 @@ internal class LocalEvaluationClient(
     }
     private val rejectedExposures = Caffeine.newBuilder().maximumSize(options.eventQueueCapacity.toLong())
         .build<String, Boolean>()
+    private val eventStore = options.eventStoreDirectory?.let { directory ->
+        try {
+            LocalEventStore.open(directory, baseUrl, mapper, options.eventQueueCapacity) { event ->
+                queue[event.eventId] = event
+                delivery.enqueued(event.eventId)
+                if (event.type == "exposure") pendingExposures[Key(event.userId, event.experimentKey)] = event
+            }
+        } catch (error: NoClassDefFoundError) {
+            throw IllegalStateException("Persistent event storage requires com.h2database:h2:2.4.240", error)
+        }
+    }
+    private val restoredEventCount = queue.size
     private val flushLock = ReentrantLock()
     private val flushScheduled = AtomicBoolean()
     private fun scheduler(name: String) = Executors.newSingleThreadScheduledExecutor { task ->
@@ -179,11 +191,7 @@ internal class LocalEvaluationClient(
         val definitions = config.experiments.associate { definition ->
             require(definition.status == "ACTIVE") { "Invalid active experiment" }
             validateExperimentIdentities(definition.key, definition.variants.map { it.name })
-            definition.key to Experiment(definition.key, definition.variants.map { Variant(it.name, it.weight) },
-                definition.targetingRules.map { TargetingRule(it) }, definition.trafficAllocation,
-                definition.startsAt?.let(Instant::parse), definition.endsAt?.let(Instant::parse),
-                definition.layer?.let { io.github.silbaram.prism.core.model.LayerAllocation(it.key, it.start, it.end) },
-                holdout, definition.stickyBucketing)
+            definition.key to definition.toExperiment(holdout)
         }
         val targetingErrors = definitions.values.mapNotNull { experiment ->
             try {
@@ -203,9 +211,7 @@ internal class LocalEvaluationClient(
             require(ranges.zipWithNext().all { (left, right) -> left.end <= right.start }) { "Overlapping layer allocations" }
         }
         supportedDefinitions.replaceAll { key, previous -> definitions[key] ?: previous }
-        val features = config.experiments.filter { it.featureKey?.let(FeatureSettings::validKey) == true }
-            .groupBy { requireNotNull(it.featureKey) }
-            .mapNotNull { (key, candidates) -> candidates.singleOrNull()?.let { key to it } }.toMap()
+        val features = config.featureExperiments()
         val featureExperimentKeys = config.experiments.filter { it.featureKey != null }.mapTo(mutableSetOf()) { it.key }
         snapshot.set(Snapshot(config.version, etag, definitions, holdout, config.revision, config.holdout.configured,
             targetingErrors, features, featureExperimentKeys, config.liveFeatures, clock.instant(), ticker()))
@@ -261,7 +267,7 @@ internal class LocalEvaluationClient(
         if (closed.get() || !validIdentity(userId) || !FeatureSettings.validKey(featureKey)) return FeatureEvaluation(defaults, null)
         val state = awaitSnapshot() ?: return FeatureEvaluation(defaults, null)
         fun baseline(): FeatureEvaluation {
-            val live = state.liveFeatures[featureKey]?.takeIf { compatibleSettings(it, defaults) }
+            val live = state.liveFeatures[featureKey]?.takeIf { FeatureSettings.compatible(it, defaults) }
             return FeatureEvaluation(live ?: defaults, null)
         }
         val definition = state.features[featureKey]
@@ -269,20 +275,16 @@ internal class LocalEvaluationClient(
         val assignment = evaluate(userId, definition.key, attributes, supportedVariants(definition.key), state, viaFeatureKey = true)
         if (assignment.resultCode == SdkResponseCode.STALE_CONFIGURATION.code) return FeatureEvaluation(defaults, null)
         val settings = definition.variants.firstOrNull { it.name == assignment.variant }?.settings ?: return baseline()
-        if (!compatibleSettings(settings, defaults)) return baseline()
+        if (!FeatureSettings.compatible(settings, defaults)) return baseline()
         return FeatureEvaluation(settings, assignment)
     }
-
-    private fun compatibleSettings(settings: Map<String, Any>, defaults: Map<String, Any>) =
-        settings.keys == defaults.keys && settings.all { (key, value) ->
-            (value is String || value is Boolean || value is Int) && defaults[key]?.javaClass == value.javaClass
-        }
 
     fun recordFeatureExposure(evaluation: FeatureEvaluation, analysis: ExposureAnalysisContext?): AssignmentResponse? {
         val assignment = evaluation.assignment ?: return null
         if (snapshot.get()?.featureExperimentKeys?.contains(assignment.experimentKey) != true) return null
         val recorded = enqueueExposure(assignment, analysis) as? ExposureAdmission.Recorded ?: return null
-        return assignment.copy(configVersion = recorded.event.configVersion, exposureEventId = recorded.event.eventId)
+        return assignment.copy(configVersion = recorded.event.configVersion, exposureEventId = recorded.event.eventId,
+                exposureOccurredAt = recorded.event.timestamp)
     }
 
     fun assign(userId: String, experimentKey: String, attributes: Map<String, Any>, analysis: ExposureAnalysisContext? = null,
@@ -290,7 +292,8 @@ internal class LocalEvaluationClient(
         val result = evaluate(userId, experimentKey, attributes, supportedVariants)
         if (result.variant == null) return result
         return when (val admission = enqueueExposure(result, analysis)) {
-            is ExposureAdmission.Recorded -> result.copy(configVersion = admission.event.configVersion, exposureEventId = admission.event.eventId)
+            is ExposureAdmission.Recorded -> result.copy(configVersion = admission.event.configVersion, exposureEventId = admission.event.eventId,
+                exposureOccurredAt = admission.event.timestamp)
             ExposureAdmission.CapacityReached -> failed(userId, experimentKey, SdkResponseCode.EXPOSURE_DEDUP_CAPACITY_REACHED)
             ExposureAdmission.Unavailable -> failed(userId, experimentKey)
             ExposureAdmission.StaleConfiguration -> failed(userId, experimentKey, SdkResponseCode.STALE_CONFIGURATION)
@@ -316,15 +319,15 @@ internal class LocalEvaluationClient(
         synchronized(queue) {
             if (closed.get()) return false
             if (rejectStale(snapshot.get())) return false
-            if (populationExposures.containsKey(userId)) return true
-            if (populationExposures.size >= options.exposureDedupCapacity) {
+            if (populationExposures.containsKey(userId) || eventStore?.populationExposure(userId) != null) return true
+            if (eventStore == null && populationExposures.size >= options.exposureDedupCapacity) {
                 populationDedupDiagnostics.reject()
                 return false
             }
             val event = ClientEvent(UUID.randomUUID().toString(), "population_exposure", userId, state.holdout.key,
                 if (state.holdout.excludes(userId)) "HOLDOUT" else "ELIGIBLE", Instant.now().toString(), state.version)
             if (!enqueue(event)) return false
-            populationExposures[userId] = event
+            remember(populationExposures, userId, event)
         }
         scheduleFlush()
         return true
@@ -333,11 +336,17 @@ internal class LocalEvaluationClient(
     fun trackPopulationConversion(userId: String, eventName: String): Boolean {
         if (!validIdentity(eventName)) return false
         val queued = synchronized(queue) {
-            val exposure = populationExposures[userId] ?: return false
+            if (closed.get()) return false
+            val exposure = populationExposures[userId] ?: eventStore?.populationExposure(userId) ?: return false
             enqueueConversion(exposure, eventName, "population_conversion")
         }
         if (queued) scheduleFlush()
         return queued
+    }
+
+    private fun <K> remember(index: LinkedHashMap<K, ClientEvent>, key: K, event: ClientEvent) {
+        index[key] = event
+        if (index.size > options.exposureDedupCapacity) index.pollFirstEntry()
     }
 
     private fun enqueueExposure(result: AssignmentResponse, analysis: ExposureAnalysisContext? = null): ExposureAdmission {
@@ -353,17 +362,18 @@ internal class LocalEvaluationClient(
             if (closed.get()) return ExposureAdmission.Unavailable
             if (rejectStale(snapshot.get())) return ExposureAdmission.StaleConfiguration
             val key = Key(result.userId, result.experimentKey)
-            recordedExposures[key]?.takeIf { it.variant == variant }?.let {
+            val previous = recordedExposures[key] ?: eventStore?.exposure(result.userId, result.experimentKey)
+            previous?.takeIf { it.variant == variant }?.let {
                 exposures.put(key, CachedExposure(it))
                 return ExposureAdmission.Recorded(it)
             }
-            if (key !in recordedExposures && recordedExposures.size >= options.exposureDedupCapacity) {
+            if (eventStore == null && previous == null && recordedExposures.size >= options.exposureDedupCapacity) {
                 exposureDedupDiagnostics.reject()
                 return ExposureAdmission.CapacityReached
             }
             // A changed variant must remain observable as contamination; never attribute it to the old variant.
             if (!enqueue(event)) return ExposureAdmission.Unavailable
-            recordedExposures[key] = event
+            remember(recordedExposures, key, event)
             exposures.put(key, CachedExposure(event))
             pendingExposures[key] = event
         }
@@ -398,7 +408,7 @@ internal class LocalEvaluationClient(
             val current = exposures.getIfPresent(key)
             // An assignment/lookup completed while HTTP was in flight: keep its newer reference.
             if (current != null && current !== before) return consume(current.event)
-            val pending = pendingExposures[key]
+            val pending = pendingExposures[key] ?: eventStore?.queuedExposure(userId, experimentKey)
             // A QUEUED exposure may not have reached the database yet. Follow its occurrence
             // order (including the event ID tie-break) until the server has caught up.
             val resolved = when {
@@ -406,6 +416,7 @@ internal class LocalEvaluationClient(
                 lookedUp == null || lookedUp.precedes(pending) -> pending
                 else -> {
                     pendingExposures.remove(key)
+                    eventStore?.confirm(pending)
                     lookedUp.event
                 }
             }
@@ -469,6 +480,28 @@ internal class LocalEvaluationClient(
         return queued
     }
 
+    fun trackRevenue(assignment: AssignmentResponse, eventName: String, eventId: UUID,
+                     revenue: Revenue, occurredAt: Instant, supportedVariants: Set<String>?): Boolean {
+        if (!isValidEventTime(occurredAt) || !validIdentity(eventName)) return false
+        val exposure = explicitExposure(assignment, supportedVariants) ?: return false
+        val id = eventId.toString()
+        if (id == exposure.eventId || revenue.purchaseEventId == id || revenue.purchaseEventId == exposure.eventId) return false
+        try { revenue.validate() } catch (_: IllegalArgumentException) { return false }
+        val event = ClientEvent(id, "conversion", exposure.userId, exposure.experimentKey, exposure.variant,
+            occurredAt.toString(), exposure.configVersion, eventName, exposure.eventId,
+            extensions = mapOf(Revenue.FIELD to revenue.metadata()))
+        val queued = synchronized(queue) {
+            if (closed.get() || rejectedExposures.getIfPresent(exposure.eventId) == true) return false
+            queue[id]?.let { pending ->
+                // JSON restoration may narrow an amount from Long to Int.
+                return pending.copy(extensions = event.extensions) == event && Revenue.parse(pending) == revenue
+            }
+            enqueue(event)
+        }
+        if (queued) scheduleFlush()
+        return queued
+    }
+
     fun trackPageView(assignment: AssignmentResponse, page: PageViewContext, occurredAt: Instant, supportedVariants: Set<String>?): Boolean {
         if (!isValidEventTime(occurredAt)) return false
         val exposure = explicitExposure(assignment, supportedVariants) ?: return false
@@ -507,6 +540,7 @@ internal class LocalEvaluationClient(
     private fun enqueue(event: ClientEvent): Boolean {
         if (closed.get()) return false
         if (queue.size >= options.eventQueueCapacity) { delivery.capacityRejected++; return false }
+        if (eventStore?.append(event) == false) return false
         queue[event.eventId] = event
         delivery.enqueued(event.eventId)
         return true
@@ -537,7 +571,9 @@ internal class LocalEvaluationClient(
         return synchronized(queue) {
             SdkDiagnostics(EvaluationMode.LOCAL, closed.get(), configuration, delivery.snapshot(queue.size, options.eventQueueCapacity),
                 ExposureDedupSnapshot(recordedExposures.size, populationExposures.size, options.exposureDedupCapacity,
-                    exposureDedupDiagnostics.rejectedCount, populationDedupDiagnostics.rejectedCount))
+                    exposureDedupDiagnostics.rejectedCount, populationDedupDiagnostics.rejectedCount),
+                eventStoreFailed = eventStore?.failed == true, persistentEvents = eventStore != null,
+                restoredEventCount = restoredEventCount)
         }
     }
 
@@ -563,7 +599,10 @@ internal class LocalEvaluationClient(
         } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return false }
         var batchInFlight = false
         try {
-            val remaining = synchronized(queue) { queue.keys.toList() }
+            val remaining = synchronized(queue) {
+                if (eventStore?.failed == true) return false
+                queue.keys.toList()
+            }
             var rejected = false
             for (ids in remaining.chunked(options.eventBatchSize)) {
                 val budget = deadline - System.nanoTime()
@@ -584,13 +623,20 @@ internal class LocalEvaluationClient(
                 if (results.size != batch.size || results.map { it.eventId }.toSet() != batch.map { it.eventId }.toSet())
                     throw DiagnosticException(SdkDiagnosticFailure.INVALID_RESPONSE)
                 synchronized(queue) {
+                    val refused = results.filter { it.status == EventStatus.REJECTED }.mapTo(hashSetOf()) { it.eventId }
+                    val dependents = if (refused.isEmpty()) emptyList() else queue.values.filter { event ->
+                        event.exposureEventId in refused ||
+                            (event.extensions[Revenue.FIELD] as? Map<*, *>)?.get("purchaseEventId") in refused
+                    }.map { it.eventId }
+                    if (eventStore?.acknowledge(results, queue, dependents) == false)
+                        throw DiagnosticException(SdkDiagnosticFailure.EVENT_STORE_ERROR)
                     delivery.acknowledgedBatch()
                     batchInFlight = false
                     results.forEach { result ->
                         delivery.acknowledged(result.eventId, result.status)
                         if (result.status != EventStatus.RETRY) {
                             val removed = queue.remove(result.eventId)
-                            if (removed?.type == "exposure" && result.status != EventStatus.QUEUED) {
+                            if (removed?.type == "exposure" && (eventStore != null || result.status != EventStatus.QUEUED)) {
                                 pendingExposures.remove(Key(removed.userId, removed.experimentKey), removed)
                             }
                             if (result.status == EventStatus.REJECTED) {
@@ -599,11 +645,9 @@ internal class LocalEvaluationClient(
                                 if (removed?.type == "population_exposure") {
                                     rejectedExposures.put(removed.eventId, true)
                                     populationExposures.remove(removed.userId, removed)
-                                    discardDependentConversions(removed.eventId)
                                 }
                                 if (removed?.type == "exposure") {
                                     rejectedExposures.put(removed.eventId, true)
-                                    discardDependentConversions(removed.eventId)
                                     val key = Key(removed.userId, removed.experimentKey)
                                     recordedExposures.remove(key, removed)
                                     exposures.getIfPresent(key)?.takeIf { it.event.eventId == removed.eventId }
@@ -611,6 +655,9 @@ internal class LocalEvaluationClient(
                                 }
                             }
                         }
+                    }
+                    for (id in dependents) {
+                        if (queue.remove(id) != null) delivery.discarded(id)
                     }
                 }
                 // RETRY applies to these IDs only; later independent batches can still commit.
@@ -622,12 +669,6 @@ internal class LocalEvaluationClient(
             logger.warn("Event delivery failed; retaining queued events: {}", diagnosticFailure(e))
             return false
         } finally { flushLock.unlock() }
-    }
-
-    private fun discardDependentConversions(exposureId: String) {
-        queue.values.removeIf { event ->
-            (event.exposureEventId == exposureId).also { if (it) delivery.discarded(event.eventId) }
-        }
     }
 
     override fun close() {
@@ -647,7 +688,11 @@ internal class LocalEvaluationClient(
             try {
                 eventWorker.shutdownNow()
                 http.shutdownNow()
-                synchronized(queue) { recordedExposures.clear(); populationExposures.clear() }
+                synchronized(queue) {
+                    recordedExposures.clear()
+                    populationExposures.clear()
+                    eventStore?.close()
+                }
                 try { Runtime.getRuntime().removeShutdownHook(shutdownHook) } catch (_: IllegalStateException) { /* JVM shutdown */ }
             } finally { shutdownCompleted.countDown() }
         }

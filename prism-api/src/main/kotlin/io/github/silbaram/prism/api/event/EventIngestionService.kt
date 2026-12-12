@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.api.event
 
 import com.fasterxml.jackson.module.kotlin.readValue
+import io.github.silbaram.prism.api.pipeline.PipelineMode
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
@@ -22,6 +23,7 @@ class EventIngestionService(
     transactionManager: PlatformTransactionManager,
     private val entityManager: EntityManager,
     private val receipts: EventReceiptRepository,
+    private val exposureWriter: DirectExposureWriter,
     private val impressions: ImpressionLogRepository,
     private val conversions: ConversionLogRepository,
     private val experiments: ExperimentRepository,
@@ -39,8 +41,28 @@ class EventIngestionService(
 
     fun ingest(events: List<ClientEvent>): EventsResponse {
         // Same-batch events can precede their exposure on the wire.
-        val results = events.sortedBy { if (it.type.endsWith("exposure")) 0 else 1 }
-            .associate { it.eventId to ingestOne(it) }
+        val (exposures, others) = events.partition { it.type == "exposure" && pipeline.mode == PipelineMode.DIRECT }
+        val results = mutableMapOf<String, EventResult>()
+        for (batch in exposures.chunked(DirectExposureWriter.MAX_BATCH_SIZE)) {
+            val saved = if (batch.size == 1) null else try {
+                batch.forEach(::validate)
+                exposureWriter.write(batch)
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (failure: RuntimeException) {
+                if (!isStorageFailure(failure)) throw failure
+                // The transaction has rolled back. Resolve racing IDs and failures independently.
+                null
+            }
+            (saved ?: batch.map(::ingestOne)).associateByTo(results) { it.eventId }
+        }
+        others.sortedBy {
+            when {
+                it.type.endsWith("exposure") -> 0
+                (it.extensions[Revenue.FIELD] as? Map<*, *>)?.containsKey("purchaseEventId") == true -> 2
+                else -> 1
+            }
+        }.associateTo(results) { it.eventId to ingestOne(it) }
         return EventsResponse(events.map { results.getValue(it.eventId) })
     }
 
@@ -83,7 +105,11 @@ class EventIngestionService(
                     require(receipts.findById(requireNotNull(event.exposureEventId)).orElse(null)?.configVersion == event.configVersion) {
                         "Exposure configuration mismatch"
                     }
-                    if (event.type == PAGE_VIEW_EVENT) {
+                    val money = Revenue.parse(event)
+                    if (money != null) require(time >= exposure.timestamp) { "Revenue precedes the referenced exposure" }
+                    if (money?.purchaseEventId != null) {
+                        refund(event, money, exposure, time)
+                    } else if (event.type == PAGE_VIEW_EVENT) {
                         val page = PageViewContext.fromMetadata(event.extensions[PAGE_VIEW_CONTEXT])
                         entityManager.persist(PageViewEntity(impressionId = requireNotNull(exposure.id), experimentKey = event.experimentKey,
                             variant = event.variant, userId = event.userId, sessionId = page.sessionId, occurredAt = time,
@@ -92,16 +118,17 @@ class EventIngestionService(
                     } else {
                         val recorded = conversions.saveAndFlush(ConversionLogEntity(experimentKey = event.experimentKey,
                             variant = event.variant, userId = event.userId, eventName = requireNotNull(event.eventName),
-                            impressionId = exposure.id!!, timestamp = time, eventId = event.eventId))
+                            impressionId = exposure.id!!, timestamp = time, eventId = event.eventId,
+                            amountMinor = money?.amountMinor, currency = money?.currency))
                         analysis.conversion(recorded)
                     }
                 }
-                if (pipeline.mode == io.github.silbaram.prism.api.pipeline.PipelineMode.KAFKA) entityManager.persist(PipelineOutboxEntity(
+                if (pipeline.mode == PipelineMode.KAFKA) entityManager.persist(PipelineOutboxEntity(
                     event.eventId, "WAREHOUSE", inboxPayload ?: EventPayload.encode(event).decodeToString()))
                 EventResult(event.eventId, EventStatus.ACCEPTED)
             })
         } catch (_: MissingExposure) {
-            EventResult(event.eventId, EventStatus.RETRY, "Referenced exposure has not arrived")
+            EventResult(event.eventId, EventStatus.RETRY, "Referenced exposure or purchase has not arrived")
         } catch (e: IllegalArgumentException) {
             EventResult(event.eventId, EventStatus.REJECTED, e.message)
         } catch (e: RuntimeException) {
@@ -117,17 +144,36 @@ class EventIngestionService(
         }
     }
 
+    private fun refund(event: ClientEvent, money: Revenue, exposure: ImpressionLogEntity, time: LocalDateTime) {
+        val original = requireNotNull(money.purchaseEventId)
+        val purchase = conversions.lockPurchase(original) ?: run {
+            require(!receipts.existsById(original)) { "Referenced event is not a purchase" }
+            throw MissingExposure()
+        }
+        val total = requireNotNull(purchase.amountMinor) { "Original conversion has no monetary value" }
+        require(purchase.impressionId == exposure.id && purchase.eventName == event.eventName &&
+            purchase.currency == money.currency && time >= purchase.timestamp) { "Refund does not match the original order" }
+        require(money.amountMinor <= total - purchase.refundedMinor) { "Refund exceeds remaining order value" }
+        purchase.refundedMinor += money.amountMinor
+        val refund = RevenueRefundEntity(event.eventId, requireNotNull(purchase.id), money.amountMinor, time)
+        entityManager.persist(refund)
+        // Serialize reversals with finalization. Compare using the database timestamp precision.
+        entityManager.flush()
+        entityManager.refresh(refund)
+        analysis.conversion(purchase, refund.occurredAt)
+    }
+
     private fun isStorageFailure(error: RuntimeException) =
         error is DataAccessException || error is PersistenceException || error is TransactionException
 
     private fun existingResult(eventId: String, payloadHash: String): EventResult? {
         val previous = receipts.findPayloadHashByEventId(eventId) ?: return null
-        return if (previous == payloadHash) EventResult(eventId, EventStatus.DUPLICATE)
-        else EventResult(eventId, EventStatus.REJECTED, "Event ID already used with a different payload")
+        return EventPayload.replay(eventId, previous, payloadHash)
     }
 
     fun validate(event: ClientEvent) {
         if (event.extensions.isNotEmpty()) {
+            Revenue.parse(event)
             val reserved = setOf("eventId", "type", "userId", "experimentKey", "variant", "timestamp", "configVersion", "eventName", "exposureEventId", "analysis")
             require(event.extensions.size <= 16 && event.extensions.keys.all { it.isNotBlank() && it.length <= 64 && it !in reserved } &&
                 mapper.writeValueAsBytes(event.extensions).size <= 16384) { "Invalid or oversized event extension metadata" }

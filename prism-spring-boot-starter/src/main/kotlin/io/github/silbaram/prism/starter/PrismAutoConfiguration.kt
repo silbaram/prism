@@ -39,6 +39,11 @@ class PrismAutoConfiguration(
     @ConditionalOnMissingBean
     @ConditionalOnProperty(prefix = "prism.client", name = ["url"])
     fun prismClient(targetingEvaluator: TargetingEvaluator): PrismClient {
+        require(!properties.requireDurableEvents ||
+            properties.evaluationMode == io.github.silbaram.prism.sdk.EvaluationMode.REMOTE ||
+            !properties.eventStoreDirectory.isNullOrBlank()) {
+            "LOCAL durable delivery requires prism.client.event-store-directory on persistent storage"
+        }
         return PrismClient(
             baseUrl = properties.url,
             timeout = properties.timeout,
@@ -58,6 +63,10 @@ class PrismAutoConfiguration(
                 targetingEvaluator = targetingEvaluator,
                 maxConfigAge = properties.maxConfigAge,
                 staleConfigPolicy = properties.staleConfigPolicy,
+                eventStoreDirectory = properties.eventStoreDirectory?.let {
+                    require(it.isNotBlank()) { "Event store directory cannot be blank" }
+                    java.nio.file.Path.of(it)
+                },
                 stickyAssignmentStore = properties.stickyAssignmentsDirectory?.let {
                     io.github.silbaram.prism.sdk.FileStickyAssignmentStore(java.nio.file.Path.of(it))
                 } ?: io.github.silbaram.prism.sdk.InMemoryStickyAssignmentStore()

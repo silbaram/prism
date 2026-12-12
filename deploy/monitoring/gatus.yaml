@@ -1,0 +1,29 @@
+web:
+  address: 127.0.0.1
+  port: ${PRISM_MONITOR_PORT}
+alerting:
+  custom:
+    url: "${PRISM_ONCALL_WEBHOOK_URL}"
+    method: POST
+    headers:
+      Content-Type: application/json
+      Authorization: "Bearer ${PRISM_ONCALL_TOKEN}"
+    body: '{"service":"[ENDPOINT_NAME]","state":"[ALERT_TRIGGERED_OR_RESOLVED]"}'
+    default-alert:
+      failure-threshold: 2
+      success-threshold: 2
+      send-on-resolved: true
+endpoints:
+  - name: prism-api
+    url: "${PRISM_API_READINESS_URL}"
+    interval: 5s
+    conditions: &ready
+      - "[STATUS] == 200"
+      - "[BODY].status == UP"
+    alerts: &notify
+      - type: custom
+  - name: prism-admin
+    url: "${PRISM_ADMIN_READINESS_URL}"
+    interval: 5s
+    conditions: *ready
+    alerts: *notify

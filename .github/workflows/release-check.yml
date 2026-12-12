@@ -1,0 +1,74 @@
+name: Release verification
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operational_drill:
+        description: Measure peak assignments, SDK process exits and backup recovery
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  self-hosted-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: test-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin --protocol=tcp -h127.0.0.1 ping --silent"
+          --health-interval=5s --health-timeout=3s --health-retries=30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Start test broker
+        run: docker compose -f docker/docker-compose.kafka.yml up -d --wait
+      - name: Build, test and verify SDK consumers
+        env:
+          PRISM_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:${{ job.services.mysql.ports['3306'] }}/?allowPublicKeyRetrieval=true&useSSL=false
+          PRISM_TEST_MYSQL_PASSWORD: test-only
+          PRISM_TEST_KAFKA_BOOTSTRAP: 127.0.0.1:9092
+        run: ./gradlew --max-workers=2 -PprismVersion=1.0.0-ci.${{ github.run_number }} build :prism-api:mysqlTest :prism-api:kafkaTest prismDistribution
+      - name: Check release measurement helpers
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Check Admin JavaScript
+        run: node --test prism-admin/src/test/js/*.test.cjs
+      - name: Validate Linux service configuration
+        run: systemd-analyze verify deploy/prism@.service
+      - name: Verify the disposable checkout from the ZIP
+        run: |
+          unzip -q build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip -d "$RUNNER_TEMP/prism-demo"
+          python3 "$RUNNER_TEMP/prism-demo/quickstart.py" --check
+      - name: Verify packaged services with a fresh database
+        if: ${{ inputs.operational_drill != true }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip
+      - name: Measure the release candidate on an isolated installation
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure --recovery-users 100000 --report build/distributions/measurements.json
+      - name: Restore the last expected transaction from MySQL relay logs
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure recovery --point-in-time --recovery-users 100000 --max-lost-events 0 --report build/distributions/replay.json
+      - name: Check simultaneous HTTP, SDK and analysis work
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure mixed --timings --revisit-percent 30 --with-segments --rates 75 75 150 150 --seconds 15 --report build/distributions/mixed.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() && inputs.operational_drill }}
+        with:
+          name: release-measurements
+          path: |
+            build/distributions/measurements.json
+            build/distributions/mixed.json
+            build/distributions/replay.json

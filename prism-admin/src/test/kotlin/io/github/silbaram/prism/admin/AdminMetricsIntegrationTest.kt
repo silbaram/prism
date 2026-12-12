@@ -62,8 +62,10 @@ class AdminMetricsIntegrationTest {
     @Autowired lateinit var impressions: ImpressionLogRepository
     @Autowired lateinit var conversions: ConversionLogRepository
     @Autowired lateinit var environment: Environment
+    @Autowired lateinit var buildInfo: org.springframework.boot.info.BuildProperties
     @Autowired lateinit var changes: ExperimentChangeRepository
     @Autowired lateinit var service: ExperimentService
+    @Autowired lateinit var businessMetrics: io.github.silbaram.prism.admin.service.BusinessMetricsService
     @Autowired lateinit var funnels: FunnelAnalysisService
     @Autowired lateinit var analytics: AnalyticsService
     @Autowired lateinit var catalog: EventCatalogService
@@ -94,6 +96,7 @@ class AdminMetricsIntegrationTest {
     }
     private fun csrf(html: String): String = Regex("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").find(html)!!.groupValues[1]
     private fun editVersion(html: String) = Regex("""name="editVersion"[^>]*value="([0-9]+)"""").find(html)!!.groupValues[1]
+    private fun endConfirmation(path: String) = mapOf("confirmed" to "true", "editVersion" to editVersion(get(path)))
     private fun post(path: String, values: Map<String, String>, accept: String = "text/html"): HttpResponse<String> {
         val route = path.substringBefore('?')
         val editing = Regex("/admin/experiments/[0-9]+").matches(route)
@@ -327,7 +330,8 @@ class AdminMetricsIntegrationTest {
         assertEquals(400, invalid.statusCode())
         assertTrue(invalid.body().contains(returnLink))
 
-        val ended = post(detail.substringBefore('?') + "/end", mapOf("confirmed" to "true"))
+        val endPath = detail.substringBefore('?') + "/end"
+        val ended = post(endPath, endConfirmation(endPath))
         assertEquals(302, ended.statusCode())
         val outdatedPage = http.send(HttpRequest.newBuilder(uri(list)).GET().build(), HttpResponse.BodyHandlers.ofString())
         assertEquals(302, outdatedPage.statusCode())
@@ -434,13 +438,39 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `manual frontend brief works without AI and suggestion requests require csrf and a current version`() {
+        val experiment = funnelExperiment()
+        val guide = "/admin/experiments/${experiment.id}/integration"
+        val page = get(guide)
+        assertTrue(page.contains("id=\"brief-framework\""))
+        assertFalse(page.contains("id=\"brief-suggest\""))
+        val path = "$guide/ui-suggestions"
+        val fields = mapOf("screen" to "주문", "intent" to "금액 강조", "editVersion" to experiment.editVersion.toString())
+        assertEquals(403, postRaw(http, path, fields).statusCode())
+        assertEquals(409, post(path, fields + ("editVersion" to "-1")).statusCode())
+        assertEquals(400, post(path, fields + ("screen" to " ")).statusCode())
+        assertEquals(503, post(path, fields, "application/json").statusCode())
+    }
+
+    @Test
     fun `integration guide renders complete copyable snippets once`() {
         val experiment = funnelExperiment()
         val html = get("/admin/experiments/${experiment.id}/integration")
         val dependency = Regex("<code[^>]*>(.*?)</code>", RegexOption.DOT_MATCHES_ALL).findAll(html)
             .map { org.springframework.web.util.HtmlUtils.htmlUnescape(it.groupValues[1]) }
             .first { it.startsWith("repositories") }
-        assertEquals("repositories { mavenLocal(); mavenCentral() }\ndependencies {\n    implementation(\"io.github.silbaram.prism:prism-spring-boot-starter:0.0.1-SNAPSHOT\")\n}", dependency)
+        assertEquals("""
+            repositories {
+                maven {
+                    url = uri(providers.environmentVariable("PRISM_MAVEN_DIR").get())
+                    content { includeGroup("io.github.silbaram.prism") }
+                }
+                mavenCentral()
+            }
+            dependencies {
+                implementation("io.github.silbaram.prism:prism-spring-boot-starter:${buildInfo.version}")
+            }
+        """.trimIndent(), dependency)
         assertEquals(1, Regex("id=\"javaCode\"").findAll(html).count())
         assertEquals(1, Regex("id=\"kotlinCode\"").findAll(html).count())
     }
@@ -489,6 +519,7 @@ class AdminMetricsIntegrationTest {
             listOf(VariantDto("A", 50), VariantDto("B", 50), VariantDto("C", 0)), guardrailEventNames = setOf("failure")))
         funnelEvent(experiment, "u", "cart", funnelStart)
         funnelEvent(experiment, "u", "cart", funnelStart.plusHours(1))
+        funnelEvent(experiment, "u", "cart", funnelStart.plusHours(2))
         funnelEvent(experiment, "u", "purchase", funnelStart.plusHours(2))
         for (variant in listOf("A", "B")) impressions.save(ImpressionLogEntity(experimentKey = experiment.key,
             userId = "no-event", variant = variant, timestamp = funnelStart))
@@ -501,17 +532,23 @@ class AdminMetricsIntegrationTest {
         val rows = analytics.getEventStats(experiment.key, "cart").associateBy { it.variant }
         assertEquals(2L, rows.getValue("A").exposedUsers)
         assertEquals(1L, rows.getValue("A").users)
-        assertEquals(2L, rows.getValue("A").events)
+        assertEquals(3L, rows.getValue("A").events)
+        assertEquals(1.5, rows.getValue("A").eventsPerExposedUser)
         assertEquals(50.0, rows.getValue("A").cvr)
-        assertEquals(funnelStart.plusHours(1), rows.getValue("A").lastOccurredAt)
+        assertEquals(funnelStart.plusHours(2), rows.getValue("A").lastOccurredAt)
         assertEquals(0.0, rows.getValue("B").cvr)
+        assertEquals(0.0, rows.getValue("B").eventsPerExposedUser)
         assertNull(rows.getValue("C").cvr)
+        assertNull(rows.getValue("C").eventsPerExposedUser)
         assertTrue(rows.values.all { it.kind == "SECONDARY" })
         assertTrue(analytics.getEventStats(experiment.key).filter { it.eventName == "failure" }.all { it.events == 0L && it.kind == "GUARDRAIL" })
         assertTrue(analytics.getEventStats(experiment.key, "not-sent").all { it.events == 0L })
         assertEquals(analytics.getExperimentStats(experiment.key).stats.single { it.variant == "A" }.cvr,
             analytics.getEventStats(experiment.key, "purchase").single { it.variant == "A" }.cvr)
-        assertTrue(get("/admin/experiments/${experiment.id}/events?eventName=cart").contains("50.00%"))
+        val page = get("/admin/experiments/${experiment.id}/events?eventName=cart")
+        assertTrue(page.contains("50.00%"))
+        assertTrue(page.contains("<td>1.50</td>"))
+        assertTrue(page.contains("<td>0.00</td>"))
         assertEquals("purchase", experiments.findByKey(experiment.key)!!.goalEventName)
     }
 
@@ -539,9 +576,9 @@ class AdminMetricsIntegrationTest {
         assertEquals(400, post("/admin/experiments/${experiment.id}", active + ("guardrailEvents" to guardrail.trim())).statusCode())
         val guide = get("/admin/experiments/${experiment.id}/integration")
         assertTrue(guide.contains("&quot; Purchase &quot;"))
-        assertTrue(guide.contains("prism-spring-boot-starter:0.0.1-SNAPSHOT"))
+        assertTrue(guide.contains("prism-spring-boot-starter:${buildInfo.version}"))
         assertTrue(guide.contains("\${PRISM_CLIENT_API_KEY}"))
-        assertTrue(guide.contains("trackIfAssigned"))
+        assertTrue(guide.contains("experiments.track(exposure, &quot; Purchase &quot;)"))
         val dangerous = "</code><script>alert(\"x\")</script>\$value\\"
         val selected = get("/admin/experiments/${experiment.id}/integration?eventName=" + URLEncoder.encode(dangerous, StandardCharsets.UTF_8))
         assertFalse(selected.contains("<script>alert"))
@@ -990,6 +1027,49 @@ class AdminMetricsIntegrationTest {
         } finally { viewer.close() }
     }
 
+    @Test fun `business report separates currencies refunds cohorts and exact return days`() {
+        val exp = service.createExperiment(ExperimentCreateDto("commerce", "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50))))
+        val id = exp.id!!
+        service.startExperiment(id)
+        fun customer(user: String, variant: String, at: LocalDateTime = funnelStart) =
+            impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = user, variant = variant, timestamp = at))
+        fun activity(owner: ImpressionLogEntity, hours: Long, amount: Long? = null,
+                     refunded: Long = 0, currency: String? = if (amount == null) null else "KRW") {
+            conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = owner.variant, userId = owner.userId,
+                impressionId = owner.id!!, timestamp = owner.timestamp.plusHours(hours),
+                eventName = if (amount == null) "visit" else "purchase", amountMinor = amount, currency = currency,
+                refundedMinor = refunded))
+        }
+        val user = customer("a", "A")
+        customer("a", "A", funnelStart.plusDays(2))
+        activity(user, 0, 7000, 2000)
+        activity(user, 1, 1000, 1000)
+        activity(user, 2, 199, currency = "USD")
+        activity(user, 168, 9999)
+        for (h in listOf(24L, 25L, 168L, 720L)) activity(user, h)
+        val other = customer("a2", "A")
+        activity(other, 48)
+        repeat(8) { customer("zero-$it", "A") }
+        repeat(10) { activity(customer("b-$it", "B"), 0, 1500) }
+        service.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        fun report(day: Long) = businessMetrics.report(id, "visit", funnelStart.plusDays(day).toInstant(ZoneOffset.UTC))
+        val early = report(1)
+        assertTrue(early.retention.all { it.percent == null })
+        assertTrue(early.revenue.all { it.interval == null })
+        val result = report(31)
+        assertEquals(listOf(1L, 1L, 1L), result.retention.filter { it.variant == "A" }.map { it.returned })
+        assertTrue(result.retention.all { it.eligible == 10L })
+        val a = result.revenue.single { it.currency == "KRW" && it.variant == "A" }
+        assertEquals(500.0, a.arpu.toDouble())
+        assertEquals(5000.0, a.aov!!.toDouble())
+        assertEquals(8000L, a.gross.toLong())
+        assertEquals(1.99, result.revenue.single { it.currency == "USD" && it.variant == "A" }.net.toDouble())
+        assertNotNull(result.revenue.single { it.currency == "KRW" && it.variant == "B" }.interval)
+        val html = get("/admin/experiments/$id/business?activity=visit")
+        assertTrue(html.contains("사용자당 순매출") && html.contains("10.00%"), html.take(300))
+    }
+
     private val funnelStart = java.time.LocalDateTime.of(2026, 1, 1, 0, 0)
     private fun funnelQuery() = FunnelQuery(listOf("cart", "purchase"), funnelStart, funnelStart.plusDays(2), 24)
     private fun funnelExperiment(key: String = "funnel"): ExperimentEntity {
@@ -1125,17 +1205,21 @@ class AdminMetricsIntegrationTest {
             active + ("status" to "DRAFT")
         ).forEach { assertEquals(400, post("/admin/experiments/$id", it).statusCode()) }
         assertEquals(2, changes.findTop50ByExperimentIdOrderByIdDesc(id).size)
+        val endPath = "/admin/experiments/$id/end"
+        val beforePause = endConfirmation(endPath)
         assertEquals(302, post("/admin/experiments/$id", active + ("status" to "PAUSED")).statusCode())
         assertEquals(400, post("/admin/experiments/$id", fields).statusCode())
         assertEquals(400, post("/admin/experiments/$id", active + mapOf("status" to "PAUSED", "variants[0].name" to "C")).statusCode())
         val ended = active + mapOf("status" to "ENDED", "description" to "<script>changed</script>")
         assertEquals(400, post("/admin/experiments/$id", ended).statusCode())
-        val endPath = "/admin/experiments/$id/end"
         assertTrue(get(endPath).contains("종료한 실험은 다시 시작할 수 없습니다."))
-        assertEquals(403, postRaw(http, endPath, mapOf("confirmed" to "true")).statusCode())
-        assertEquals(400, post(endPath, emptyMap()).statusCode())
+        val confirmation = endConfirmation(endPath)
+        assertEquals(403, postRaw(http, endPath, confirmation).statusCode())
+        assertEquals(400, post(endPath, confirmation - "confirmed").statusCode())
+        assertEquals(400, post(endPath, confirmation - "editVersion").statusCode())
+        assertEquals(409, post(endPath, beforePause).statusCode())
         assertEquals(ExperimentStatus.PAUSED, experiments.findById(id).orElseThrow().status)
-        assertEquals(302, post(endPath, mapOf("confirmed" to "true")).statusCode())
+        assertEquals(302, post(endPath, confirmation).statusCode())
         assertEquals(400, post("/admin/experiments/$id", active).statusCode())
         assertEquals(400, post("/admin/experiments/$id/delete", emptyMap()).statusCode())
         val history = changes.findTop50ByExperimentIdOrderByIdDesc(id)
@@ -1144,7 +1228,7 @@ class AdminMetricsIntegrationTest {
         assertTrue(history.first().beforeSnapshot!!.contains("PAUSED"))
         assertTrue(history.first().afterSnapshot!!.contains("ENDED"))
         assertEquals(history.first().changedAt, changes.firstEndAt(id))
-        assertEquals(302, post(endPath, mapOf("confirmed" to "true")).statusCode())
+        assertEquals(302, post(endPath, confirmation).statusCode())
         assertEquals(4, changes.findTop50ByExperimentIdOrderByIdDesc(id).size)
         assertEquals(302, post("/admin/experiments/$id", ended).statusCode())
         val html = get("/admin/experiments/$id")
@@ -1234,7 +1318,8 @@ class AdminMetricsIntegrationTest {
         assertTrue(edit.contains("value=\"checkout\""))
         assertTrue(edit.contains("name=\"stickyBucketing\" value=\"true\""))
         assertEquals(400, post("/admin/experiments/$id", fields + mapOf("status" to "ACTIVE", "layerEnd" to "6000")).statusCode())
-        assertEquals(302, post("/admin/experiments/$id/end", mapOf("confirmed" to "true")).statusCode())
+        val endPath = "/admin/experiments/$id/end"
+        assertEquals(302, post(endPath, endConfirmation(endPath)).statusCode())
         assertEquals(400, post("/admin/experiments", fields + ("key" to "reuse-ended")).statusCode())
         assertEquals(2, changes.findTop50ByExperimentIdOrderByIdDesc(0).size)
         assertTrue(changes.findTop50ByExperimentIdOrderByIdDesc(0).all { it.actor == "admin" })
@@ -1568,7 +1653,7 @@ class AdminMetricsIntegrationTest {
         guardrails.check(id)
         val fresh = guardrailAlerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).single()
         assertNotEquals(original.id, fresh.id)
-        if (endsAt != null) service.advanceSchedule(id, endsAt) else service.endExperiment(id)
+        if (endsAt != null) service.advanceSchedule(id, endsAt) else service.endExperiment(id, running.editVersion)
         assertEquals("감시 종료", guardrailAlerts.findById(fresh.id!!).orElseThrow().closeReason)
     }
 
@@ -1748,7 +1833,7 @@ class AdminMetricsIntegrationTest {
 
 
     @Test
-    fun `feature releases end atomically preserve the previous settings and only roll back the current owner`() {
+    fun `feature releases require separate review preserve previous settings and only roll back the current owner`() {
         val feature = "release.checkout"
         features.register(feature, "Checkout", """{"layout":{"default":"standard"}}""")
         fun create(key: String, layout: String) = service.createExperiment(ExperimentCreateDto(key, "", "purchase",
@@ -1766,23 +1851,45 @@ class AdminMetricsIntegrationTest {
         }
         fun current() = features.definition(feature)
 
+        fun collect(experiment: ExperimentEntity) {
+            for (variant in listOf("A", "B")) repeat(20) { i ->
+                val bought = i < if (variant == "A") 5 else 15
+                funnelEvent(experiment, "$variant-$i", if (bought) "purchase" else "cart", funnelStart, variant)
+            }
+        }
+        val variant = first.variants.last().id.toString()
+        val draft = get("$firstPath/end")
+        assertFalse(draft.contains("B 채택"))
+        submit(firstPath, form(draft, variant, true), 400)
+        assertEquals(ExperimentStatus.DRAFT, experiments.findByKey(first.key)!!.status)
         service.startExperiment(first.id!!)
         val end = get("$firstPath/end")
-        assertTrue(end.contains("B 채택"))
-        val chooseFirst = form(end, first.variants.last().id.toString(), true)
-        assertEquals(403, postRaw(http, "$firstPath/release", chooseFirst).statusCode())
-        submit(firstPath, chooseFirst + ("choice" to second.variants.last().id.toString()), 400)
+        submit(firstPath, form(end, variant, true), 400)
         assertEquals(ExperimentStatus.ACTIVE, experiments.findByKey(first.key)!!.status)
         assertNull(current().liveSettingsJson)
+        collect(first)
+        submit(firstPath, form(end, "DEFER", true), 302)
+        val result = get(firstPath)
+        assertTrue(result.contains("채택 검토 가능"), result)
+        assertTrue(result.contains("50.00%p") && result.contains("200.00%"))
+        val chooseFirst = form(result, variant)
+        assertEquals(403, postRaw(http, "$firstPath/release", chooseFirst).statusCode())
+        submit(firstPath, chooseFirst + ("choice" to second.variants.last().id.toString()), 400)
         submit(firstPath, chooseFirst, 302)
         submit(firstPath, chooseFirst, 409)
         assertEquals(ExperimentStatus.ENDED, experiments.findByKey(first.key)!!.status)
+        assertTrue(changes.findAll().single { it.action == "RELEASE_ADOPT" }.afterSnapshot!!.contains("releaseEvidence"))
         assertEquals(first.id, current().liveExperimentId)
         assertEquals("""{"layout":"compact"}""", current().liveSettingsJson)
-        assertEquals("admin", changes.findAll().single { it.action == "RELEASE_ADOPT" }.actor)
+        val adoption = changes.findAll().single { it.action == "RELEASE_ADOPT" }
+        assertEquals("admin", adoption.actor)
+        val review = ObjectMapper().readTree(adoption.afterSnapshot).path("releaseEvidence").path("review")
+        assertEquals("PASS", review.path("srm").asText())
+        assertEquals(50.0, review.path("rows").last().path("difference").asDouble())
         val oldRollback = form(get(firstPath), "ROLLBACK")
 
         service.startExperiment(second.id!!)
+        collect(second)
         submit(secondPath, form(get("$secondPath/end"), "DEFER", true), 302)
         submit(secondPath, form(get(secondPath), "KEEP"), 302)
         assertEquals(ReleaseDecision.KEEP, experiments.findByKey(second.key)!!.releaseDecision)
@@ -1798,7 +1905,64 @@ class AdminMetricsIntegrationTest {
         submit(firstPath, form(get(firstPath), "ROLLBACK"), 302)
         assertNull(current().liveSettingsJson)
         assertNull(current().liveExperimentId)
-        assertEquals(0L, impressions.count())
+        assertEquals(80L, impressions.count())
+    }
+
+    @Test
+    fun `starting a reviewed draft checks version and insufficient conversions require an audited explanation`() {
+        val key = "release.manual"
+        features.register(key, "Checkout", """{"label":{"default":"a"}}""")
+        val exp = service.createExperiment(ExperimentCreateDto("reviewed", "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50, """{"label":"b"}""")), featureKey = key))
+        val path = "/admin/experiments/${exp.id}"
+        val version = editVersion(get("$path/preflight"))
+        val start = mapOf("editVersion" to version, "reviewed" to "true")
+        assertEquals(400, post("$path/start", start - "reviewed").statusCode())
+        assertEquals(302, post("$path/start", start).statusCode())
+        assertEquals(409, post("$path/start", start).statusCode())
+        for (variant in listOf("A", "B")) repeat(10) { i ->
+            funnelEvent(exp, "$variant-$i", if (i == 0) "purchase" else "cart", funnelStart, variant)
+        }
+        service.endExperiment(exp.id!!, experiments.findByKey(exp.key)!!.editVersion)
+        val page = get(path)
+        assertTrue(page.contains("긴급 변경만 가능"))
+        val choice = mapOf("choice" to exp.variants.last().id.toString(), "editVersion" to editVersion(page),
+            "releaseVersion" to features.definition(key).releaseVersion.toString())
+        for (reason in listOf("", "  ", "a".repeat(501))) {
+            assertEquals(400, post("$path/release", choice + ("exceptionReason" to reason)).statusCode())
+        }
+        val reason = "긴급 결제 화면 오류 대응"
+        assertEquals(302, post("$path/release", choice + ("exceptionReason" to reason)).statusCode())
+        val adoption = changes.findAll().single { it.action == "RELEASE_ADOPT" }
+        assertEquals(reason, ObjectMapper().readTree(adoption.afterSnapshot).path("releaseEvidence").path("exceptionReason").asText())
+    }
+
+    @Test
+    fun `ended release rejects missing exposures and rechecks guardrails even after alerts close`() {
+        val key = "release.safety"
+        features.register(key, "Test", """{"label":{"default":"a"}}""")
+        val exp = service.createExperiment(ExperimentCreateDto("guarded-release", "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50, """{"label":"b"}"""), VariantDto("C", 0)),
+            guardrailEventNames = setOf("failure"), featureKey = key))
+        val id = exp.id!!
+        val path = "/admin/experiments/$id"
+        guardrails.configure(id, GuardrailRuleInput("failure", "A", 5, 10.toBigDecimal(), "owner", true, -1))
+        service.startExperiment(id)
+        service.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        val page = get(path)
+        assertTrue(page.contains("기록된 노출이 없습니다."), page)
+        val fields = mapOf("editVersion" to editVersion(page), "releaseVersion" to features.definition(key).releaseVersion.toString(),
+            "choice" to exp.variants[1].id.toString(), "exceptionReason" to "override")
+        assertEquals(400, post("$path/release", fields).statusCode())
+        for (variant in listOf("A", "B")) repeat(10) { i ->
+            funnelEvent(exp, "$variant-$i", if (i < 5) "purchase" else "cart", funnelStart, variant)
+        }
+        assertTrue(get(path).contains("채택 검토 가능"))
+        assertEquals(400, post("$path/release", fields + ("choice" to exp.variants.last().id.toString())).statusCode())
+        funnelEvent(exp, "B-0", "failure", funnelStart, "B")
+        assertEquals(400, post("$path/release", fields).statusCode())
+        assertTrue(get(path).contains("failure 악화 기준 도달"))
+        assertNull(features.definition(key).liveExperimentId)
     }
 
     @Test
@@ -1886,6 +2050,7 @@ class AdminMetricsIntegrationTest {
             "hypothesis" to "A more compact checkout improves purchases", "baselinePercent" to "10",
             "effectPoints" to "1", "dailyUsers" to "200", "minimumDays" to "7"))
         assertEquals(302, plan.statusCode(), plan.body())
+        assertTrue(get("/admin/experiments").contains("최저 변형 표본 달성률"))
 
         fun record(experimentKey: String, variant: String, user: String, timestamp: LocalDateTime) {
             val exposure = impressions.save(ImpressionLogEntity(experimentKey = experimentKey, variant = variant, userId = user, timestamp = timestamp))
@@ -2119,6 +2284,9 @@ class AdminMetricsIntegrationTest {
         val viewerGuide = request("$detail/integration")
         assertEquals(200, viewerGuide.statusCode())
         assertTrue(viewerGuide.body().contains("prism.evaluateQa"))
+        assertFalse(viewerGuide.body().contains("frontend-brief"))
+        assertEquals(403, postRaw(anonymous, "$detail/integration/ui-suggestions",
+            mapOf("screen" to "주문", "editVersion" to "0", "_csrf" to csrf(list.body()))).statusCode())
         assertFalse(viewerGuide.body().contains("""href="$detail/preflight""""))
         assertEquals(403, postRaw(anonymous, endPath, mapOf("confirmed" to "true", "_csrf" to csrf(list.body()))).statusCode())
         assertFalse(request(detail).body().contains("해설 보기"))
@@ -2143,7 +2311,8 @@ class AdminMetricsIntegrationTest {
             addVariant(VariantEntity(name = "A", weight = 40)); addVariant(VariantEntity(name = "B", weight = 40))
             addTargetingRule(TargetingRuleEntity(expression = ""))
         })
-        assertEquals(302, post("/admin/experiments/${experiment.id}/end", mapOf("confirmed" to "true")).statusCode())
+        val endPath = "/admin/experiments/${experiment.id}/end"
+        assertEquals(302, post(endPath, endConfirmation(endPath)).statusCode())
         val stopped = experiments.findById(experiment.id!!).orElseThrow()
         assertEquals(ExperimentStatus.ENDED, stopped.status)
         assertTrue(stopped.configurationLocked)

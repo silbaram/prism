@@ -18,7 +18,8 @@ class AdminSecurityConfiguration {
         @Value("\${prism.admin.username:}") username: String,
         @Value("\${prism.admin.password-hash:}") passwordHash: String,
         @Value("\${prism.admin.viewer-username:}") viewer: String,
-        @Value("\${prism.admin.viewer-password-hash:}") viewerHash: String
+        @Value("\${prism.admin.viewer-password-hash:}") viewerHash: String,
+        deployment: AdminDeployment
     ): InMemoryUserDetailsManager {
         fun user(name: String, hash: String, role: String) = run {
             require(name.isNotBlank() && name.length <= 100 &&
@@ -29,8 +30,15 @@ class AdminSecurityConfiguration {
         }
         val users = mutableListOf(user(username, passwordHash, "ADMIN"))
         if (viewer.isNotEmpty() || viewerHash.isNotEmpty()) {
-            require(viewer != username) { "Viewer username must differ from administrator" }
+            require(!viewer.equals(username, true)) { "Viewer username must differ from administrator" }
             users.add(user(viewer, viewerHash, "VIEWER"))
+        }
+        if (deployment.production) {
+            val name = deployment.approverUsername
+            require(name.isNotBlank() && !name.equals(username, true) && !name.equals(viewer, true)) {
+                "Production requires a distinct PRISM_ADMIN_APPROVER_USERNAME"
+            }
+            users.add(user(name, deployment.approverPasswordHash, "APPROVER"))
         }
         return InMemoryUserDetailsManager(users)
     }
@@ -38,13 +46,17 @@ class AdminSecurityConfiguration {
     @Bean fun adminSecurity(http: HttpSecurity): SecurityFilterChain {
         http.authorizeHttpRequests {
             it.requestMatchers("/login", "/error").permitAll()
-                .requestMatchers(HttpMethod.GET, "/css/admin.css").permitAll()
+                .requestMatchers(HttpMethod.GET, "/livez", "/readyz", "/css/admin.css",
+                    "/webjars/bootstrap/5.3.8/css/bootstrap.min.css").permitAll()
+                .requestMatchers(HttpMethod.POST, "/admin/approvals/*/decision").hasRole("APPROVER")
+                .requestMatchers(HttpMethod.GET, "/admin/approvals").hasAnyRole("ADMIN", "APPROVER")
+                .requestMatchers("/admin/environments", "/admin/environments/**").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/admin/experiments/new", "/admin/experiments/*/edit",
                     "/admin/experiments/*/end", "/admin/experiments/*/preflight").hasRole("ADMIN")
                 .requestMatchers(HttpMethod.GET, "/admin/experiments/*/funnels/new", "/admin/experiments/*/funnels/*/edit",
                     "/admin/experiments/*/funnels/*/copy").hasRole("ADMIN")
                 .requestMatchers("/admin/experiments/*/qa", "/admin/experiments/*/qa/**").hasRole("ADMIN")
-                .requestMatchers(HttpMethod.GET, "/**").hasAnyRole("ADMIN", "VIEWER")
+                .requestMatchers(HttpMethod.GET, "/**").hasAnyRole("ADMIN", "VIEWER", "APPROVER")
                 .requestMatchers(HttpMethod.POST, "/admin/simulator/test").hasAnyRole("ADMIN", "VIEWER")
                 .requestMatchers(HttpMethod.POST, "/logout").authenticated()
                 .anyRequest().hasRole("ADMIN")

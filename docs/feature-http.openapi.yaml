@@ -1,0 +1,138 @@
+openapi: 3.1.0
+info:
+  title: Prism feature HTTP API
+  version: '1'
+  description: Server-side feature evaluation and attributed event collection.
+security:
+  - sdkKey: []
+paths:
+  /v1/features/evaluate:
+    post:
+      operationId: evaluateFeature
+      summary: Select settings for a user without recording an impression
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EvaluationRequest' }
+      responses:
+        '200':
+          description: Settings and their source. Only an experiment assignment has a decision.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Evaluation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /v1/features/exposures:
+    post:
+      operationId: recordFeatureExposure
+      summary: Record the actual display using the decision returned by evaluation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Exposure' }
+      responses:
+        '200': { $ref: '#/components/responses/Event' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /v1/features/conversions:
+    post:
+      operationId: recordFeatureConversion
+      summary: Attribute an event to its original exposure
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Conversion' }
+      responses:
+        '200': { $ref: '#/components/responses/Event' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+components:
+  securitySchemes:
+    sdkKey: { type: apiKey, in: header, name: X-Prism-Api-Key }
+  responses:
+    BadRequest: { description: Invalid JSON request or invalid evaluation inputs }
+    Unauthorized: { description: Missing or invalid SDK key }
+    Event:
+      description: Check status. QUEUED means Kafka acknowledged the event. RETRY requires replay of the entire original request.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [eventId, status]
+            properties:
+              eventId: { type: string }
+              status: { type: string, enum: [ACCEPTED, DUPLICATE, QUEUED, REJECTED, RETRY] }
+              message: { type: [string, 'null'] }
+  schemas:
+    Identity:
+      type: string
+      minLength: 1
+      maxLength: 255
+      pattern: '\S'
+    Settings:
+      type: object
+      minProperties: 1
+      maxProperties: 20
+      propertyNames: { pattern: '^[A-Za-z][A-Za-z0-9_]{0,39}$' }
+      additionalProperties:
+        oneOf:
+          - { type: string, maxLength: 500 }
+          - { type: boolean }
+          - { type: integer, format: int32, minimum: -2147483648, maximum: 2147483647 }
+    EvaluationRequest:
+      type: object
+      required: [userId, featureKey, defaults]
+      properties:
+        userId: { $ref: '#/components/schemas/Identity' }
+        featureKey: { type: string, maxLength: 100, pattern: '^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$' }
+        defaults: { $ref: '#/components/schemas/Settings' }
+        attributes: { type: [object, 'null'], additionalProperties: true }
+    Decision:
+      type: object
+      description: Keep this reference on the calling server and replay it unchanged.
+      required: [userId, experimentKey, variant, configVersion, exposureEventId]
+      properties:
+        userId: { $ref: '#/components/schemas/Identity' }
+        experimentKey: { $ref: '#/components/schemas/Identity' }
+        variant: { $ref: '#/components/schemas/Identity' }
+        configVersion: { type: string, pattern: '^[0-9a-f]{64}$' }
+        exposureEventId: { type: string, format: uuid }
+    Evaluation:
+      type: object
+      required: [values, source, decision, reason]
+      properties:
+        values: { $ref: '#/components/schemas/Settings' }
+        source: { type: string, enum: [EXPERIMENT, LIVE, DEFAULT] }
+        reason: { type: string, enum: [ASSIGNED, NO_ACTIVE_EXPERIMENT, NOT_ELIGIBLE, SETTINGS_MISMATCH] }
+        decision:
+          oneOf:
+            - { $ref: '#/components/schemas/Decision' }
+            - { type: 'null' }
+    Exposure:
+      type: object
+      required: [decision, timestamp]
+      properties:
+        decision: { $ref: '#/components/schemas/Decision' }
+        timestamp: { type: string, format: date-time, description: Actual UTC occurrence time }
+    Conversion:
+      allOf:
+        - { $ref: '#/components/schemas/Exposure' }
+        - type: object
+          required: [eventId, eventName]
+          properties:
+            eventId: { type: string, format: uuid, description: Generate once per business event and persist for retries }
+            eventName: { $ref: '#/components/schemas/Identity' }
+            revenue:
+              type: object
+              additionalProperties: false
+              required: [amountMinor, currency]
+              properties:
+                amountMinor: { type: integer, minimum: 1, maximum: 999999999999999 }
+                currency: { type: string, pattern: '^[A-Z]{3}$', description: ISO 4217 currency with minor units }
+                purchaseEventId: { type: string, format: uuid, description: Only for a refund against the original conversion }

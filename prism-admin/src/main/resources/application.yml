@@ -21,9 +21,13 @@ spring:
   thymeleaf:
     encoding: UTF-8
     mode: HTML
-    cache: false
+    cache: true
 
 prism:
+  admin:
+    environment: ${prism.environment:development}
+    approver-username: ${PRISM_ADMIN_APPROVER_USERNAME:}
+    approver-password-hash: ${PRISM_ADMIN_APPROVER_PASSWORD_HASH:}
   guardrails:
     webhook-url: ${PRISM_GUARDRAIL_WEBHOOK_URL:}
     webhook-token: ${PRISM_GUARDRAIL_WEBHOOK_TOKEN:}

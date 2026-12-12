@@ -17,6 +17,53 @@
                 <dt>복구 시 적용할 값</dt><dd><code class="text-break" th:text="${experiment.previousLiveSettings ?: '서비스 기본값'}"></code></dd>
             </th:block>
         </dl>
+        <p th:if="${ending}" class="alert alert-info">먼저 신규 배정을 종료하세요. 실험 상세에서 관측 결과와 가드레일을 확인한 뒤 운영값을 채택할 수 있습니다.</p>
+        <section th:unless="${ending}" aria-labelledby="release-review-title" class="mb-3">
+            <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                <h4 id="release-review-title" class="h5 mb-0">운영 판단 근거</h4>
+                <span th:if="${mayChoose}" class="badge" th:classappend="${review.eligible.empty or review.manualOnly ? 'text-bg-warning' : 'text-bg-success'}"
+                      th:text="${review.eligible.empty ? '채택 보류' : (review.manualOnly ? '긴급 변경만 가능' : '채택 검토 가능')}"></span>
+            </div>
+            <p class="mb-1"><strong th:text="${experiment.goalEventName}"></strong>
+                <span th:text="${review.metric.label}"></span> ·
+                <span th:text="${review.planned ? '관측 완료 사용자 · 대조군 ' : '전체 기간 · 첫 번째 참여 변형 기준 '}"></span><strong th:text="${review.control}"></strong>
+            </p>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle">
+                    <thead><tr><th>변형</th><th>사용자</th><th th:text="${review.metric.label}"></th>
+                        <th>절대 차이</th><th>상대 변화</th><th>가드레일·표본</th></tr></thead>
+                    <tbody><tr th:each="row : ${review.rows}">
+                        <th scope="row" th:text="${row.variant}"></th>
+                        <td th:text="${#numbers.formatInteger(row.users, 1, 'COMMA')}"></td>
+                        <td th:text="${row.value == null ? '—' : #numbers.formatDecimal(row.value, 1, review.displayDecimals) + review.valueUnit}"></td>
+                        <td th:text="${row.variant == review.control ? '기준' : (row.difference == null ? '—' : #numbers.formatDecimal(row.difference, 1, review.displayDecimals) + review.differenceUnit)}"></td>
+                        <td th:text="${row.variant == review.control or row.lift == null ? '—' : #numbers.formatDecimal(row.lift, 1, 2) + '%'}"></td>
+                        <td th:text="${row.blocked.empty ? (review.guardrails.empty ? '감시 미설정' : '차단 없음') : #strings.listJoin(row.blocked, ' · ')}"></td>
+                    </tr></tbody>
+                </table>
+            </div>
+            <p class="small mb-1">배정 비율 검사(SRM) <strong th:text="${review.srm.name() == 'PASS' ? '통과' : '확인 필요'}"></strong>
+                <span th:text="${review.planned ? ' · 관측 대기 ' + review.pending + '명' : ' · 사전 관측 기간 미설정'}"></span>
+            </p>
+            <details th:unless="${review.guardrails.empty}" class="mb-2">
+                <summary>가드레일 기준과 발생 인원</summary>
+                <div th:each="rule : ${review.guardrails}" class="small mt-2">
+                    <strong th:text="${rule.event}"></strong>
+                    <span th:text="${' · ' + rule.control + ' 대비 ' + rule.thresholdPoints + '%p 이상 증가 · 변형당 최소 ' + rule.minimumUsers + '명'}"></span>
+                    <p class="mb-1">발생 / 노출
+                        <span th:each="arm : ${rule.observations}" class="ms-2" th:text="${arm.variant + ' ' + arm.users + ' / ' + arm.exposed + '명'}"></span>
+                    </p>
+                </div>
+            </details>
+            <p th:if="${review.comparison != null and review.comparison.pValue != null}" class="small mb-1">
+                전체 <span th:text="${review.metric.label}"></span> 검정 p = <span th:text="${review.comparison.pValue}"></span>. 모든 변형을 비교한 값입니다. 채택할 변형의 개선 폭과 불확실성을 함께 확인하세요.
+            </p>
+            <ul th:unless="${review.issues.empty}" class="alert alert-warning ps-4 mb-2">
+                <li th:each="issue : ${review.issues}" th:text="${issue}"></li>
+            </ul>
+            <p class="small mb-0"><a th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">분석 계획과 구간 확인</a>
+                <a th:if="${!experiment.guardrailEventNames.empty}" class="ms-2" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 이력</a></p>
+        </section>
         <form th:if="${canManageExperiments and (mayChoose or ownsRelease)}" method="post"
               th:action="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/release')}}">
             <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
@@ -26,18 +73,26 @@
                 <legend class="fs-6 fw-semibold">운영 결정</legend>
                 <label class="d-block mb-2"><input type="radio" name="choice" value="DEFER" th:checked="${decision != 'KEEP'}"> 판단 보류</label>
                 <label class="d-block mb-2"><input type="radio" name="choice" value="KEEP" th:checked="${decision == 'KEEP'}"> 기존 운영값 유지</label>
+                <th:block th:unless="${ending}">
                 <label th:each="variant : ${experiment.variants}" class="d-block mb-2">
-                    <input type="radio" name="choice" th:value="${variant.id}">
+                    <input type="radio" name="choice" th:value="${variant.id}" th:disabled="${!#lists.contains(review.eligible, variant.name)}">
                     <span th:text="${variant.name + ' 채택'}"></span>
+                    <small th:if="${variant.weight == 0}" class="text-secondary">참여 비중 0% · 채택 불가</small>
                     <code class="text-break ms-1" th:text="${variant.settingsJson}"></code>
                 </label>
+                <div th:if="${review.manualOnly}" class="alert alert-warning">
+                    <label for="exception-reason" class="form-label">긴급 운영 변경 사유</label>
+                    <p>사전 계획이 없고 검정 표본이 부족합니다. 긴급한 경우에만 사유를 입력하고 채택하세요. 사유는 변경 이력에 남습니다.</p>
+                    <textarea id="exception-reason" name="exceptionReason" class="form-control" rows="2" maxlength="500"></textarea>
+                </div>
                 <p class="form-text mb-0">채택한 값은 SDK가 설정을 갱신한 뒤 적용됩니다. 이 값만 제공한 방문은 실험 노출로 집계하지 않습니다.</p>
+                </th:block>
             </fieldset>
             <input th:if="${ownsRelease}" type="hidden" name="choice" value="ROLLBACK">
             <div class="prism-action-group">
                 <a th:if="${ending}" class="btn btn-outline-secondary" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">취소</a>
                 <button type="submit" class="btn" th:classappend="${ownsRelease ? 'btn-outline-danger' : 'btn-primary'}"
-                        th:text="${ending ? '실험 종료 및 결정 저장' : (ownsRelease ? '이전 운영값으로 복구' : '운영 결정 저장')}"></button>
+                        th:text="${ending ? '실험 종료 및 결정 저장' : (ownsRelease ? '이전 운영값으로 복구' : (production ? '결정 저장 · 채택 시 승인 요청' : '운영 결정 저장'))}"></button>
             </div>
         </form>
     </div>

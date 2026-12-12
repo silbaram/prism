@@ -33,6 +33,8 @@ class LocalEvaluationIntegrationTest {
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean lateinit var experiments: ExperimentRepository
     @Autowired lateinit var features: FeatureDefinitionRepository
     @Autowired lateinit var impressions: ImpressionLogRepository
+    @Autowired lateinit var plans: AnalysisPlanRepository
+    @Autowired lateinit var observations: AnalysisObservationRepository
     @Autowired lateinit var conversions: ConversionLogRepository
     @Autowired lateinit var pageViews: PageViewRepository
     @Autowired lateinit var changes: ExperimentChangeRepository
@@ -48,6 +50,7 @@ class LocalEvaluationIntegrationTest {
     @BeforeEach
     fun setup() {
         http = HttpClient.newHttpClient()
+        observations.deleteAll(); plans.deleteAll()
         pageViews.deleteAll()
         conversions.deleteAll(); impressions.deleteAll(); receipts.deleteAll(); experiments.deleteAll()
         experiments.save(ExperimentEntity(key = "checkout", description = "", goalEventName = "purchase", status = ExperimentStatus.ACTIVE).apply {
@@ -78,6 +81,88 @@ class LocalEvaluationIntegrationTest {
     private fun conversion(exposure: ClientEvent) = ClientEvent(UUID.randomUUID().toString(), "conversion",
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
+
+    @Test fun `planned batches preserve first exposure and individual metadata across duplicate and conflicting visits`() {
+        val start = LocalDateTime.of(2026, 8, 1, 0, 0)
+        val id = experiments.findByKey("checkout")!!.id!!
+        plans.saveAndFlush(AnalysisPlanEntity(id, "Z", 24, 2, """{"device":["mobile"]}""", createdAt = start))
+        fun visit(user: String, hour: Long, arm: String = "A") =
+            exposure(user, arm).copy(timestamp = start.plusHours(hour).toInstant(ZoneOffset.UTC).toString())
+        fun submit(vararg events: ClientEvent) {
+            assertTrue(post(events.toList()).results.all { it.status == EventStatus.ACCEPTED })
+        }
+        val first = visit("u", 2)
+        val prior = visit("early", -1)
+        submit(first, prior)
+        assertTrue(post(listOf(first, prior)).results.all { it.status == EventStatus.DUPLICATE })
+        assertEquals("EXPOSURE_BEFORE_PLAN", observations.findAll().single { it.userId == "early" }.invalidReason)
+        // A repeated user forces the entire fresh insert to roll back and take the per-event path.
+        submit(visit("u", 3), visit("second", 4))
+        submit(visit("u", 1).copy(analysis = ExposureAnalysisContext(mapOf("device" to "mobile"))), visit("third", 5))
+        submit(visit("second", 6, "Z"), visit("fourth", 7))
+        val rows = observations.findAll().associateBy { it.userId }
+        val original = rows.getValue("u")
+        assertEquals(start.plusHours(1), original.exposedAt)
+        assertEquals(start.plusHours(27), original.maturesAt)
+        assertEquals("""{"device":"mobile"}""", original.segmentsJson)
+        assertEquals("MULTIPLE_VARIANTS", rows.getValue("second").invalidReason)
+        assertEquals(5, rows.size)
+        assertEquals(8L, receipts.count())
+        assertEquals(8L, impressions.count())
+    }
+
+    @Test fun `direct batches preserve response order and exact replay semantics across the hundred row boundary`() {
+        val events = List(103) { exposure("visitor-$it") }
+        val purchase = conversion(events.last())
+        val request = listOf(purchase) + events
+        val response = post(request).results
+        assertEquals(request.map { it.eventId }, response.map { it.eventId })
+        assertTrue(response.all { it.status == EventStatus.ACCEPTED })
+        assertEquals(impressions.findByEventId(events.last().eventId)!!.id, conversions.findAll().single().impressionId)
+        val replay = listOf(events.first(), events.last().copy(userId = "different"), exposure("new"))
+        assertEquals(listOf(EventStatus.DUPLICATE, EventStatus.REJECTED, EventStatus.ACCEPTED),
+            post(replay).results.map { it.status })
+        assertEquals(104L, impressions.count())
+        assertEquals(105L, receipts.count())
+    }
+
+    @Test fun `failed batch insert rolls back all receipts before isolating the conflicting exposure`() {
+        val conflict = exposure("collision")
+        impressions.saveAndFlush(ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = conflict.userId,
+            eventId = conflict.eventId))
+        val good = exposure("valid")
+        assertEquals(listOf(EventStatus.ACCEPTED, EventStatus.RETRY),
+            post(listOf(good, conflict)).results.map { it.status })
+        assertEquals(2L, impressions.count())
+        assertEquals(listOf(good.eventId), receipts.findAll().map { it.eventId })
+        assertEquals(listOf(EventStatus.DUPLICATE, EventStatus.REJECTED, EventStatus.ACCEPTED),
+            post(listOf(good, exposure("unknown").copy(experimentKey = "missing"), exposure("other"))).results.map { it.status })
+    }
+
+    @Test fun `monetary conversions and refunds are atomic replayable and exposure bound`() {
+        val exposure = exposure()
+        val order = conversion(exposure).copy(extensions = mapOf("revenue" to Revenue(10000, "KRW").metadata()))
+        fun refund(amount: Long, currency: String = "KRW") = conversion(exposure).copy(
+            extensions = mapOf("revenue" to Revenue(amount, currency, order.eventId).metadata()))
+        fun send(e: ClientEvent) = post(listOf(e)).results.single().status
+        val partial = refund(3000)
+        assertEquals(EventStatus.ACCEPTED, send(exposure))
+        assertEquals(EventStatus.RETRY, send(partial))
+        assertTrue(post(listOf(partial, order)).results.all { it.status == EventStatus.ACCEPTED })
+        assertEquals(EventStatus.DUPLICATE, send(partial))
+        assertEquals(EventStatus.REJECTED, send(refund(7001)))
+        assertEquals(EventStatus.REJECTED, send(refund(1, "USD")))
+        val other = exposure("other")
+        assertEquals(EventStatus.ACCEPTED, send(other))
+        assertEquals(EventStatus.REJECTED, send(refund(1).copy(userId = "other", exposureEventId = other.eventId)))
+        val attempts = (1..2).map { CompletableFuture.supplyAsync { send(refund(7000)) } }.map { it.get(10, TimeUnit.SECONDS) }
+        assertEquals(setOf(EventStatus.ACCEPTED, EventStatus.REJECTED), attempts.toSet())
+        assertEquals(10000L, conversions.findAll().single().refundedMinor)
+        for (invalid in listOf(-1, 0, 1.2, "123")) {
+            assertEquals(EventStatus.REJECTED, send(conversion(exposure).copy(extensions =
+                mapOf("revenue" to mapOf("amountMinor" to invalid, "currency" to "USD")))))
+        }
+    }
 
     @Test fun `session page views keep exposure attribution and stay outside the conversion count`() {
         val context = PageViewContext(UUID.randomUUID().toString(), "/checkout", "/products", "Search.Example",
@@ -163,6 +248,104 @@ class LocalEvaluationIntegrationTest {
             assertFalse(client.trackQaConversion(preview, "purchase"))
             assertEquals("A", client.evaluateQa("qa", draft.key)?.variant)
         }
+    }
+
+    private fun featurePost(path: String, body: Any, authenticated: Boolean = true): HttpResponse<String> {
+        val builder = HttpRequest.newBuilder(URI.create("$baseUrl/v1/features/$path"))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+        if (authenticated) builder.header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef")
+        return http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+    }
+
+    @Test fun `HTTP feature evaluation matches LOCAL and keeps original exposure through a successor experiment`() {
+        val feature = "http.checkout"
+        val active = experiments.saveAndFlush(ExperimentEntity(key = "http-copy-v1", description = "", goalEventName = "purchase",
+            status = ExperimentStatus.ACTIVE, featureKey = feature).apply {
+            addTargetingRule(TargetingRuleEntity(expression = """prism:v1:{"attribute":"country","op":"eq","value":"KR"}"""))
+            addVariant(VariantEntity(name = "A", weight = 50, settingsJson = """{"items":2}"""))
+            addVariant(VariantEntity(name = "B", weight = 50, settingsJson = """{"items":3}"""))
+        })
+        val release = features.saveAndFlush(FeatureDefinitionEntity(feature, "", """{"items":{"default":1}}""").apply {
+            liveSettingsJson = """{"items":4}"""
+        })
+        try {
+            val defaults = mapOf("items" to 1)
+            val attributes = mapOf("country" to "KR")
+            val body = mapOf("featureKey" to feature, "userId" to "buyer", "defaults" to defaults, "attributes" to attributes)
+            fun evaluate(input: Map<String, Any>): com.fasterxml.jackson.databind.JsonNode {
+                val response = featurePost("evaluate", input)
+                assertEquals(200, response.statusCode(), response.body())
+                assertTrue(response.headers().firstValue("Cache-Control").orElse("").contains("no-store"))
+                return mapper.readTree(response.body())
+            }
+            fun submit(path: String, event: Any): EventStatus {
+                val response = featurePost(path, event)
+                assertEquals(200, response.statusCode(), response.body())
+                return mapper.readValue<EventResult>(response.body()).status
+            }
+
+            val assigned = evaluate(body)
+            val decision = assigned.required("decision")
+            PrismClient(baseUrl, "prism-test-api-key-0123456789abcdef").use { client ->
+                val local = client.evaluateFeature("buyer", feature, defaults, attributes)
+                assertEquals(local.variant, decision.required("variant").asText())
+                assertEquals(local.values, mapper.convertValue(assigned.required("values"), Map::class.java))
+            }
+            assertEquals("EXPERIMENT", assigned.required("source").asText())
+            assertEquals("ASSIGNED", assigned.required("reason").textValue())
+            val excluded = evaluate(body - "attributes")
+            assertEquals("LIVE", excluded.required("source").asText())
+            assertEquals("NOT_ELIGIBLE", excluded.required("reason").textValue())
+            assertEquals(4, excluded.required("values").required("items").intValue())
+            assertTrue(excluded.required("decision").isNull)
+            val mismatch = evaluate(body + ("defaults" to mapOf("items" to "one")))
+            assertEquals("DEFAULT", mismatch.required("source").asText())
+            assertEquals("SETTINGS_MISMATCH", mismatch.required("reason").textValue())
+            assertEquals("one", mismatch.required("values").required("items").textValue())
+            assertTrue(mismatch.required("decision").isNull)
+            assertEquals(0L, impressions.count())
+
+            val exposure = mapOf("decision" to decision, "timestamp" to Instant.now().toString())
+            val purchase = mapOf("decision" to decision, "timestamp" to Instant.now().toString(),
+                "revenue" to mapOf("amountMinor" to 3250, "currency" to "USD"),
+                "eventName" to "purchase", "eventId" to UUID.randomUUID().toString())
+            assertEquals(EventStatus.RETRY, submit("conversions", purchase))
+            assertEquals(EventStatus.ACCEPTED, submit("exposures", exposure))
+            assertEquals(EventStatus.DUPLICATE, submit("exposures", exposure))
+            active.status = ExperimentStatus.ENDED
+            experiments.saveAndFlush(active)
+            experiments.saveAndFlush(ExperimentEntity(key = "http-copy-v2", description = "", goalEventName = "purchase",
+                status = ExperimentStatus.ACTIVE, featureKey = feature).apply {
+                addVariant(VariantEntity(name = "next", weight = 100, settingsJson = """{"items":5}"""))
+            })
+            assertEquals("http-copy-v2", evaluate(body).required("decision").required("experimentKey").textValue())
+            assertEquals(EventStatus.ACCEPTED, submit("conversions", purchase))
+            assertEquals(EventStatus.DUPLICATE, submit("conversions", purchase))
+            assertEquals(EventStatus.REJECTED, submit("conversions", purchase + ("eventName" to "different")))
+            val impression = impressions.findAll().single()
+            val conversion = conversions.findAll().single()
+            assertEquals(active.key, conversion.experimentKey)
+            assertEquals(impression.id, conversion.impressionId)
+            assertEquals(decision.required("variant").textValue(), conversion.variant)
+        } finally {
+            features.delete(release)
+        }
+    }
+
+    @Test fun `HTTP features require an SDK key and valid typed defaults`() {
+        val body = mapOf("userId" to "buyer", "featureKey" to "http.missing", "defaults" to mapOf("items" to 1))
+        for (path in listOf("evaluate", "exposures", "conversions"))
+            assertEquals(401, featurePost(path, body, authenticated = false).statusCode())
+        for (invalid in listOf(null, 1.5, 2147483648L, listOf(1), "x".repeat(501)))
+            assertEquals(400, featurePost("evaluate", body + ("defaults" to mapOf("items" to invalid))).statusCode())
+        assertEquals(400, featurePost("evaluate", body + ("userId" to " ")).statusCode())
+        assertEquals(400, featurePost("evaluate", body + ("featureKey" to "bad key")).statusCode())
+        val unknown = mapper.readTree(featurePost("evaluate", body).body())
+        assertEquals("DEFAULT", unknown.required("source").textValue())
+        assertEquals("NO_ACTIVE_EXPERIMENT", unknown.required("reason").textValue())
+        assertTrue(unknown.required("decision").isNull)
+        assertEquals(1, unknown.required("values").required("items").intValue())
     }
 
     @Test fun `feature settings are included and SDK events retain the real experiment key`() {

@@ -1,5 +1,8 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.MetricOutcomeGroup
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.AnalysisPlanEntity
+import org.apache.commons.math3.distribution.TDistribution
 import org.apache.commons.math3.distribution.BetaDistribution
 import org.apache.commons.math3.random.Well19937c
 import kotlin.math.*
@@ -14,6 +17,14 @@ class AnalysisMoments {
     var m2X = 0.0; private set
     var m2Y = 0.0; private set
     var cross = 0.0; private set
+    companion object {
+        fun binary(users: Long, converted: Long) = AnalysisMoments().apply {
+            require(converted in 0..users)
+            n = users
+            successes = converted
+        }
+    }
+
     fun add(converted: Boolean, baseline: Double?) {
         n++
         if (converted) successes++
@@ -97,4 +108,40 @@ internal fun cupedEffect(control: AnalysisMoments, treatment: AnalysisMoments): 
     return CupedEffect(true, "CUPED 보정 효과와 근사 표준오차입니다. 순차 검정이나 자동 승자 판정에 사용하지 않습니다.",
         theta, raw, raw - theta * (treatment.meanX - control.meanX), sqrt(rawVariance), sqrt(adjustedVariance),
         if (rawVariance > 0) 1 - adjustedVariance / rawVariance else null)
+}
+
+internal fun MetricOutcomeGroup.displayValues(plan: AnalysisPlanEntity): MetricOutcomeGroup {
+    if (plan.primaryMetric.retentionDay != null) return copy(mean = positiveUsers * 100.0 / users)
+    val currency = plan.revenueCurrency ?: return this
+    val divisor = 10.0.pow(java.util.Currency.getInstance(currency).defaultFractionDigits)
+    return copy(mean = mean / divisor, variance = variance?.div(divisor * divisor))
+}
+
+internal fun retentionDifference(control: MetricOutcomeGroup, treatment: MetricOutcomeGroup, arms: Int): AnalysisInterval {
+    val a = sequentialInterval(control.positiveUsers, control.users, arms)
+    val b = sequentialInterval(treatment.positiveUsers, treatment.users, arms)
+    return AnalysisInterval(100 * (b.lower - a.upper), 100 * (b.upper - a.lower))
+}
+
+/** Fixed-horizon Welch interval for the difference in mean outcomes per exposed user.
+ * Bonferroni allocates the 5% error budget across the planned comparisons with the control.
+ */
+internal fun countDifferenceInterval(control: MetricOutcomeGroup, treatment: MetricOutcomeGroup,
+                                     comparisons: Int): AnalysisInterval? {
+    return welchDifference(control.users, control.mean, control.variance, treatment.users, treatment.mean,
+        treatment.variance, comparisons)
+}
+
+internal fun welchDifference(controlN: Long, controlMean: Double, controlVariance: Double?,
+                             treatmentN: Long, treatmentMean: Double, treatmentVariance: Double?,
+                             comparisons: Int): AnalysisInterval? {
+    if (controlN < 2 || treatmentN < 2 || comparisons < 1) return null
+    val a = (controlVariance ?: return null) / controlN
+    val b = (treatmentVariance ?: return null) / treatmentN
+    val variance = a + b
+    if (variance <= 0.0) return null
+    val df = variance * variance / (a * a / (controlN - 1) + b * b / (treatmentN - 1))
+    val margin = TDistribution(df).inverseCumulativeProbability(1.0 - 0.025 / comparisons) * sqrt(variance)
+    val difference = treatmentMean - controlMean
+    return AnalysisInterval(difference - margin, difference + margin)
 }

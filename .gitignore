@@ -1,6 +1,7 @@
 .gradle/
 .gradle-local/
 .kotlin/
+/scripts/__pycache__/
 build/
 !gradle/wrapper/gradle-wrapper.jar
 !**/src/main/**/build/
@@ -35,3 +36,6 @@ bin/
 ### VS Code ###
 .vscode/
 .editorconfig
+
+# Self-hosted deployment credentials
+*.env

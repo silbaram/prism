@@ -18,9 +18,14 @@ plugins {
     kotlin("kapt") version "2.2.0" apply false
 }
 
+val prismReleaseVersion = providers.gradleProperty("prismVersion").orElse("0.0.1-SNAPSHOT").get()
+require(prismReleaseVersion.matches(Regex("""[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9]+)*"""))) {
+    "prismVersion must be a dotted version such as 1.0.0 or 1.0.0-rc.1"
+}
+
 allprojects {
     group = "io.github.silbaram.prism"
-    version = "0.0.1-SNAPSHOT"
+    version = prismReleaseVersion
 
     repositories {
         mavenCentral()
@@ -88,5 +93,34 @@ subprojects {
         useJUnitPlatform()
         // 테스트 스캔 최적화는 좋은 설정입니다.
         jvmArgs("-Dkotest.framework.classpath.scanning.autoscan.disable=true")
+    }
+}
+
+// Distribute the exact Maven repository exercised by the independent Java consumers.
+val prismDistribution = tasks.register<Zip>("prismDistribution") {
+    group = "distribution"
+    description = "Packages the API, Admin, database bootstrap and verified SDK repository for self-hosting"
+    archiveBaseName.set("prism")
+    archiveVersion.set(prismReleaseVersion)
+    destinationDirectory.set(layout.buildDirectory.dir("distributions"))
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    dependsOn(":prism-sdk:verifySdkPublication")
+    from(project(":prism-sdk").layout.buildDirectory.dir("publication-test/repository")) { into("maven") }
+    from("prism-infrastructure/src/main/resources/schema.sql")
+    from("docker/app-grants.sql")
+    from("scripts/init-environment.py", "scripts/quickstart.py")
+    from("examples/checkout.py") { into("examples") }
+    from("deploy/prism@.service") { into("systemd") }
+    from("docs") { include("feature-http.md", "feature-http.openapi.yaml"); into("docs") }
+    from("docs/self-hosted.md") { rename { "README.md" } }
+    from("docker/docker-compose.yml") {
+        rename { "compose.yaml" }
+        filter { line -> line.replace("../prism-infrastructure/src/main/resources/schema.sql", "./schema.sql") }
+    }
+}
+listOf(project(":prism-api"), project(":prism-admin")).forEach { service ->
+    service.plugins.withId("org.springframework.boot") {
+        prismDistribution.configure { from(service.tasks.named("bootJar")) { into("lib") } }
     }
 }

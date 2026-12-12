@@ -36,6 +36,21 @@
         </dl>
     </section>
 
+    <section class="prism-panel prism-panel-body mb-3">
+        <div class="d-flex flex-wrap gap-2">
+            <a class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">표본과 관측 기간</a>
+            <a class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">서비스 연동</a>
+            <a class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}">QA 배정</a>
+        </div>
+        <form th:if="${experiment.status.name() == 'DRAFT'}" class="d-flex flex-wrap gap-3 align-items-center mt-3"
+              method="post" th:action="@{/admin/experiments/{id}/start(id=${experiment.id})}">
+            <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
+            <label><input type="checkbox" required name="reviewed" value="true">
+                점검 결과를 확인했습니다. 시작 후에는 변형·목표·분석 계획이 잠깁니다.</label>
+            <button type="submit" class="btn btn-primary" th:text="${production ? '시작 승인 요청' : '실험 시작'}">실험 시작</button>
+        </form>
+    </section>
+
     <div class="prism-preflight-layout">
         <aside class="prism-panel prism-preflight-advice" aria-labelledby="preflight-advice-title" th:with="priorities=${report.pending}">
             <h3 id="preflight-advice-title">다음 조치</h3>

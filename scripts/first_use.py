@@ -1,0 +1,67 @@
+"""첫 사용 관찰자가 과제별 소요 시간과 도움 여부를 로컬에 기록합니다."""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import statistics
+import time
+
+
+TASKS = {
+    'demo': ('결제 예제 실행부터 Admin에서 구매 확인까지', None),
+    'install': ('ZIP 전달부터 빈 DB 설치와 Admin 로그인까지', 900),
+    'integrate': ('기능 등록부터 첫 구매의 노출 연결 확인까지', 600),
+    'repeat': ('종료한 실험에서 설정을 바꿔 복제하고 새 실험 시작까지', 180),
+    'rollback': ('운영값 채택부터 복구 후 새 평가로 이전 값 확인까지', None),
+}
+
+
+def observe(task):
+    input(f'{TASKS[task][0]}\n시작할 때 Enter를 누르세요. ')
+    start = time.monotonic()
+    help_at = None
+    while True:
+        try:
+            action = input('도움 제공 h / 완료 확인 y / 중단 n  ').strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            action = 'n'
+        elapsed = round(time.monotonic() - start, 2)
+        if action == 'h' and help_at is None:
+            help_at = elapsed
+        if action in ('y', 'n'):
+            return dict(task=task, completed=action == 'y', seconds=elapsed, first_help_seconds=help_at)
+
+
+def summarize(records):
+    result = {}
+    for task, (_, target) in TASKS.items():
+        trials = [r for r in records if r['task'] == task]
+        if not trials:
+            continue
+        done = [r for r in trials if r['completed']]
+        solo = [r['seconds'] for r in done if r['first_help_seconds'] is None]
+        result[task] = dict(attempts=len(trials), stopped=len(trials) - len(done), assisted_completions=len(done) - len(solo),
+                            independent_completions=len(solo), independent_percent=round(100 * len(solo) / len(trials), 1),
+                            independent_median_seconds=statistics.median(solo) if solo else None,
+                            independent_within_target=sum(s <= target for s in solo) if target else None)
+    return result
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('task', choices=[*TASKS, 'summary'])
+    parser.add_argument('directory', type=Path, help='관찰 기록 전용 폴더')
+    args = parser.parse_args()
+    if args.task == 'summary':
+        if not args.directory.is_dir():
+            parser.error('기록 폴더를 찾지 못했습니다.')
+        files = args.directory.glob('trial-*.json')
+        print(json.dumps(summarize([json.loads(f.read_text()) for f in files]), indent=2))
+    else:
+        args.directory.mkdir(mode=0o700, exist_ok=True)
+        record = observe(args.task)
+        path = args.directory / f'trial-{secrets.token_hex(12)}.json'
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as output:
+            print(json.dumps(record), file=output)
+        print(path)

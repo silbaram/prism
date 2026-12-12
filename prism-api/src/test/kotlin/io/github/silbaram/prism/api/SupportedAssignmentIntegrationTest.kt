@@ -35,6 +35,9 @@ class SupportedAssignmentIntegrationTest {
     @Autowired lateinit var conversions: ConversionLogRepository
     @Autowired lateinit var receipts: EventReceiptRepository
     @Autowired lateinit var stickyAssignments: StickyAssignmentRepository
+    @Autowired lateinit var policies: PopulationPolicyRepository
+    @Autowired lateinit var plans: AnalysisPlanRepository
+    @Autowired lateinit var observations: AnalysisObservationRepository
     @Autowired lateinit var sticky: StickyAssignmentService
     @Autowired lateinit var environment: Environment
     private val baseUrl get() = "http://localhost:${environment.getProperty("local.server.port")}"
@@ -42,6 +45,8 @@ class SupportedAssignmentIntegrationTest {
 
     @BeforeEach
     fun clear() {
+        observations.deleteAll()
+        plans.deleteAll()
         conversions.deleteAll()
         impressions.deleteAll()
         receipts.deleteAll()
@@ -60,6 +65,31 @@ class SupportedAssignmentIntegrationTest {
         PrismClient(baseUrl, options = PrismClientOptions(evaluationMode = mode,
             apiKey = "prism-test-api-key-0123456789abcdef", stickyAssignmentStore = store,
             configSyncInterval = Duration.ofHours(1), eventFlushInterval = Duration.ofHours(1)))
+
+    @Test fun `remote assignment reads the current holdout and status and enrolls exactly one planned user`() {
+        val id = experiment().id!!
+        plans.save(AnalysisPlanEntity(id, "control", 24, 1))
+        val policy = policies.findById(1).orElseThrow()
+        try {
+            client(EvaluationMode.REMOTE).use { sdk ->
+                val first = sdk.assign("person", "checkout")
+                assertNotNull(first.variant)
+                assertEquals(first.variant, sdk.assign("person", "checkout").variant)
+                assertEquals(first.remoteImpressionId, observations.findAll().single().exposureId)
+                policy.holdoutBasisPoints = 10000
+                policies.save(policy)
+                assertNull(sdk.assign("excluded", "checkout").variant)
+                policy.holdoutBasisPoints = 0
+                policies.save(policy)
+                experiments.save(experiments.findById(id).orElseThrow().apply { status = ExperimentStatus.PAUSED })
+                assertNull(sdk.assign("paused", "checkout").variant)
+            }
+            assertEquals(2L, impressions.count())
+            assertEquals(1L, observations.count())
+        } finally {
+            policies.save(policy.apply { holdoutBasisPoints = null })
+        }
+    }
 
     private fun context(vararg strategies: Checkout) = StaticApplicationContext().apply {
         strategies.forEachIndexed { index, strategy -> beanFactory.registerSingleton("strategy-$index", strategy) }

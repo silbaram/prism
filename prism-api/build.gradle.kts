@@ -44,6 +44,7 @@ dependencies {
     implementation(project(":prism-infrastructure"))
 
     implementation("org.springframework.boot:spring-boot-starter-web")
+    implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.springframework.boot:spring-boot-starter-security")
     implementation("com.github.ben-manes.caffeine:caffeine")
     implementation("org.apache.kafka:kafka-clients")

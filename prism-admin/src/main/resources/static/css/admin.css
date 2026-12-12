@@ -1058,3 +1058,71 @@
     .prism-session-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .prism-session-filter > :nth-child(-n+2), .prism-session-filter > :last-child { grid-column: 1 / -1; }
 }
+
+/* Frontend implementation brief */
+.prism-brief > summary {
+    display: flex;
+    align-items: center;
+    gap: .85rem;
+    padding: 1rem 1.25rem;
+    list-style: none;
+    cursor: pointer;
+    font-weight: 700;
+}
+.prism-brief > summary::-webkit-details-marker { display: none; }
+.prism-brief > summary::after {
+    content: '';
+    margin-left: auto;
+    width: .6rem;
+    height: .6rem;
+    flex: none;
+    border: solid var(--prism-muted);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+.prism-brief[open] > summary::after { transform: rotate(225deg); }
+.prism-brief > summary small { display: block; word-break: keep-all; margin-top: .15rem; color: var(--prism-muted); font-weight: 400; }
+.prism-brief-icon {
+    flex: none;
+    white-space: nowrap;
+    padding: .65rem;
+    background: var(--prism-tint);
+    color: var(--prism-accent);
+    border-radius: 12px;
+    font: 700 1rem var(--bs-font-monospace);
+}
+.prism-brief-body {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+    gap: 1.5rem;
+    padding: 1.25rem;
+    border-top: 1px solid var(--prism-border);
+}
+.prism-brief-variant { margin-top: .8rem; }
+.prism-brief-fields { min-width: 0; overflow-wrap: anywhere; }
+.prism-brief-variant code { color: var(--prism-accent); margin-inline-start: .25rem; overflow-wrap: anywhere; }
+.prism-brief-output textarea { background: #f8f9fd; font: .84rem/1.6 var(--bs-font-monospace); resize: vertical; }
+.prism-brief-context {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+    gap: .75rem;
+}
+.prism-brief-assist, .prism-brief-proposal {
+    background: #f7f6ff;
+    border: 1px solid #ded9fa;
+    border-radius: 10px;
+    padding: .75rem;
+    margin-top: .65rem;
+}
+.prism-brief-proposal:not([hidden]) {
+    display: flex;
+    gap: .7rem;
+    align-items: center;
+    font-size: .88rem;
+    flex-wrap: wrap;
+}
+.prism-brief-proposal span { flex: 1 1 12rem; }
+.prism-brief-proposal button { margin-left: auto; }
+.prism-brief-output { min-width: 0; }
+.prism-brief-output .form-text, .prism-brief-proposal span { word-break: keep-all; overflow-wrap: anywhere; }
+#brief-suggestion-status:not(:empty) { color: var(--prism-accent); font-weight: 600; }

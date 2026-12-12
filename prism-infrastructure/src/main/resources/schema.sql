@@ -1,3 +1,10 @@
+CREATE TABLE IF NOT EXISTS prism_installation (
+    id INT PRIMARY KEY,
+    stage VARCHAR(16) NOT NULL,
+    installation_id VARCHAR(64) NOT NULL,
+    CONSTRAINT ck_installation_singleton CHECK (id = 1)
+);
+
 CREATE TABLE IF NOT EXISTS experiment_layers (
     layer_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
     description VARCHAR(255) NOT NULL
@@ -127,7 +134,11 @@ CREATE TABLE IF NOT EXISTS log_conversion (
     event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     timestamp TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+    amount_minor BIGINT NULL,
+    currency VARCHAR(3) NULL,
+    refunded_minor BIGINT NOT NULL DEFAULT 0,
     UNIQUE INDEX uk_conversion_event_id (event_id),
+    INDEX idx_business_events (experiment_key, user_id, timestamp),
     INDEX idx_experiment_key (experiment_key),
     CONSTRAINT fk_conversion_impression FOREIGN KEY (impression_id) REFERENCES log_impression(id),
     INDEX idx_variant (variant),
@@ -135,6 +146,14 @@ CREATE TABLE IF NOT EXISTS log_conversion (
     INDEX idx_conversion_goal (experiment_key, event_name, variant),
     INDEX idx_conversion_event_name (event_name),
     INDEX idx_conversion_journey (experiment_key, user_id, variant(191), timestamp, id)
+);
+
+CREATE TABLE IF NOT EXISTS revenue_refund (
+    event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
+    purchase_id BIGINT NOT NULL,
+    amount_minor BIGINT NOT NULL,
+    occurred_at TIMESTAMP(6) NOT NULL,
+    CONSTRAINT fk_refund_purchase FOREIGN KEY (purchase_id) REFERENCES log_conversion(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS event_definitions (
@@ -304,6 +323,8 @@ CREATE TABLE IF NOT EXISTS analysis_plans (
     baseline_cutoff TIMESTAMP(6) NULL,
     baseline_metric VARCHAR(255) NULL,
     sample_design_json TEXT NULL,
+    primary_metric VARCHAR(32) NOT NULL DEFAULT 'CONVERSION_RATE',
+    revenue_currency VARCHAR(3) NULL,
     created_at TIMESTAMP(6) NOT NULL,
     CONSTRAINT fk_analysis_plan_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id)
 );
@@ -319,7 +340,7 @@ CREATE TABLE IF NOT EXISTS analysis_observations (
     segments_json TEXT NOT NULL,
     baseline_value DOUBLE NULL,
     invalid_reason VARCHAR(64) NULL,
-    converted BOOLEAN NULL,
+    outcome_value BIGINT NULL,
     finalized_at TIMESTAMP(6) NULL,
     finalization_retry_at TIMESTAMP(6) NULL,
     finalization_attempts INT NOT NULL DEFAULT 0,
@@ -328,4 +349,27 @@ CREATE TABLE IF NOT EXISTS analysis_observations (
     UNIQUE INDEX uk_analysis_user (experiment_id, user_id),
     INDEX idx_analysis_maturity (finalized_at, matures_at, id),
     INDEX idx_analysis_samples (experiment_id, id)
+);
+
+CREATE TABLE IF NOT EXISTS experiment_approval (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    experiment_id BIGINT NOT NULL,
+    experiment_key VARCHAR(255) NOT NULL,
+    edit_version BIGINT NOT NULL,
+    action VARCHAR(20) NOT NULL,
+    allocation INT NULL,
+    variant_id BIGINT NULL,
+    release_version BIGINT NULL,
+    reason VARCHAR(500) NULL,
+    evidence LONGTEXT NULL,
+    summary TEXT NOT NULL,
+    requested_by VARCHAR(100) NOT NULL,
+    requested_at DATETIME(6) NOT NULL,
+    state VARCHAR(20) NOT NULL,
+    decided_by VARCHAR(100) NULL,
+    comment VARCHAR(500) NULL,
+    decided_at DATETIME(6) NULL,
+    version BIGINT NOT NULL,
+    INDEX idx_approval_queue (state, id),
+    INDEX idx_experiment_approval (experiment_id, state)
 );

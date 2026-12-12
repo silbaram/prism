@@ -1,0 +1,157 @@
+# Prism 독립 설치 운영
+
+Prism API와 Admin은 JDK 21, MySQL 8.4에서 실행합니다. 고객별로 독립된 설치를 운영하고 스테이징과 운영에는 서로 다른 DB, API 주소, SDK 키, 관리자 자격 증명을 사용하세요. 한 설치의 SDK 키들은 그 설치의 활성 실험 설정을 공유합니다.
+
+## 결제 예제로 바로 시작하기
+
+Linux에서 Python 3.11 이상, JDK 21, Docker Compose v2를 준비하고 배포 ZIP을 푼 폴더에서 실행하세요. MySQL 8.4 이미지가 없으면 처음에 내려받습니다.
+
+```bash
+python3 quickstart.py
+```
+
+1. 명령이 임시 DB와 API, Admin을 로컬에 띄우고 `checkout.summary` 기능의 A/B 실험을 시작합니다. A는 기본 주문 화면, B는 간결한 주문 화면입니다.
+2. 터미널에 나온 결제 화면 주소를 같은 컴퓨터의 브라우저에서 열고 **USD 32.50 모의 결제**를 누릅니다. 실제 결제는 발생하지 않습니다.
+3. 실험 결과 주소에 `admin`과 출력된 경로의 임시 암호 파일 내용으로 로그인합니다. 노출과 구매가 같은 변형으로 기록됐는지 확인하세요. 결제 화면을 새로고침해 다시 눌러도 같은 주문은 한 번만 집계됩니다.
+4. 터미널에서 Ctrl+C를 누르면 예제 서비스를 닫고 이번 실행에서 생성한 Compose 프로젝트의 DB와 임시 설정을 삭제합니다. 영구 설치 절차는 아래에 있습니다.
+
+브라우저 없이 확인할 때는 `python3 quickstart.py --check`를 실행합니다. 모의 노출과 구매를 재전송해 중복 응답을 확인한 뒤 자동 종료합니다. 두 명령 모두 새 임시 개발 환경만 사용합니다. 생성한 주소와 자격 증명은 공유하지 마세요. 강제 종료나 Docker 장애로 정리가 중단되면 이번 실행에 표시된 프로젝트 이름을 확인하고 남은 컨테이너와 볼륨을 정리하세요.
+
+## 패키지 만들기
+
+소스 저장소에서 다음 명령을 실행합니다. 버전은 배포자가 정합니다. 생성된 ZIP은 `build/distributions/`에 있습니다.
+
+```bash
+./gradlew -PprismVersion=1.0.0-rc.9 build prismDistribution
+```
+
+ZIP을 풀면 API와 Admin 실행 JAR, 스키마와 DB 계정 권한을 설정하는 SQL 파일 2개, MySQL용 `compose.yaml`, SDK와 스타터가 들어 있는 `maven/` 저장소를 얻습니다. JAR과 SDK는 동일한 버전으로 빌드됩니다. `maven/`은 사내 Maven 호스팅에 같은 경로 구조로 제공하거나, 소비 빌드에서 읽을 수 있는 로컬 디렉터리에 설치할 수 있습니다. 외부 라이브러리는 Maven Central 또는 사내 미러에서 해결합니다.
+
+JVM 서비스에서 LOCAL 모드의 미전송 이벤트와 노출 참조를 재시작 후에도 복구하려면 서비스에 `runtimeOnly("com.h2database:h2:2.4.240")`을 추가하고, 인스턴스별 전용 영구 디렉터리를 지정하세요. Spring Boot에서는 `prism.client.event-store-directory`, Java SDK에서는 `options.withEventStore(Path.of("/var/lib/checkout/prism"))`으로 설정합니다. 이 모드에서는 디스크에 동기 기록합니다. 파일에는 사용자 ID와 분석 속성이 포함될 수 있으며 최신 노출 참조는 자동 만료되지 않습니다. 디스크 용량과 접근 권한, 보존 기간, 큐 거절과 `diagnostics.eventStoreFailed`를 관리하세요. 기본 메모리 모드는 강제 종료 시 대기 이벤트를 잃을 수 있습니다.
+
+JVM 이외의 서비스는 서버에서 HTTP로 기능 키를 평가하고 실제 노출과 전환을 전송할 수 있습니다. ZIP의 `docs/feature-http.md`에 Node.js·Python 예제가, `docs/feature-http.openapi.yaml`에 요청과 응답 명세가 있습니다.
+
+## 설치별 설정 생성
+
+Linux에서 Python 3.11 이상으로 ZIP의 도구를 실행하면 한 설치에 필요한 DB 연결 정보, 독립 Compose 프로젝트 이름, 설치 ID, 서버·클라이언트 키를 생성합니다. 저장소 밖의 새 경로를 지정하세요. 기존 디렉터리에는 쓰지 않습니다. 환경마다 한 번만 실행하고 생성한 파일을 비밀 저장소에 보관하세요.
+
+```bash
+python3 init-environment.py production "$HOME/prism-production" --mysql-port 3306 --admin operator --approver reviewer
+chmod a+r schema.sql app-grants.sql
+docker compose --env-file "$HOME/prism-production/compose.env" -f compose.yaml up -d --wait
+```
+
+- `compose.env`는 DB 초기화에만 씁니다. 기존 셸의 같은 이름 환경 변수가 파일 값보다 우선하므로 새 셸에서 실행하세요. 같은 호스트의 다른 환경에는 다른 포트를 지정하세요.
+- `database.env`를 API와 Admin 양쪽에, `api.env`를 API에, `client.env`의 키는 연동할 서버에만 전달합니다. systemd의 EnvironmentFile 형식입니다. 셸에서 파일을 직접 실행하지 마세요.
+- `--admin`을 지정하면 터미널에서 관리자 암호를 두 번 묻고 배포본 JAR로 BCrypt 해시를 생성해 `admin.env`에 기록합니다. 운영에서는 `--approver`도 지정하고 별도 승인자가 다른 암호를 직접 입력합니다. 개발과 스테이징에서는 `--admin`만 사용합니다. 생성된 설정은 HTTPS 쿠키를 사용하므로 TLS 프록시를 설정하세요.
+- 비밀 관리 시스템에서 계정을 별도로 준비할 때는 두 옵션을 모두 생략하고 `admin.env`를 직접 준비하세요. 운영에서는 승인자 계정과 해시도 필요합니다.
+- 첫 기동 시 DB에 환경과 설치 ID가 기록됩니다. 이후 다른 환경·설치 ID를 가진 API 또는 Admin은 시작되지 않습니다. 복원할 때 원래 `database.env`와 함께 사용하세요. 생성 도구가 만든 설정으로 DB를 시작했다면 아래 수동 생성 단계를 건너뛰세요.
+
+대화형 터미널에서 `java -jar lib/prism-admin.jar --hash-password`를 실행하면 암호를 화면에 표시하지 않고 BCrypt 해시를 생성합니다. 입력은 UTF-8 기준 1~72바이트입니다. 생성된 해시를 `PRISM_ADMIN_PASSWORD_HASH` 값으로 보관하세요. 이 명령은 서버를 시작하지 않습니다.
+
+## DB 초기화와 서비스 시작
+
+빈 DB로 시작합니다. 패키지의 Compose를 사용하면 `mysql-data` 볼륨에 데이터가 유지되고 MySQL 포트는 루프백에만 열립니다. 환경별로 다른 Compose 프로젝트 이름을 쓰세요. 이전 Compose로 실행하던 DB는 기존 볼륨을 확인하고 백업·복원을 검증한 뒤 전환하세요. 빈 이름 있는 볼륨에는 기존 데이터가 자동으로 복사되지 않습니다.
+
+```bash
+# 새 설치에 한 번 생성해서 비밀 저장소에 보관합니다.
+export PRISM_DB_ROOT_PASSWORD="$(openssl rand -hex 32)"
+export SPRING_DATASOURCE_PASSWORD="$(openssl rand -hex 32)"
+chmod a+r schema.sql app-grants.sql
+docker compose -p prism-prod -f compose.yaml up -d --wait
+```
+
+관리형 MySQL에서는 DB 소유자가 빈 데이터베이스에 `schema.sql`을 적용하고 API·Admin에는 해당 DB의 데이터 읽기·쓰기 권한이 있는 계정을 지정하세요. 기존 DB는 적용하려는 버전의 스키마와 대조해야 합니다. 초기화 SQL은 비어 있지 않은 테이블의 구조를 업그레이드하지 않습니다.
+
+```bash
+export PRISM_ENVIRONMENT=production
+# API와 Admin에 같은 설치 ID를 설정하고 재시작 때 재사용합니다.
+export PRISM_INSTALLATION_ID="$(openssl rand -hex 12)"
+export SPRING_DATASOURCE_USERNAME=prism
+export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/prism?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=true&connectionCollation=utf8mb4_0900_bin'
+```
+
+서비스 관리자에서 다음 두 프로세스를 별도로 실행하고 실패 시 재시작을 설정합니다. 같은 호스트의 TLS 리버스 프록시를 사용하는 예입니다.
+
+| 프로세스 | 로컬 바인딩 | 추가 설정 | 시작 명령 |
+|---|---|---|---|
+| API | `SERVER_ADDRESS=127.0.0.1`, `SERVER_PORT=8080` | `PRISM_API_KEYS`에 32자 이상의 무작위 키 | `java -jar lib/prism-api.jar` |
+| Admin | `SERVER_ADDRESS=127.0.0.1`, `SERVER_PORT=8070` | `PRISM_ADMIN_USERNAME`, `PRISM_ADMIN_PASSWORD_HASH`, `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`. 운영에서는 `PRISM_ADMIN_APPROVER_USERNAME`, `PRISM_ADMIN_APPROVER_PASSWORD_HASH` 추가 | `java -jar lib/prism-admin.jar` |
+
+두 프로세스에 DB 연결 설정을 전달하고 MySQL 관리자 비밀번호는 DB 초기화에만 제공하세요. SDK 키는 `openssl rand -hex 32`로 생성할 수 있습니다. Admin 해시는 `htpasswd -nBC 12 admin`을 실행해 비밀번호를 입력한 뒤 출력에서 `admin:` 뒤의 값을 그대로 보관하세요. Admin은 운영자 전용 경로로 노출하고 SDK 키는 서비스 백엔드의 비밀 저장소에 둡니다. 원격 MySQL은 TLS와 서버 신원 검증을 사용하세요. 모니터링과 가드레일 수신 주소를 사용할 때에는 배포 환경의 주소와 담당자를 지정합니다.
+
+### Linux에서 자동 시작
+
+systemd를 사용하는 호스트에서는 패키지 디렉터리에서 아래 명령으로 실행 파일을 설치합니다. 두 서비스는 동적 OS 계정으로 실행되고, 프로세스 오류 시 재시작됩니다. 호스트에서 `/usr/bin/java`가 JDK 21을 가리키는지 확인하세요.
+
+```bash
+sudo install -d -m 0755 /opt/prism/lib
+sudo install -m 0644 lib/prism-api.jar lib/prism-admin.jar /opt/prism/lib/
+sudo install -m 0644 systemd/prism@.service /etc/systemd/system/
+sudo install -d -m 0700 /etc/prism
+```
+
+비밀 저장소에서 root 소유의 권한 `0600` 파일 세 개를 준비하세요. 각 줄은 `NAME=value` 형식이고, BCrypt 해시의 달러 기호는 그대로 입력합니다.
+
+| 파일 | 내용 |
+|---|---|
+| `/etc/prism/database.env` | `PRISM_ENVIRONMENT`, `PRISM_INSTALLATION_ID`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` |
+| `/etc/prism/api.env` | `PRISM_API_KEYS` |
+| `/etc/prism/admin.env` | `PRISM_ADMIN_USERNAME`, `PRISM_ADMIN_PASSWORD_HASH`, `SERVER_SERVLET_SESSION_COOKIE_SECURE=true` |
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now prism@api.service prism@admin.service
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS http://127.0.0.1:8070/readyz
+```
+
+## 고객 프로젝트에서 연결
+
+아래는 패키지 디렉터리를 환경 변수로 전달하는 Gradle Kotlin DSL 예제입니다. 배포한 버전을 지정하세요.
+
+```kotlin
+repositories {
+    maven {
+        url = uri(providers.environmentVariable("PRISM_MAVEN_DIR").get())
+        content { includeGroup("io.github.silbaram.prism") }
+    }
+    mavenCentral()
+}
+
+dependencies {
+    implementation("io.github.silbaram.prism:prism-spring-boot-starter:1.0.0-rc.1")
+}
+```
+
+`PRISM_MAVEN_DIR`에는 ZIP에서 푼 `maven/`의 절대 경로를 지정합니다. 소비 서비스의 `application.yml`에 아래 설정을 넣고 해당 환경의 API 주소와 키를 주입하세요.
+
+```yaml
+prism:
+  client:
+    url: ${PRISM_API_URL}
+    api-key: ${PRISM_CLIENT_API_KEY}
+```
+
+Admin에서 실험과 변형을 만든 뒤 연동 화면의 실험별 예제로 실제 노출과 전환을 연결합니다. 기본 LOCAL 모드는 노출·전환을 메모리 큐에 등록하고 비동기로 전송합니다. 프로세스가 강제 종료되면 미전송 기록을 잃을 수 있습니다. 사용자와 실험 조합의 기본 한도는 클라이언트당 100,000개이며, 한도에 도달하면 새 조합의 노출을 거절합니다. 동기 DB 수락이 필요한 서버에서는 `prism.client.evaluation-mode=REMOTE`로 설정하고 API 응답 시간을 점검하세요.
+
+## 상태 확인과 복구
+
+- `GET /livez`는 프로세스의 생존 상태를 반환합니다. `GET /readyz`는 요청 수락 상태와 DB 연결을 확인합니다. 로드밸런서는 준비 상태가 200인 인스턴스에 요청을 전달하고, 프로세스 재시작 판단에는 생존 상태를 사용하세요. 두 경로는 인증 없이 요약 상태만 반환합니다.
+- MySQL은 정기 백업하고 새 DB에 복원해 검증하세요. InnoDB 논리 백업은 전용 백업 계정으로 `mysqldump --single-transaction --no-tablespaces --set-gtid-purged=OFF prism > prism.sql`을 실행합니다. 복구 연습에서는 별도 빈 DB에 덤프를 넣고 같은 버전의 API·Admin으로 준비 상태, 실험 목록, 노출·전환 건수를 확인합니다. 백업 파일과 SDK 키는 접근을 분리해 보관하세요.
+- 배포 전 DB 백업과 이전 패키지를 보관하세요. 이전 JAR로 되돌릴 때에는 해당 DB 스키마가 이전 버전과 호환되는지 확인합니다. 복원이 필요하면 별도 DB에서 검증하고 전환 시점 이후 기록의 처리 방법을 결정하세요.
+
+## 환경 분리와 운영 승인
+
+개발·스테이징·운영마다 API와 Admin을 별도 설치합니다. 각 설치에 서로 다른 DB, DB 계정과 API 키를 지정하고 해당 환경의 SDK만 연결하세요. 새 설치는 위 도구로 환경별 키와 볼륨을 분리할 수 있습니다. 관리형 DB는 직접 분리하세요. 수동 설치에서 설치 ID를 생략하면 기본값 `default`를 사용해 같은 환경 내 설치를 구별할 수 없습니다.
+
+| 환경 변수 | 설정 |
+| --- | --- |
+| `PRISM_ENVIRONMENT` (API·Admin 공통) | `development`(기본값), `staging`, `production` 중 하나 |
+| `PRISM_ADMIN_APPROVER_USERNAME` | 운영 필수. 작성자·조회자와 다른 검토 계정 |
+| `PRISM_ADMIN_APPROVER_PASSWORD_HASH` | 운영 필수. 별도 비밀번호의 BCrypt 해시 |
+| `PRISM_ADMIN_LINKS_STAGING`, `PRISM_ADMIN_LINKS_PRODUCTION`, `PRISM_ADMIN_LINKS_DEVELOPMENT` | 선택. 각 Admin의 HTTPS 주소. 예를 들어 `https://stage.example.org/admin/environments` |
+
+운영 Admin에 승인 계정이 없으면 기동에 실패합니다. 작성자는 실험 상세에서 시작·재개, 예약, 진행 중 참여 비율 확대, 종료 후 운영값 채택을 요청합니다. 검토자는 **운영 승인**에서 실험 설정과 근거를 확인하고 승인하거나 사유를 남겨 반려합니다. 승인 전 설정 버전이나 채택 근거가 달라졌다면 작성자가 취소 후 다시 요청합니다. 일시 중지, 종료, 직전 운영값 복구는 작성자가 즉시 실행할 수 있습니다. 같은 운영 DB를 쓰는 모든 Admin에 동일한 정책을 적용하고 DB 직접 접근을 제한하세요.
+
+환경 간 이동은 실험 상세의 **다른 환경으로 이관**에서 설정 JSON을 복사하고 대상 Admin에서 새 키로 가져옵니다. 대상에 동일한 기능 키와 설정 항목을 먼저 등록하세요. 설명·대상 규칙·설정값에 민감한 정보가 없는지 검토하세요. 대상에는 초안만 생성됩니다. 일정·레이어·표본 계획·경보 기준·QA 배정·결과는 복사되지 않습니다.
