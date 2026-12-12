@@ -35,8 +35,8 @@
                     <tbody><tr th:each="row : ${review.rows}">
                         <th scope="row" th:text="${row.variant}"></th>
                         <td th:text="${#numbers.formatInteger(row.users, 1, 'COMMA')}"></td>
-                        <td th:text="${row.value == null ? '—' : #numbers.formatDecimal(row.value, 1, 2) + review.valueUnit}"></td>
-                        <td th:text="${row.variant == review.control ? '기준' : (row.difference == null ? '—' : #numbers.formatDecimal(row.difference, 1, 2) + review.differenceUnit)}"></td>
+                        <td th:text="${row.value == null ? '—' : #numbers.formatDecimal(row.value, 1, review.displayDecimals) + review.valueUnit}"></td>
+                        <td th:text="${row.variant == review.control ? '기준' : (row.difference == null ? '—' : #numbers.formatDecimal(row.difference, 1, review.displayDecimals) + review.differenceUnit)}"></td>
                         <td th:text="${row.variant == review.control or row.lift == null ? '—' : #numbers.formatDecimal(row.lift, 1, 2) + '%'}"></td>
                         <td th:text="${row.blocked.empty ? (review.guardrails.empty ? '감시 미설정' : '차단 없음') : #strings.listJoin(row.blocked, ' · ')}"></td>
                     </tr></tbody>

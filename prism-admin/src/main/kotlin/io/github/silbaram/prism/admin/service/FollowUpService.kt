@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.github.silbaram.prism.admin.exception.requireValidInput
+import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentChangeRepository
 import org.springframework.stereotype.Service
@@ -14,7 +15,10 @@ import java.util.Locale
 import kotlin.math.abs
 
 data class ExitSignal(val path: String, val reference: TransitionRate, val candidate: TransitionRate, val delta: Double)
-data class FollowUpBasis(val review: ReleaseReview, val candidate: ReleaseArm?, val exit: ExitSignal?)
+data class FollowUpBasis(
+    val review: ReleaseReview, val candidate: ReleaseArm?, val exit: ExitSignal?,
+    val changedFields: List<String> = emptyList()
+)
 data class FollowUp(val observations: List<String>, val hypothesis: String? = null, val assisted: Boolean = false)
 
 @Service
@@ -34,8 +38,17 @@ class FollowUpEvidenceReader(
 
         val end = requireNotNull(changes.firstEndAt(id)).let { minOf(it, exp.endsAt ?: it) }
         val report = journeys.report(exp.key, SessionJourneyQuery(end.minusDays(30), end))
-        return FollowUpBasis(review, candidate, exitSignal(report.comparisons, review.control, candidate.variant))
+        fun settings(name: String) = exp.variants.single { it.name == name }.settingsJson
+        return FollowUpBasis(review, candidate, exitSignal(report.comparisons, review.control, candidate.variant),
+            changedSettings(settings(review.control), settings(candidate.variant)))
     }
+}
+
+internal fun changedSettings(control: String?, candidate: String?): List<String> {
+    if (control == null || candidate == null) return emptyList()
+    val baseline = FeatureSettings.readValues(control)
+    val treatment = FeatureSettings.readValues(candidate)
+    return baseline.keys.filter { it in treatment && baseline[it] != treatment[it] }.sorted()
 }
 
 // Only compare unambiguous page-to-exit transitions at the same step in both variants.
@@ -57,12 +70,12 @@ class FollowUpService(private val reader: FollowUpEvidenceReader, private val ai
         ai.complete(
             "Select a follow-up A/B test strategy from aggregate observations. Return a JSON object with only the key strategy containing one of the allowed codes. " +
                 "REPLICATE repeats the design with fresh traffic. CLARIFY tests clearer wording. " +
-                "SIMPLIFY removes one unnecessary step. Investigate higher exit rates when present. " +
+                "SIMPLIFY removes one unnecessary step. ISOLATE tests one of multiple changed settings at a time. " +
                 "Do not infer significance, winners or causation.", payload, 64)
     }
 }
 
-private enum class Strategy { REPLICATE, CLARIFY, SIMPLIFY }
+private enum class Strategy { REPLICATE, CLARIFY, SIMPLIFY, ISOLATE }
 private val mapper = jacksonObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
     .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
 
@@ -74,7 +87,7 @@ private fun strategy(response: String?, allowed: List<Strategy>): Strategy? {
 }
 
 internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?): FollowUp {
-    val (review, candidate, exit) = basis
+    val (review, candidate, exit, fields) = basis
     val blocks = buildList {
         addAll(review.issues)
         if (review.manualOnly) add("검정 표본이 부족합니다. 표본 설계를 확인하세요.")
@@ -89,7 +102,9 @@ internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?):
     val unit = review.differenceUnit
     val observations = buildList {
         add("대조군 ${reference.variant} ${reference.users}명 · 비교군 ${arm.variant} ${arm.users}명 · " +
-            "$metric 차이(비교군 − 대조군) ${String.format(Locale.ROOT, "%+.2f", difference)}$unit")
+            "$metric 차이(비교군 − 대조군) ${String.format(Locale.ROOT, "%+.${review.displayDecimals}f", difference)}$unit")
+        if (fields.isNotEmpty()) add("두 변형에서 값이 다른 설정 · " + fields.joinToString())
+        if (fields.size > 1) add("여러 설정을 함께 바꿨으므로 개별 설정의 효과를 구분할 수 없습니다.")
         if (review.rows.size > 2) add("대조군과의 절대 차이가 가장 큰 변형을 탐색 대상으로 골랐습니다.")
         if (!review.planned) add("사전 계획 없이 집계한 값입니다. 늦게 도착하는 전환에 따라 달라질 수 있습니다.")
         if (exit != null) add("종료 전 30일 주요 경로에서 ${exit.path} 도달 후 종료 추정 비율이 " +
@@ -97,14 +112,20 @@ internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?):
             "${arm.variant} ${exit.candidate.moved}/${exit.candidate.reached}세션입니다. 이탈 원인은 별도 확인하세요.")
     }
     // Never serialize the review, variant labels, session paths, free text or raw model output.
-    val allowed = if (exit != null) listOf(Strategy.SIMPLIFY, Strategy.CLARIFY) else listOf(Strategy.REPLICATE, Strategy.CLARIFY)
+    val allowed = buildList {
+        if (fields.size > 1) add(Strategy.ISOLATE)
+        add(if (exit != null) Strategy.SIMPLIFY else Strategy.REPLICATE)
+        add(Strategy.CLARIFY)
+    }
     val payload = mapper.writeValueAsString(mapOf(
         "metric" to review.metric.name, "planned" to review.planned, "groups" to review.rows.size,
         "controlUsers" to reference.users, "comparisonUsers" to arm.users, "difference" to difference,
-        "exitDifferencePoints" to exit?.delta, "allowed" to allowed
+        "exitDifferencePoints" to exit?.delta, "changedFieldCount" to fields.size, "allowed" to allowed
     ))
     val selected = strategy(choose(payload), allowed)
-    val hypothesis = when (selected ?: allowed.first()) {
+    val strategy = selected ?: allowed.first()
+    val hypothesis = when (strategy) {
+        Strategy.ISOLATE -> "나머지 설정을 대조군과 같게 유지하고 ${fields.first()} 값만 비교군과 같게 바꾸면 $metric 지표가 대조군과 달라질 것이다."
         Strategy.REPLICATE -> when {
             difference == 0.0 -> "신규 사용자로 실험을 반복해도 두 변형의 $metric 차이는 사전에 정한 실무 허용 범위 이내일 것이다."
             difference > 0 -> "신규 사용자로 같은 실험을 반복하면 비교군의 $metric 지표가 대조군보다 높을 것이다."
@@ -113,5 +134,8 @@ internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?):
         Strategy.CLARIFY -> "목표 행동 직전의 안내 문구를 한 문장으로 명확히 바꾸면 기존 문구보다 $metric 지표가 상승할 것이다."
         Strategy.SIMPLIFY -> "종료 비율이 높았던 단계에서 선택 입력 한 개를 제거하면 기존 흐름보다 $metric 지표가 상승할 것이다."
     }
-    return FollowUp(observations, hypothesis, selected != null)
+    val notes = if (strategy == Strategy.ISOLATE)
+        observations + "설정 이름 순으로 첫 항목을 예시에 넣었습니다. 검증할 항목을 선택하고 나머지는 대조군 값으로 맞추세요."
+    else observations
+    return FollowUp(notes, hypothesis, selected != null)
 }

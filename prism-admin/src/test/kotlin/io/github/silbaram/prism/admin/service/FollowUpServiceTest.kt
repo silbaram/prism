@@ -76,6 +76,26 @@ class FollowUpServiceTest {
         }
     }
 
+    @Test fun `isolate only changed fields without disclosing names or values to AI`() {
+        val fields = changedSettings("""{"layout":"private","copyText":"hidden","enabled":true}""",
+            """{"enabled":true,"copyText":"secret","layout":"wide"}""")
+        assertEquals(listOf("copyText", "layout"), fields)
+        val revenue = review.copy(metric = PrimaryMetric.NET_REVENUE_PER_USER, planned = true, revenueCurrency = "KWD")
+        val basis = FollowUpBasis(revenue, test, null, fields)
+        val result = proposeFollowUp(basis) { payload ->
+            assertFalse(listOf("layout", "copyText", "private", "hidden", "secret", "wide").any { it in payload })
+            assertEquals(2, jacksonObjectMapper().readTree(payload).path("changedFieldCount").intValue())
+            """{"strategy":"ISOLATE"}"""
+        }
+        assertTrue(result.assisted)
+        assertTrue(result.observations.any { "25.000KWD" in it })
+        assertTrue("copyText" in result.hypothesis!! && "순매출" in result.hypothesis)
+        assertEquals(result.copy(assisted = false), proposeFollowUp(basis) { null })
+        val single = proposeFollowUp(basis.copy(changedFields = listOf("layout"))) { """{"strategy":"ISOLATE"}""" }
+        assertFalse(single.assisted)
+        assertFalse("copyText" in single.hypothesis!!)
+    }
+
     @Test fun `unsupported output and absent provider both fall back to a bounded local draft`() {
         val basis = FollowUpBasis(review, test, null)
         val local = proposeFollowUp(basis) { null }

@@ -26,6 +26,7 @@ data class ReleaseReview(
     val srm: SrmStatus, val pending: Long, val issues: List<String>, val guardrails: List<ReleaseGuardrail>,
     val comparison: GroupComparison?, val manualOnly: Boolean, val revenueCurrency: String? = null
 ) {
+    val displayDecimals get() = if (metric.continuous) 3 else 2
     val valueUnit get() = metric.unit(revenueCurrency)
     val differenceUnit get() = if (metric.continuous) valueUnit else "%p"
     val eligible get() = if (issues.isEmpty()) rows.filter { it.blocked.isEmpty() }.map { it.variant } else emptyList()
