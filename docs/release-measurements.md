@@ -3,15 +3,15 @@
 고객의 예상 피크나 복구 목표가 아직 없으면 같은 패키지와 조건으로 기준값을 측정합니다. 이 절차는 테스트용 실험과 사용자만 사용합니다. Linux, JDK 21, Python 3.11 이상, Docker Compose v2, Gradle 의존성 저장소와 Docker 이미지에 대한 접근이 필요합니다.
 
 ```bash
-./gradlew -PprismVersion=1.0.0-rc.3 prismDistribution
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.3.zip \
+./gradlew -PprismVersion=1.0.0-rc.4 prismDistribution
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.4.zip \
   --measure --rates 25 75 150 --seconds 30 \
   --report build/distributions/measurements.json
 ```
 
 원본 ZIP을 만든 소스 체크아웃에서 실행합니다. 명령은 임의 루프백 포트, 별도 Compose 프로젝트와 빈 볼륨을 사용합니다. 기존 고객의 DB나 알림 주소를 입력할 필요가 없습니다. GitHub Actions에서는 **Release verification → Run workflow → operational_drill**로 같은 검증을 실행하고 JSON 결과를 받을 수 있습니다.
 
-한 항목만 반복하려면 `--measure peak`, `--measure sdk`, `--measure recovery` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
+한 항목만 반복하려면 `--measure peak`, `--measure sdk`, `--measure recovery`, `--measure endurance` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
 
 ## 2026년 12월 12일 작업공간 재측정
 
@@ -19,9 +19,13 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.3.z
 
 강제 종료 시험에서는 메모리 큐에 남아 있던 80건이 유실됐으며 디스크 저장을 선택한 경우 대기 80건을 새 JVM에서 복구했습니다. 저장 경로와 선택 의존성 설정은 [LOCAL 디스크 저장](../prism-sdk/README.md#local-디스크-저장)을 참고하세요.
 
+### 디스크 모드 지속 부하
+
+`--measure endurance`는 전용 디스크 저장소를 사용해 834초간 초당 120명씩 100,080명을 배정합니다. 5명당 1명에게 구매를 전송하고 첫 사용자 재방문, 큐 거절과 최종 대기 수, DB 노출·구매의 귀속을 검사합니다. 설치와 검증 시간을 추가로 확보하세요. RC.3 시험에서 노출 100,080건과 구매 20,016건이 일치했고 배정 p95는 7.485ms였습니다. 표본에서 최대 2,984건, 가장 오래 대기한 이벤트는 19.868초였으므로 배정 지연과 DB 반영 지연을 따로 판단하세요.
+
 ## 운영자 흐름 검증
 
-Python Playwright와 Chromium을 준비하고 위 명령에서 `--measure --rates 25 75 150 --seconds 30` 대신 `--product`를 지정하면 새 설치에서 기능 키 등록, 시작 전 점검, 배정, 노출·전환, 운영값 채택, 복구, 실험 복제, 지연 전환 귀속을 검증합니다. Playwright가 설치한 Chromium 또는 PATH의 `chromium`을 사용합니다. 설치 시간에는 ZIP 해제, DB와 두 프로세스의 준비, 관리자 로그인이 포함됩니다. 자동화 측정의 한계와 합격 조건은 [제품 목표](../plans/2026-12-12-prism-product-goals.md)를 참고하세요.
+Python Playwright와 Chromium을 준비하고 위 명령에서 `--measure --rates 25 75 150 --seconds 30` 대신 `--product`를 지정하면 새 설치에서 기능 키 등록, 시작 전 점검, 배정, 노출·전환, 구매·환불과 순매출, 운영값 채택, 복구, 후속 가설 초안, 실험 복제, 지연 전환 귀속을 검증합니다. Playwright가 설치한 Chromium 또는 PATH의 `chromium`을 사용합니다. 설치 시간에는 ZIP 해제, DB와 두 프로세스의 준비, 관리자 로그인이 포함됩니다. 자동화 측정의 한계와 합격 조건은 [제품 목표](../plans/2026-12-12-prism-product-goals.md)를 참고하세요.
 
 ## 1. 배정 요청과 전환 처리량
 
