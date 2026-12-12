@@ -6,6 +6,7 @@ import io.github.silbaram.prism.api.conversion.application.service.TrackConversi
 import io.github.silbaram.prism.api.conversion.application.port.out.LoadImpressionPort
 import io.github.silbaram.prism.api.event.EventIngestionService
 import io.github.silbaram.prism.api.qa.QaPreviewService
+import io.github.silbaram.prism.api.traffic.application.port.out.LoadExperimentPort
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.common.rest.dto.qa.QaConversionRequest
 import io.github.silbaram.prism.common.rest.dto.qa.QaPreviewRequest
@@ -188,6 +189,28 @@ class MySqlMetricIntegrityTest {
                     assertFalse(experiments.findScheduleCandidates(scheduleStart.minusSeconds(1)).contains(scheduled.id))
                     assertTrue(experiments.findScheduleCandidates(scheduleStart).contains(scheduled.id))
                     val tx = org.springframework.transaction.support.TransactionTemplate(context.getBean(org.springframework.transaction.PlatformTransactionManager::class.java))
+                    tx.executeWithoutResult { transaction ->
+                        val loader = context.getBean(LoadExperimentPort::class.java)
+                        val design = ExperimentEntity(key = "native-definition", description = "", goalEventName = "purchase",
+                            status = ExperimentStatus.ACTIVE, startsAt = scheduleStart, endsAt = scheduleStart.plusHours(1),
+                            stickyBucketing = true, trafficAllocation = 35).apply {
+                            addVariant(VariantEntity(name = "B", weight = 30))
+                            addVariant(VariantEntity(name = "A", weight = 70))
+                            addTargetingRule(TargetingRuleEntity(expression = "first"))
+                            addTargetingRule(TargetingRuleEntity(expression = "second"))
+                        }
+                        experiments.saveAndFlush(design)
+                        val loaded = requireNotNull(loader.loadExperiment(design.key))
+                        assertFalse(loaded.hasAnalysisPlan)
+                        assertNull(loader.loadExperiment(design.key.uppercase()))
+                        assertEquals(auditTime, loaded.experiment.startsAt)
+                        assertEquals(auditTime.plusSeconds(3600), loaded.experiment.endsAt)
+                        assertEquals(35, loaded.experiment.trafficAllocation)
+                        assertTrue(loaded.experiment.stickyBucketing)
+                        assertEquals(listOf("B" to 30, "A" to 70), loaded.experiment.variants.map { it.name to it.weight })
+                        assertEquals(listOf("first", "second"), loaded.experiment.targetingRules.map { it.condition })
+                        transaction.setRollbackOnly()
+                    }
                     val rules = context.getBean(GuardrailRuleRepository::class.java)
                     val alerts = context.getBean(GuardrailAlertRepository::class.java)
                     val monitored = rules.save(GuardrailRuleEntity(experiment = scheduled, eventName = "error", controlVariant = "A",

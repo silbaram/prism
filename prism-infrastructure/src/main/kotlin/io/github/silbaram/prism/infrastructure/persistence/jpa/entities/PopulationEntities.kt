@@ -19,7 +19,9 @@ class ExperimentLayerEntity(
     @Column(nullable = false) val description: String = ""
 )
 
-fun ExperimentEntity.layerAllocation(): LayerAllocation? {
+fun ExperimentEntity.layerAllocation() = layerAllocation(layerKey, layerStart, layerEnd)
+
+fun layerAllocation(layerKey: String?, layerStart: Int?, layerEnd: Int?): LayerAllocation? {
     if (layerKey == null) {
         require(layerStart == null && layerEnd == null) { "Layer range requires a layer" }
         return null
