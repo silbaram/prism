@@ -39,6 +39,11 @@ class PrismAutoConfiguration(
     @ConditionalOnMissingBean
     @ConditionalOnProperty(prefix = "prism.client", name = ["url"])
     fun prismClient(targetingEvaluator: TargetingEvaluator): PrismClient {
+        require(!properties.requireDurableEvents ||
+            properties.evaluationMode == io.github.silbaram.prism.sdk.EvaluationMode.REMOTE ||
+            !properties.eventStoreDirectory.isNullOrBlank()) {
+            "LOCAL durable delivery requires prism.client.event-store-directory on persistent storage"
+        }
         return PrismClient(
             baseUrl = properties.url,
             timeout = properties.timeout,

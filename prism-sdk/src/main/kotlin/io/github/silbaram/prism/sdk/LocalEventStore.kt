@@ -15,6 +15,9 @@ import java.nio.file.Path
 internal class LocalEventStore private constructor(private val store: MVStore, private val mapper: ObjectMapper) : AutoCloseable {
     private val pending = store.openMap<Long, String>("pending")
     private val exposures = store.openMap<String, String>("exposures")
+    // Kafka admission removes the event from the retry queue before it is visible in MySQL.
+    // Keep only the latest unconfirmed ID per identity, never a second copy of the payload.
+    private val unconfirmed = store.openMap<String, String>("unconfirmed")
     private val population = store.openMap<String, String>("population")
     private val positions = mutableMapOf<String, Long>()
     private var sequence = if (pending.isEmpty()) 0L else pending.lastKey()
@@ -22,7 +25,7 @@ internal class LocalEventStore private constructor(private val store: MVStore, p
         private set
 
     companion object {
-        fun open(directory: Path, endpoint: String, mapper: ObjectMapper, restore: (ClientEvent) -> Unit): LocalEventStore {
+        fun open(directory: Path, endpoint: String, mapper: ObjectMapper, capacity: Int = Int.MAX_VALUE, restore: (ClientEvent) -> Unit): LocalEventStore {
             val file = Files.createDirectories(directory).resolve("prism-events.mv")
             val store = MVStore.Builder().fileName(file.toString()).autoCommitDisabled().open()
             try {
@@ -30,6 +33,9 @@ internal class LocalEventStore private constructor(private val store: MVStore, p
                 val previous = owner.putIfAbsent("endpoint", endpoint)
                 require(previous == null || previous == endpoint) { "Event directory belongs to another Prism endpoint" }
                 val result = LocalEventStore(store, mapper)
+                require(result.pending.sizeAsLong() <= capacity) {
+                    "Stored events exceed eventQueueCapacity. Raise capacity to at least ${result.pending.sizeAsLong()} and drain the queue."
+                }
                 result.pending.forEach { (position, json) ->
                     val event = mapper.readValue<ClientEvent>(json)
                     result.positions[event.eventId] = position
@@ -61,6 +67,16 @@ internal class LocalEventStore private constructor(private val store: MVStore, p
     fun exposure(user: String, experiment: String): ClientEvent? = access {
         exposures[identity(user, experiment)]?.let { mapper.readValue<ClientEvent>(it) }
     }
+    fun queuedExposure(user: String, experiment: String): ClientEvent? = access {
+        val key = identity(user, experiment)
+        val id = unconfirmed[key] ?: return@access null
+        exposures[key]?.let { mapper.readValue<ClientEvent>(it) }?.takeIf { it.eventId == id }
+    }
+
+    fun confirm(event: ClientEvent) = access {
+        if (unconfirmed.remove(identity(event.userId, event.experimentKey), event.eventId)) commit()
+    }
+
     fun populationExposure(user: String): ClientEvent? = access {
         population[user]?.let { mapper.readValue<ClientEvent>(it) }
     }
@@ -75,7 +91,11 @@ internal class LocalEventStore private constructor(private val store: MVStore, p
         val position = ++sequence
         pending[position] = json
         when (event.type) {
-            "exposure" -> exposures[identity(event.userId, event.experimentKey)] = json
+            "exposure" -> {
+                val key = identity(event.userId, event.experimentKey)
+                unconfirmed.remove(key)
+                exposures[key] = json
+            }
             "population_exposure" -> population[event.userId] = json
         }
         commit()
@@ -90,6 +110,12 @@ internal class LocalEventStore private constructor(private val store: MVStore, p
             if (result.status == EventStatus.RETRY) continue
             remove.add(result.eventId)
             val event = queue[result.eventId] ?: continue
+            if (event.type == "exposure" && result.status == EventStatus.QUEUED) {
+                val key = identity(event.userId, event.experimentKey)
+                val position = positions.getValue(event.eventId)
+                // A newer variant may have replaced this exposure while HTTP was in flight.
+                if (exposures[key] == pending[position]) unconfirmed[key] = event.eventId
+            }
             if (result.status == EventStatus.REJECTED) {
                 when (event.type) {
                     "exposure" -> forget(exposures, identity(event.userId, event.experimentKey), event.eventId)

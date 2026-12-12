@@ -102,7 +102,7 @@ internal class LocalEvaluationClient(
         .build<String, Boolean>()
     private val eventStore = options.eventStoreDirectory?.let { directory ->
         try {
-            LocalEventStore.open(directory, baseUrl, mapper) { event ->
+            LocalEventStore.open(directory, baseUrl, mapper, options.eventQueueCapacity) { event ->
                 queue[event.eventId] = event
                 delivery.enqueued(event.eventId)
                 if (event.type == "exposure") pendingExposures[Key(event.userId, event.experimentKey)] = event
@@ -111,6 +111,7 @@ internal class LocalEvaluationClient(
             throw IllegalStateException("Persistent event storage requires com.h2database:h2:2.4.240", error)
         }
     }
+    private val restoredEventCount = queue.size
     private val flushLock = ReentrantLock()
     private val flushScheduled = AtomicBoolean()
     private fun scheduler(name: String) = Executors.newSingleThreadScheduledExecutor { task ->
@@ -282,7 +283,8 @@ internal class LocalEvaluationClient(
         val assignment = evaluation.assignment ?: return null
         if (snapshot.get()?.featureExperimentKeys?.contains(assignment.experimentKey) != true) return null
         val recorded = enqueueExposure(assignment, analysis) as? ExposureAdmission.Recorded ?: return null
-        return assignment.copy(configVersion = recorded.event.configVersion, exposureEventId = recorded.event.eventId)
+        return assignment.copy(configVersion = recorded.event.configVersion, exposureEventId = recorded.event.eventId,
+                exposureOccurredAt = recorded.event.timestamp)
     }
 
     fun assign(userId: String, experimentKey: String, attributes: Map<String, Any>, analysis: ExposureAnalysisContext? = null,
@@ -290,7 +292,8 @@ internal class LocalEvaluationClient(
         val result = evaluate(userId, experimentKey, attributes, supportedVariants)
         if (result.variant == null) return result
         return when (val admission = enqueueExposure(result, analysis)) {
-            is ExposureAdmission.Recorded -> result.copy(configVersion = admission.event.configVersion, exposureEventId = admission.event.eventId)
+            is ExposureAdmission.Recorded -> result.copy(configVersion = admission.event.configVersion, exposureEventId = admission.event.eventId,
+                exposureOccurredAt = admission.event.timestamp)
             ExposureAdmission.CapacityReached -> failed(userId, experimentKey, SdkResponseCode.EXPOSURE_DEDUP_CAPACITY_REACHED)
             ExposureAdmission.Unavailable -> failed(userId, experimentKey)
             ExposureAdmission.StaleConfiguration -> failed(userId, experimentKey, SdkResponseCode.STALE_CONFIGURATION)
@@ -405,7 +408,7 @@ internal class LocalEvaluationClient(
             val current = exposures.getIfPresent(key)
             // An assignment/lookup completed while HTTP was in flight: keep its newer reference.
             if (current != null && current !== before) return consume(current.event)
-            val pending = pendingExposures[key]
+            val pending = pendingExposures[key] ?: eventStore?.queuedExposure(userId, experimentKey)
             // A QUEUED exposure may not have reached the database yet. Follow its occurrence
             // order (including the event ID tie-break) until the server has caught up.
             val resolved = when {
@@ -413,6 +416,7 @@ internal class LocalEvaluationClient(
                 lookedUp == null || lookedUp.precedes(pending) -> pending
                 else -> {
                     pendingExposures.remove(key)
+                    eventStore?.confirm(pending)
                     lookedUp.event
                 }
             }
@@ -568,7 +572,8 @@ internal class LocalEvaluationClient(
             SdkDiagnostics(EvaluationMode.LOCAL, closed.get(), configuration, delivery.snapshot(queue.size, options.eventQueueCapacity),
                 ExposureDedupSnapshot(recordedExposures.size, populationExposures.size, options.exposureDedupCapacity,
                     exposureDedupDiagnostics.rejectedCount, populationDedupDiagnostics.rejectedCount),
-                eventStore?.failed == true)
+                eventStoreFailed = eventStore?.failed == true, persistentEvents = eventStore != null,
+                restoredEventCount = restoredEventCount)
         }
     }
 
@@ -631,7 +636,7 @@ internal class LocalEvaluationClient(
                         delivery.acknowledged(result.eventId, result.status)
                         if (result.status != EventStatus.RETRY) {
                             val removed = queue.remove(result.eventId)
-                            if (removed?.type == "exposure" && result.status != EventStatus.QUEUED) {
+                            if (removed?.type == "exposure" && (eventStore != null || result.status != EventStatus.QUEUED)) {
                                 pendingExposures.remove(Key(removed.userId, removed.experimentKey), removed)
                             }
                             if (result.status == EventStatus.REJECTED) {

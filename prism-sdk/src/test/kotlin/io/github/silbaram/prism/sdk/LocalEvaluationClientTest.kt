@@ -447,8 +447,13 @@ class LocalEvaluationClientTest {
         client.close()
         val sent = eventRequests.single()
         assertEquals(3, sent.events.size)
+        assertThrows(IllegalArgumentException::class.java) {
+            create(options.copy(eventBatchSize = 1, eventQueueCapacity = 2))
+        }
         create(options)
         assertEquals(3, client.pendingEventCount)
+        assertTrue(client.diagnostics.persistentEvents)
+        assertEquals(3, client.diagnostics.restoredEventCount)
         assertTrue(client.flush())
         assertEquals(sent, eventRequests.last())
         assertEquals(3, committedIds.size)

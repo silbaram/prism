@@ -19,7 +19,10 @@ data class SdkDiagnostics(
     val configuration: ConfigurationDiagnostics?,
     val events: EventDeliveryDiagnostics?,
     val exposureDedup: ExposureDedupSnapshot?,
-    val eventStoreFailed: Boolean = false
+    val eventStoreFailed: Boolean = false,
+    val persistentEvents: Boolean = false,
+    /** Unacknowledged LOCAL events recovered when this client opened its store. */
+    val restoredEventCount: Int = 0
 )
 
 data class ConfigurationDiagnostics(

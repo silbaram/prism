@@ -35,6 +35,10 @@ prism:
 
 Java 소비자는 `client.getDiagnostics()`로 동일한 불변 객체와 getter에 접근한다.
 
+## 영구 저장 확인
+
+LOCAL 사용 시 `client.diagnostics.persistentEvents`는 디스크 큐 사용 여부, `restoredEventCount`는 이번 시작에서 복원한 미확인 전송 건수다. `eventStoreFailed`가 참이면 저장 중 오류가 발생한 상태다. 새 이벤트가 정상 접수되는지 확인하고 [전용 저장 경로](../prism-sdk/README.md#local-디스크-저장)를 점검한다.
+
 ## 기본값과 상태
 
 | 설정·상태 | 동작 |

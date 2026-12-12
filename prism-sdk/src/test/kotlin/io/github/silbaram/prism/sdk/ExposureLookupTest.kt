@@ -131,6 +131,36 @@ class ExposureLookupTest {
         assertEquals(original.exposureEventId, deliveries.last().exposureEventId)
     }
 
+    @Test fun `persistent Kafka admission survives eviction and restart until a newer assignment is seen`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        fun reopen() {
+            client.close()
+            client = PrismClient(server.url("/").toString(), Duration.ofSeconds(3),
+                PrismClientOptions(apiKey = SDK_TEST_KEY, eventStoreDirectory = directory,
+                    eventFlushInterval = Duration.ofHours(1), exposureCacheMaximumSize = 1, exposureDedupCapacity = 1))
+        }
+        reopen()
+        exposureStatus = EventStatus.QUEUED
+        val original = client.assign("u", "checkout")
+        client.assign("other", "checkout")
+        assertTrue(client.flush())
+        reopen()
+        assertEquals(0, client.pendingEventCount)
+        val old = exposure("B").copy(exposureOccurredAt = "2025-01-01T00:00:00Z")
+        lookup.set(old)
+        assertTrue(client.trackConversion("u", "checkout", "buy", Duration.ZERO))
+        assertTrue(client.flush())
+        assertEquals(original.exposureEventId, deliveries.last().exposureEventId)
+        val newer = java.time.Instant.parse(original.exposureOccurredAt).plusSeconds(10)
+        lookup.set(old.copy(exposureEventId = null, configVersion = null, exposureOccurredAt = newer.toString()))
+        assertFalse(client.trackConversion("u", "checkout", "late", Duration.ZERO))
+        reopen()
+        lookup.set(old.copy(resultCode = "9100", variant = null))
+        assertFalse(client.trackConversion("u", "checkout", "forgotten", Duration.ZERO))
+        assertEquals(2, deliveries.count { it.type == "exposure" })
+    }
+
     @Test fun `a more recent synchronous exposure prevents implicit conversion against an older Kafka exposure`() {
         exposureStatus = EventStatus.QUEUED
         val original = client.assign("u", "checkout")

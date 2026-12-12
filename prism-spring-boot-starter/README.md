@@ -154,6 +154,8 @@ val accepted = conversionTracker.trackConversionSafe("user-123", "checkout", "pu
 ./gradlew :prism-spring-boot-starter:test
 ```
 
+운영에서 LOCAL 디스크 저장을 필수로 만들려면 `prism.client.require-durable-events=true`를 설정하세요. 자동 설정이 저장 경로 누락을 감지하면 서비스 시작을 중단합니다. REMOTE는 영향을 받지 않습니다.
+
 재시작 후 미전송 이벤트와 노출 참조를 복구하려면 서비스에 `runtimeOnly("com.h2database:h2:2.4.240")`을 추가하고 `prism.client.event-store-directory`에 인스턴스별 전용 영구 디렉터리를 지정하세요. 중복 제거 한도는 메모리에 유지할 참조 수로 쓰입니다. [디스크 저장과 운영 주의사항](../prism-sdk/README.md#local-디스크-저장)
 
 기본 메모리 모드에서 LOCAL 노출은 공유 client 수명 동안 사용자×실험별로 중복 제거합니다. `exposure-dedup-capacity` (기본 100,000) 도달 시 새 조합의 `assign()`은 `SdkResponseCode.EXPOSURE_DEDUP_CAPACITY_REACHED` (`9998`)를 반환하고 `AssignmentOutcome.assigned`는 `false`가 됩니다. 일반 client 오류 (`9999`)와 구분해 모니터링하세요. 이미 기록한 조합과 전환은 계속 처리하며 ACK·설정 갱신으로 항목을 지우거나 자동 퇴출하지 않습니다. 모집단 노출은 별도 목록에 같은 한도를 적용하며, 가득 차면 `recordPopulationExposure()`가 `false`를 반환합니다.
