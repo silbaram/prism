@@ -8,6 +8,7 @@ import io.github.silbaram.prism.api.event.DirectExposureWriter
 import io.github.silbaram.prism.api.event.EventIngestionService
 import io.github.silbaram.prism.api.qa.QaPreviewService
 import io.github.silbaram.prism.api.traffic.application.port.out.LoadExperimentPort
+import io.github.silbaram.prism.api.traffic.application.port.out.RecordImpressionPort
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.common.rest.dto.qa.QaConversionRequest
 import io.github.silbaram.prism.common.rest.dto.qa.QaPreviewRequest
@@ -21,6 +22,8 @@ import org.springframework.boot.WebApplicationType
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.core.io.ClassPathResource
 import org.springframework.jdbc.datasource.init.ScriptUtils
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
@@ -314,6 +317,7 @@ class MySqlMetricIntegrityTest {
                     val goals = conversions.countConversionsByVariant("checkout", "purchase").associate { it[0] to it[1] }
                     assertEquals(mapOf("A" to 3L, "a" to 1L, "A " to 1L), goals)
                     verifyAdvancedAnalysis(context)
+                    verifyConcurrentEnrollment(context)
                     verifyScale(context)
                     verifyEventIngestion(context.getBean(EventIngestionService::class.java), impressions, conversions)
                     verifyOccurrenceOrder(context.getBean(EventIngestionService::class.java), lookup, impressions,
@@ -327,12 +331,22 @@ class MySqlMetricIntegrityTest {
                     }
                     val writer = context.getBean(DirectExposureWriter::class.java)
                     assertEquals(List(3) { EventStatus.ACCEPTED }, writer.write(events)?.map { it.status })
-                    val planned = events.map { it.copy(eventId = UUID.randomUUID().toString(), experimentKey = "native-analysis") }
+                    val contexts = listOf(
+                        ExposureAnalysisContext(mapOf("device" to "Mobile", "ignored" to "x"), 12.5, "2026-09-12T00:00:00Z"),
+                        ExposureAnalysisContext(mapOf("device" to "MOBILE"), 42.0, "2026-09-12T00:00:00.000001Z"),
+                        null
+                    )
+                    val planned = events.mapIndexed { i, event ->
+                        event.copy(eventId = UUID.randomUUID().toString(), experimentKey = "native-analysis", analysis = contexts[i])
+                    }
                     assertEquals(List(3) { EventStatus.ACCEPTED }, writer.write(planned)?.map { it.status })
                     val batchRows = context.getBean(AnalysisObservationRepository::class.java).findAll()
                         .filter { row -> planned.any { it.userId == row.userId } }
                     assertEquals(3, batchRows.size)
+                    assertEquals(List(3) { EventStatus.DUPLICATE }, writer.write(planned)?.map { it.status })
                     for (row in batchRows) {
+                        assertEquals(if (row.userId == "Batch") """{"device":"Mobile"}""" else "{}", row.segmentsJson)
+                        assertEquals(if (row.userId == "Batch") 12.5 else null, row.baselineValue)
                         assertEquals(scheduleStart, row.exposedAt)
                         assertEquals(scheduleStart.plusHours(1), row.outcomeEndsAt)
                         assertEquals(scheduleStart.plusHours(2), row.maturesAt)
@@ -506,6 +520,50 @@ class MySqlMetricIntegrityTest {
         assertEquals(0, first.kind); assertEquals(at, first.timestamp)
         val second = journeys.logs("native-journey", "Case ", "A ", at, at.plusDays(1), first.timestamp, first.kind, first.id, 1).single()
         assertEquals(1, second.kind); assertEquals(at, second.timestamp); assertEquals(1, second.attribution)
+    }
+
+    private fun verifyConcurrentEnrollment(context: org.springframework.context.ConfigurableApplicationContext) {
+        val definition = requireNotNull(context.getBean(LoadExperimentPort::class.java).loadExperiment("native-analysis"))
+        val recorder = context.getBean(RecordImpressionPort::class.java)
+        val impressions = context.getBean(ImpressionLogRepository::class.java)
+        val observations = context.getBean(AnalysisObservationRepository::class.java)
+        val workers = 6
+        val dataSource = context.getBean(javax.sql.DataSource::class.java) as com.zaxxer.hikari.HikariDataSource
+        val previousMaximum = dataSource.maximumPoolSize
+        val transaction = TransactionTemplate(context.getBean(PlatformTransactionManager::class.java))
+        val start = CyclicBarrier(workers)
+        val pool = Executors.newFixedThreadPool(workers)
+        try {
+            dataSource.maximumPoolSize = workers
+            // The fixture starts with a one-connection pool. Grow it before all workers wait at the barrier.
+            val warmup = mutableListOf<Connection>()
+            try {
+                repeat(workers) { warmup.add(dataSource.connection) }
+            } finally {
+                warmup.forEach { it.close() }
+            }
+            val jobs = List(workers) {
+                pool.submit<Long> {
+                    requireNotNull(transaction.execute {
+                        // Give every worker its own transaction before racing for the same missing row.
+                        start.await(10, TimeUnit.SECONDS)
+                        recorder.recordImpression(definition, "A", "simultaneous")
+                    })
+                }
+            }
+            val ids = jobs.map { it.get(20, TimeUnit.SECONDS) }
+            val visits = impressions.findAllById(ids)
+            assertEquals(workers, visits.size)
+            val row = observations.findAll().single { it.userId == "simultaneous" }
+            assertNull(row.invalidReason)
+            assertEquals(visits.minOf { it.timestamp }, row.exposedAt)
+            assertEquals(row.exposedAt, visits.single { it.id == row.exposureId }.timestamp)
+            recorder.recordImpression(definition, "B", "simultaneous")
+            assertEquals("MULTIPLE_VARIANTS", observations.findById(row.id).orElseThrow().invalidReason)
+        } finally {
+            pool.shutdownNow()
+            dataSource.maximumPoolSize = previousMaximum
+        }
     }
 
     private fun verifyAdvancedAnalysis(context: org.springframework.context.ConfigurableApplicationContext) {

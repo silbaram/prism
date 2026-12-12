@@ -6,6 +6,8 @@ import io.github.silbaram.prism.common.rest.dto.event.ClientEvent
 import io.github.silbaram.prism.common.rest.dto.event.EventResult
 import io.github.silbaram.prism.common.rest.dto.event.EventStatus
 import io.github.silbaram.prism.core.model.AnalysisWindow
+import io.github.silbaram.prism.infrastructure.analysis.AnalysisMetadataPolicy
+import io.github.silbaram.prism.infrastructure.analysis.ObservationWriter
 import io.github.silbaram.prism.infrastructure.analysis.newObservation
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.EventReceiptRepository
 import org.springframework.jdbc.core.JdbcTemplate
@@ -19,27 +21,41 @@ import java.time.ZoneOffset
 
 /** Validated DIRECT exposures. A conflicting first observation rolls back the entire batch. */
 @Component
-class DirectExposureWriter(private val jdbc: JdbcTemplate, private val receipts: EventReceiptRepository) {
+class DirectExposureWriter(
+    private val jdbc: JdbcTemplate,
+    private val receipts: EventReceiptRepository,
+    private val observations: ObservationWriter
+) {
     companion object {
         const val MAX_BATCH_SIZE = 100
     }
+
+    private data class Plan(val window: AnalysisWindow, val metadata: AnalysisMetadataPolicy?)
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     fun write(events: List<ClientEvent>): List<EventResult>? {
         require(events.size in 2..MAX_BATCH_SIZE && events.all { it.type == "exposure" })
         val keys = events.map { it.experimentKey }.distinct()
+        val withMetadata = events.any { it.analysis != null }
+        val extraColumns = if (withMetadata) ", a.segments_json, a.baseline_cutoff" else ""
         // Buffered events can arrive after an experiment ends. Match the single-event lookup.
         val experiments = jdbc.query(
-            """SELECT e.experiment_key, $WINDOW_COLUMNS FROM experiments e
+            """SELECT e.experiment_key, $WINDOW_COLUMNS$extraColumns FROM experiments e
                LEFT JOIN analysis_plans a ON a.experiment_id = e.id
                WHERE e.experiment_key IN (${keys.joinToString { "?" }})""",
-            { rs, _ -> rs.getString("experiment_key") to rs.analysisWindow() }, *keys.toTypedArray()
+            { rs, _ ->
+                rs.getString("experiment_key") to rs.analysisWindow()?.let { window ->
+                    val metadata = if (withMetadata) AnalysisMetadataPolicy(rs.getString("segments_json"),
+                        rs.getTimestamp("baseline_cutoff")?.toInstant()?.let { LocalDateTime.ofInstant(it, ZoneOffset.UTC) })
+                    else null
+                    Plan(window, metadata)
+                }
+            }, *keys.toTypedArray()
         ).toMap()
         if (!experiments.keys.containsAll(keys)) return null
-        // Segment validation, baseline cutoffs and repeated identities use the single-event path.
+        // Repeated identities need the single-event ordering and conflict checks.
         val planned = events.filter { experiments[it.experimentKey] != null }
-        if (planned.any { it.analysis != null } ||
-            planned.distinctBy { it.experimentKey to it.userId }.size != planned.size) return null
+        if (planned.distinctBy { it.experimentKey to it.userId }.size != planned.size) return null
 
         val previous = receipts.findAllById(events.map { it.eventId }).associate { it.eventId to it.payloadHash }
         val fresh = events.filterNot { it.eventId in previous }
@@ -63,27 +79,24 @@ class DirectExposureWriter(private val jdbc: JdbcTemplate, private val receipts:
         }
     }
 
-    private fun enroll(events: List<ClientEvent>, experiments: Map<String, AnalysisWindow?>) {
+    private fun enroll(events: List<ClientEvent>, experiments: Map<String, Plan?>) {
+        val contexts = events.mapNotNull { event -> event.analysis?.let { event.eventId to it } }.toMap()
         // Use the database's generated IDs and exact stored timestamps, including sub-microsecond inputs.
         val rows = jdbc.query(
-            """SELECT id,experiment_key,user_id,variant,timestamp FROM log_impression
+            """SELECT id,event_id,experiment_key,user_id,variant,timestamp FROM log_impression
                WHERE event_id IN (${events.joinToString { "?" }})""",
             { rs, _ ->
-                val window = requireNotNull(experiments[rs.getString("experiment_key")])
-                window.newObservation(rs.getLong("id"), rs.getString("user_id"), rs.getString("variant"),
+                val plan = requireNotNull(experiments[rs.getString("experiment_key")])
+                val row = plan.window.newObservation(rs.getLong("id"), rs.getString("user_id"), rs.getString("variant"),
                     LocalDateTime.ofInstant(rs.getTimestamp("timestamp").toInstant(), ZoneOffset.UTC))
+                contexts[rs.getString("event_id")]?.let { context ->
+                    requireNotNull(plan.metadata).applyTo(row, context.segments, context.baselineValue,
+                        context.baselineMeasuredAt?.let { LocalDateTime.ofInstant(Instant.parse(it), ZoneOffset.UTC) })
+                }
+                row
             }, *events.map { it.eventId }.toTypedArray())
         check(rows.size == events.size)
         // Never overwrite an earlier observation. The unique key detects concurrent and previous visits.
-        jdbc.update("""INSERT INTO analysis_observations
-            (id,experiment_id,user_id,variant,exposure_id,exposed_at,outcome_ends_at,matures_at,
-             segments_json,invalid_reason,finalization_attempts) VALUES """ +
-            rows.joinToString { "(?,?,?,?,?,?,?,?,?,?,0)" },
-            *rows.flatMap { row ->
-                listOf<Any?>(row.id, row.experimentId, row.userId, row.variant, row.exposureId,
-                    Timestamp.from(row.exposedAt.toInstant(ZoneOffset.UTC)),
-                    Timestamp.from(row.outcomeEndsAt.toInstant(ZoneOffset.UTC)),
-                    Timestamp.from(row.maturesAt.toInstant(ZoneOffset.UTC)), row.segmentsJson, row.invalidReason)
-            }.toTypedArray())
+        observations.insertNew(rows)
     }
 }
