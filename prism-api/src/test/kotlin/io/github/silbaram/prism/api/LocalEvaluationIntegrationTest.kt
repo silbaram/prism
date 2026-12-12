@@ -33,6 +33,8 @@ class LocalEvaluationIntegrationTest {
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean lateinit var experiments: ExperimentRepository
     @Autowired lateinit var features: FeatureDefinitionRepository
     @Autowired lateinit var impressions: ImpressionLogRepository
+    @Autowired lateinit var plans: AnalysisPlanRepository
+    @Autowired lateinit var observations: AnalysisObservationRepository
     @Autowired lateinit var conversions: ConversionLogRepository
     @Autowired lateinit var pageViews: PageViewRepository
     @Autowired lateinit var changes: ExperimentChangeRepository
@@ -48,6 +50,7 @@ class LocalEvaluationIntegrationTest {
     @BeforeEach
     fun setup() {
         http = HttpClient.newHttpClient()
+        observations.deleteAll(); plans.deleteAll()
         pageViews.deleteAll()
         conversions.deleteAll(); impressions.deleteAll(); receipts.deleteAll(); experiments.deleteAll()
         experiments.save(ExperimentEntity(key = "checkout", description = "", goalEventName = "purchase", status = ExperimentStatus.ACTIVE).apply {
@@ -78,6 +81,35 @@ class LocalEvaluationIntegrationTest {
     private fun conversion(exposure: ClientEvent) = ClientEvent(UUID.randomUUID().toString(), "conversion",
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
+
+    @Test fun `planned batches preserve first exposure and individual metadata across duplicate and conflicting visits`() {
+        val start = LocalDateTime.of(2026, 8, 1, 0, 0)
+        val id = experiments.findByKey("checkout")!!.id!!
+        plans.saveAndFlush(AnalysisPlanEntity(id, "Z", 24, 2, """{"device":["mobile"]}""", createdAt = start))
+        fun visit(user: String, hour: Long, arm: String = "A") =
+            exposure(user, arm).copy(timestamp = start.plusHours(hour).toInstant(ZoneOffset.UTC).toString())
+        fun submit(vararg events: ClientEvent) {
+            assertTrue(post(events.toList()).results.all { it.status == EventStatus.ACCEPTED })
+        }
+        val first = visit("u", 2)
+        val prior = visit("early", -1)
+        submit(first, prior)
+        assertTrue(post(listOf(first, prior)).results.all { it.status == EventStatus.DUPLICATE })
+        assertEquals("EXPOSURE_BEFORE_PLAN", observations.findAll().single { it.userId == "early" }.invalidReason)
+        // A repeated user forces the entire fresh insert to roll back and take the per-event path.
+        submit(visit("u", 3), visit("second", 4))
+        submit(visit("u", 1).copy(analysis = ExposureAnalysisContext(mapOf("device" to "mobile"))), visit("third", 5))
+        submit(visit("second", 6, "Z"), visit("fourth", 7))
+        val rows = observations.findAll().associateBy { it.userId }
+        val original = rows.getValue("u")
+        assertEquals(start.plusHours(1), original.exposedAt)
+        assertEquals(start.plusHours(27), original.maturesAt)
+        assertEquals("""{"device":"mobile"}""", original.segmentsJson)
+        assertEquals("MULTIPLE_VARIANTS", rows.getValue("second").invalidReason)
+        assertEquals(5, rows.size)
+        assertEquals(8L, receipts.count())
+        assertEquals(8L, impressions.count())
+    }
 
     @Test fun `direct batches preserve response order and exact replay semantics across the hundred row boundary`() {
         val events = List(103) { exposure("visitor-$it") }

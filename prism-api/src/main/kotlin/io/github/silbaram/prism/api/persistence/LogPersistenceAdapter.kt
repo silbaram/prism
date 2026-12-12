@@ -12,6 +12,9 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.Impres
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.EventReceiptRepository
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 
 @Component
 @Transactional
@@ -41,9 +44,8 @@ class LogPersistenceAdapter(
     // Synchronous persistence: an assignment response is sent only after its exposure commits.
     override fun recordImpression(definition: AssignmentDefinition, variantName: String, userId: String): Long {
         val recorded = impressions.save(ImpressionLogEntity(experimentKey = definition.experiment.key,
-            variant = variantName, userId = userId))
-        // Plans are locked before a draft becomes active.
-        if (definition.hasAnalysisPlan) analysis.exposure(recorded)
+            variant = variantName, userId = userId, timestamp = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)))
+        definition.window?.let { analysis.remoteExposure(recorded, it) }
         return requireNotNull(recorded.id)
     }
 

@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.infrastructure.analysis
 
 import com.fasterxml.jackson.module.kotlin.*
+import io.github.silbaram.prism.core.model.AnalysisWindow
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import jakarta.persistence.EntityManager
@@ -10,14 +11,23 @@ import org.springframework.transaction.annotation.Transactional
 import java.security.MessageDigest
 import java.time.LocalDateTime
 
+private fun identity(experimentId: Long, userId: String) = MessageDigest.getInstance("SHA-256")
+    .digest("$experimentId:$userId".toByteArray()).let(java.util.HexFormat.of()::formatHex)
+
+fun AnalysisWindow.newObservation(
+    exposureId: Long, user: String, variant: String, time: LocalDateTime,
+    id: String = identity(experimentId, user)
+): AnalysisObservationEntity {
+    val end = outcomeEnd(time)
+    return AnalysisObservationEntity(id, experimentId, user, variant,
+        exposureId, time, end, maturity(end), invalidReason = if (time < createdAt) "EXPOSURE_BEFORE_PLAN" else null)
+}
+
 /** Runs in the event transaction: metadata and exposure must commit or roll back together. */
 @Service @Transactional(propagation = Propagation.MANDATORY)
 class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val observations: AnalysisObservationRepository,
                        private val experiments: ExperimentRepository, private val entityManager: EntityManager) {
     private val mapper = jacksonObjectMapper()
-    private fun identity(experimentId: Long, userId: String) = MessageDigest.getInstance("SHA-256")
-        .digest("$experimentId:$userId".toByteArray()).let(java.util.HexFormat.of()::formatHex)
-
     fun exposure(exposure: ImpressionLogEntity, segments: Map<String, String> = emptyMap(), baseline: Double? = null,
                  baselineMeasuredAt: LocalDateTime? = null,
                  knownExperiment: ExperimentEntity? = null) {
@@ -27,27 +37,39 @@ class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val ob
         // JDBC/database precision can differ from the nanosecond input still held by JPA.
         // Compare exactly the timestamp used by persisted outcome queries (DIRECT and REMOTE).
         entityManager.refresh(exposure)
-        val id = identity(plan.experimentId, exposure.userId)
+        val window = AnalysisWindow(plan.experimentId, plan.outcomeHours, plan.latenessHours, plan.createdAt)
+        enroll(exposure, window) { row ->
+            if (segments.isNotEmpty()) {
+                val allowed = mapper.readValue<Map<String, List<String>>>(plan.segmentsJson)
+                row.segmentsJson = mapper.writeValueAsString(segments.filter { (key, value) -> value in allowed[key].orEmpty() })
+            }
+            row.baselineValue = baseline?.takeIf { baselineMeasuredAt != null && plan.baselineCutoff != null &&
+                baselineMeasuredAt <= plan.baselineCutoff && baselineMeasuredAt < exposure.timestamp }
+        }
+    }
+
+    // HTTP assignments have no segment or baseline metadata. Their timestamp is already at DB precision.
+    fun remoteExposure(exposure: ImpressionLogEntity, window: AnalysisWindow) = enroll(exposure, window) {}
+
+    private inline fun enroll(exposure: ImpressionLogEntity, window: AnalysisWindow, metadata: (AnalysisObservationEntity) -> Unit) {
+        val id = identity(window.experimentId, exposure.userId)
         val existing = observations.lock(id)
         if (existing != null && existing.variant != exposure.variant) { existing.invalidReason = "MULTIPLE_VARIANTS"; return }
         if (existing != null && exposure.timestamp >= existing.exposedAt) return
         if (existing?.finalizedAt != null) { existing.invalidReason = "LATE_EARLIER_EXPOSURE"; return }
-        val allowed = mapper.readValue<Map<String, List<String>>>(plan.segmentsJson)
-        val selected = segments.filter { (key, value) -> value in allowed[key].orEmpty() }
-        val baselineValue = baseline?.takeIf { baselineMeasuredAt != null && plan.baselineCutoff != null &&
-            baselineMeasuredAt <= plan.baselineCutoff && baselineMeasuredAt < exposure.timestamp }
-        val end = exposure.timestamp.plusHours(plan.outcomeHours.toLong())
-        require(end.plusHours(plan.latenessHours.toLong()).toInstant(java.time.ZoneOffset.UTC).epochSecond <= Int.MAX_VALUE) { "Analysis observation window exceeds MySQL timestamp range" }
-        val row = existing ?: AnalysisObservationEntity(id, plan.experimentId, exposure.userId, exposure.variant,
-            exposure.id!!, exposure.timestamp, end, end.plusHours(plan.latenessHours.toLong()))
-        row.exposureId = exposure.id!!
-        row.exposedAt = exposure.timestamp
-        row.outcomeEndsAt = end
-        row.maturesAt = end.plusHours(plan.latenessHours.toLong())
-        row.segmentsJson = mapper.writeValueAsString(selected)
-        row.baselineValue = baselineValue
-        if (exposure.timestamp < plan.createdAt) row.invalidReason = "EXPOSURE_BEFORE_PLAN"
-        if (existing == null) entityManager.persist(row)
+        val first = window.newObservation(requireNotNull(exposure.id), exposure.userId, exposure.variant, exposure.timestamp, id)
+        metadata(first)
+        if (existing == null) {
+            entityManager.persist(first)
+        } else {
+            existing.exposureId = first.exposureId
+            existing.exposedAt = first.exposedAt
+            existing.outcomeEndsAt = first.outcomeEndsAt
+            existing.maturesAt = first.maturesAt
+            existing.segmentsJson = first.segmentsJson
+            existing.baselineValue = first.baselineValue
+            first.invalidReason?.let { existing.invalidReason = it }
+        }
     }
 
     fun conversion(conversion: ConversionLogEntity, refundTime: LocalDateTime? = null) {

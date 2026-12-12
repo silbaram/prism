@@ -202,7 +202,7 @@ class MySqlMetricIntegrityTest {
                         }
                         experiments.saveAndFlush(design)
                         val loaded = requireNotNull(loader.loadExperiment(design.key))
-                        assertFalse(loaded.hasAnalysisPlan)
+                        assertNull(loaded.window)
                         assertNull(loader.loadExperiment(design.key.uppercase()))
                         assertEquals(auditTime, loaded.experiment.startsAt)
                         assertEquals(auditTime.plusSeconds(3600), loaded.experiment.endsAt)
@@ -327,7 +327,17 @@ class MySqlMetricIntegrityTest {
                     }
                     val writer = context.getBean(DirectExposureWriter::class.java)
                     assertEquals(List(3) { EventStatus.ACCEPTED }, writer.write(events)?.map { it.status })
-                    assertNull(writer.write(events.map { it.copy(experimentKey = "native-analysis") }))
+                    val planned = events.map { it.copy(eventId = UUID.randomUUID().toString(), experimentKey = "native-analysis") }
+                    assertEquals(List(3) { EventStatus.ACCEPTED }, writer.write(planned)?.map { it.status })
+                    val batchRows = context.getBean(AnalysisObservationRepository::class.java).findAll()
+                        .filter { row -> planned.any { it.userId == row.userId } }
+                    assertEquals(3, batchRows.size)
+                    for (row in batchRows) {
+                        assertEquals(scheduleStart, row.exposedAt)
+                        assertEquals(scheduleStart.plusHours(1), row.outcomeEndsAt)
+                        assertEquals(scheduleStart.plusHours(2), row.maturesAt)
+                        assertNull(row.invalidReason)
+                    }
                     assertTrue(ingestion.ingest(events).results.all { it.status == EventStatus.DUPLICATE })
                     for (event in events) {
                         val stored = requireNotNull(impressions.findByEventId(event.eventId))
