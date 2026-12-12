@@ -8,10 +8,10 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -19,33 +19,7 @@ import urllib.request
 import zipfile
 
 
-def ports(count):
-    with contextlib.ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
-        for sock in sockets:
-            sock.bind(("127.0.0.1", 0))
-        return [sock.getsockname()[1] for sock in sockets]
-
-
-def wait_for(check, description, timeout=120):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            if check():
-                return
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            pass
-        time.sleep(1)
-    raise RuntimeError(f"Timed out waiting for {description}")
-
-
-def stop(process):
-    process.terminate()
-    try:
-        process.wait(timeout=25)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
+from quickstart import ports, stop, wait_for
 
 
 def verify(directory, stack, options, report, started):
@@ -120,7 +94,7 @@ def verify(directory, stack, options, report, started):
     # BCrypt fixture for prism-test-password, used only on this disposable loopback installation.
     admin_settings = dict(PRISM_ADMIN_USERNAME="admin", SERVER_SERVLET_SESSION_COOKIE_SECURE="false",
                           PRISM_ADMIN_PASSWORD_HASH="$2b$04$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS")
-    if options.measure == "analysis":
+    if options.measure in ("analysis", "mixed"):
         admin_settings["PRISM_ANALYSIS_FINALIZATION_INTERVAL_MS"] = "1000"
     admin, admin_process = start("admin", admin_port, **admin_settings)
 
@@ -167,9 +141,12 @@ def verify(directory, stack, options, report, started):
     status, listing = submit("/admin/experiments", "/admin/experiments/new", fields)
     assert status == 200 and "release-check" in listing
     detail = re.search(r'href="(/admin/experiments/\d+)(?:\?[^"]*)?">release-check</a>', listing).group(1)
-    edit = http(admin + detail + "/edit", client=session)[1]
-    version = re.search(r'name="editVersion"[^>]*value="(\d+)"', edit).group(1)
-    assert submit(detail, detail + "/edit", dict(fields, status="ACTIVE", editVersion=version))[0] == 200
+    if options.measure == "mixed":
+        assert submit(detail + "/analysis/plan", detail + "/analysis", {"controlVariant": "A"})[0] == 200
+    preflight = http(admin + detail + "/preflight", client=session)[1]
+    version = re.search(r'name="editVersion"[^>]*value="(\d+)"', preflight).group(1)
+    assert submit(detail + "/start", detail + "/preflight", dict(reviewed="true", editVersion=version))[0] == 200
+    assert sql("SELECT status FROM experiments WHERE experiment_key='release-check'").strip() == "ACTIVE"
 
     def event(path, payload):
         status, body = http(api + path, json.dumps(payload).encode(),
@@ -180,8 +157,10 @@ def verify(directory, stack, options, report, started):
         return result
 
     def measure_http(name, warmup):
-        from release_measurements import peak_traffic
-        stages = peak_traffic(event, sql, options.rates, options.seconds, warmup=warmup, metric=metric)
+        from release_measurements import http_probe, peak_traffic
+        report["http_generator"] = "ssh" if options.load_host else "local_process"
+        stages = peak_traffic(event, sql, options.rates, options.seconds, warmup=warmup,
+                              probe=http_probe(api_port, key, options.load_host), metric=metric)
         report[name] = stages
         report["all_scheduled_verified"] = all(
             stage["direct_db_matches"] and stage["scheduled"] == stage["completed"] for stage in stages)
@@ -194,6 +173,33 @@ def verify(directory, stack, options, report, started):
         assert all(r["direct_db_matches"] for r in stages), "Database counts differ from client outcomes"
         assert all(not r["errors"] for r in stages), "HTTP request errors recorded"
 
+    if options.measure == "mixed":
+        from release_measurements import local_peak, measure_analysis, prepare_sdk
+        lib = prepare_sdk(directory)
+        # Start on the same installation only after SDK ingestion and scheduler work are both real.
+        seconds = len(options.rates) * options.seconds + 20
+        ready = threading.Event()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sdk = pool.submit(local_peak, lib, api, key, sql, options.sdk_rate, seconds, True)
+            wait_for(lambda: sdk.done() or sql("SELECT 1 FROM log_impression WHERE user_id LIKE 'sdk-durable-%' LIMIT 1").strip(), "SDK delivery", 30)
+            if sdk.done():
+                sdk.result()
+                raise RuntimeError("SDK traffic ended before the HTTP probe")
+            analysis = pool.submit(measure_analysis, sql, ready=ready)
+            wait_for(lambda: ready.is_set() or analysis.done(), "matured observations", 30)
+            if analysis.done():
+                analysis.result()
+                raise RuntimeError("No overlapping analysis work")
+            measure_http("http", warmup=0)
+            report["analysis"] = analysis.result()
+            local = report["persistent_peak"] = sdk.result()
+        assert local["db_matches_admitted"] and local["assigned"] == local["attempted"]
+        assert local["purchases"] == (local["attempted"] + 4) // 5
+        assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"]
+        assert not any(local[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
+        from release_measurements import verify_mixed_observations
+        report["enrollment"] = verify_mixed_observations(sql, report["http"], local["assigned"])
+        return
     if options.measure == "http":
         measure_http("http", warmup=0)
         return
@@ -252,7 +258,7 @@ def verify(directory, stack, options, report, started):
     if not options.measure:
         return
 
-    from release_measurements import attribution_digest, local_peak, prepare_sdk, readiness_alerts, sdk_redeploy
+    from release_measurements import attribution_digest, local_peak, prepare_sdk, readiness_alerts, sdk_redeploy, snapshot_digest
 
     if options.measure == "endurance":
         # Cross the default 100,000 identity limit with a persistent LOCAL client.
@@ -277,6 +283,19 @@ def verify(directory, stack, options, report, started):
     if options.measure not in ("recovery", "all"):
         return
 
+    history = None
+    if options.recovery_users:
+        from release_measurements import check_history, seed_recovery
+        history = seed_recovery(sql, options.recovery_users)
+        check_history(sql, history)
+        print("Recovery fixture", json.dumps(history), flush=True)
+
+    def dump(output, **target):
+        compose("exec", "-T", "mysql", "sh", "-ec",
+                'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump -u prism --single-transaction '
+                '--no-tablespaces --set-gtid-purged=OFF --skip-comments --order-by-primary prism',
+                stdout=output, **target)
+
     monitor_port, replacement_port = ports(2)
     replacement = dict(instance=project + "-recovery", port=replacement_port)
     stack.callback(compose, "down", "--volumes", **replacement)
@@ -284,10 +303,12 @@ def verify(directory, stack, options, report, started):
         wait_for(healthy, "independent monitor to observe both healthy services")
         snapshot = attribution_digest(sql)
         before_backup = time.monotonic()
-        compose("exec", "-T", "mysql", "sh", "-ec",
-                'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump -u prism --single-transaction '
-                '--no-tablespaces --set-gtid-purged=OFF prism', stdout=backup)
+        dump(backup)
         backup_finished = time.monotonic()
+        backup_bytes = backup.tell()
+        backup.seek(0)
+        dump_hash = hashlib.file_digest(backup, "sha256").hexdigest()
+        snapshot_hash = snapshot_digest(backup)
         marker = {"experimentKey": "release-check", "userId": "post-backup-marker"}
         event("/v1/assign", marker)
         outage = time.monotonic()
@@ -301,6 +322,13 @@ def verify(directory, stack, options, report, started):
         backup.seek(0)
         compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "prism", stdin=backup, **replacement)
         restore_end = time.monotonic()
+        # Check all tables before either service starts writing to the restored instance.
+        with tempfile.TemporaryFile() as restored_dump:
+            dump(restored_dump, **replacement)
+            assert snapshot_digest(restored_dump) == snapshot_hash, "Restored schema or data differs"
+        if history:
+            check_history(lambda query: sql(query, **replacement), history)
+        verified = time.monotonic()
         env["SPRING_DATASOURCE_URL"] = env["SPRING_DATASOURCE_URL"].replace(f":{db_port}/", f":{replacement_port}/")
         start("api", api_port, **api_settings)
         start("admin", admin_port, **admin_settings)
@@ -313,7 +341,10 @@ def verify(directory, stack, options, report, started):
         assert "release-check" in home
         business_ready = time.monotonic()
         wait_for(lambda: all((s, "RESOLVED") in received for s in services), "both recovery notifications", 90)
-        report["recovery"] = dict(backup_seconds=round(backup_finished-before_backup, 2),
+        report["recovery"] = dict(backup_bytes=backup_bytes, dump_sha256=dump_hash, history=history,
+                                  verified_snapshot_sha256=snapshot_hash,
+                                  verification_seconds=round(verified-restore_end, 2),
+                                  backup_seconds=round(backup_finished-before_backup, 2),
                                   backup_age_at_outage_seconds=round(outage-before_backup, 2),
                                   fresh_db_and_import_seconds=round(restore_end-restore_start, 2),
                                   outage_to_business_seconds=round(business_ready-outage, 2),
@@ -325,21 +356,31 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
     parser.add_argument("--product", action="store_true", help="Check the operator journey using Playwright and Chromium")
-    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "analysis", "http", "peak", "sdk", "restart", "recovery", "endurance"),
+    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "analysis", "http", "mixed", "peak", "sdk", "restart", "recovery", "endurance"),
                         help="Run all operational drills or repeat one independently")
     parser.add_argument("--timings", action="store_true",
                         help="Collect API connection and MySQL statement timers before and after each HTTP stage")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
+    parser.add_argument("--load-host", help="Trusted SSH alias for the HTTP generator (requires Python 3.11+)")
+    parser.add_argument("--sdk-rate", type=int, default=120, help="Concurrent disk-backed LOCAL users per second in mixed mode")
     parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")
+    parser.add_argument("--recovery-users", type=int, default=0,
+                        help="Seed up to 1,000,000 historical users before the disaster recovery drill")
     parser.add_argument("--report", type=Path, help="Write measured results to this JSON file")
     options = parser.parse_args()
+    if not 0 <= options.recovery_users <= 1_000_000 or (
+            options.recovery_users and options.measure not in ("recovery", "all")):
+        parser.error("--recovery-users requires --measure recovery or all and 0–1,000,000 users")
     if not __debug__:
         parser.error("verification requires Python assertions")
-    if options.product and options.measure in ("analysis", "http"):
+    if options.product and options.measure in ("analysis", "http", "mixed"):
         parser.error("run the cold HTTP and analysis checks on a fresh installation without --product")
-    if options.timings and options.measure not in ("http", "peak", "all"):
-        parser.error("--timings requires --measure http, peak, or all")
-    if min(options.rates) <= 0 or options.seconds <= 0:
+    if options.load_host is not None and (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", options.load_host)
+                                          or options.measure not in ("http", "mixed", "peak", "all")):
+        parser.error("--load-host requires a trusted SSH alias and --measure http, mixed, peak, or all")
+    if options.timings and options.measure not in ("http", "mixed", "peak", "all"):
+        parser.error("--timings requires --measure http, mixed, peak, or all")
+    if min(options.rates) <= 0 or options.seconds <= 0 or options.sdk_rate <= 0:
         parser.error("rates must be positive integers and seconds must be positive")
     archive = options.archive.resolve(strict=True)
     report = {"archive": archive.name, "completed": False}

@@ -42,18 +42,29 @@ jobs:
           PRISM_TEST_MYSQL_PASSWORD: test-only
           PRISM_TEST_KAFKA_BOOTSTRAP: 127.0.0.1:9092
         run: ./gradlew --max-workers=2 -PprismVersion=1.0.0-ci.${{ github.run_number }} build :prism-api:mysqlTest :prism-api:kafkaTest prismDistribution
+      - name: Check release measurement helpers
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Check Admin JavaScript
         run: node --test prism-admin/src/test/js/*.test.cjs
       - name: Validate Linux service configuration
         run: systemd-analyze verify deploy/prism@.service
+      - name: Verify the disposable checkout from the ZIP
+        run: |
+          unzip -q build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip -d "$RUNNER_TEMP/prism-demo"
+          python3 "$RUNNER_TEMP/prism-demo/quickstart.py" --check
       - name: Verify packaged services with a fresh database
         if: ${{ inputs.operational_drill != true }}
         run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip
       - name: Measure the release candidate on an isolated installation
         if: ${{ inputs.operational_drill }}
-        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure --report build/distributions/measurements.json
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure --recovery-users 100000 --report build/distributions/measurements.json
+      - name: Check simultaneous HTTP, SDK and analysis work
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure mixed --timings --rates 75 75 150 150 --seconds 15 --report build/distributions/mixed.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ always() && inputs.operational_drill }}
         with:
           name: release-measurements
-          path: build/distributions/measurements.json
+          path: |
+            build/distributions/measurements.json
+            build/distributions/mixed.json

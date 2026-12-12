@@ -1,6 +1,4 @@
 """Operational release drills against the isolated installation created by verify-distribution."""
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,9 +6,12 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
+import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -55,7 +56,26 @@ def timer_deltas(before, after):
     return deltas
 
 
-def peak_traffic(event, sql, rates, seconds, *, warmup, metric=None):
+def http_probe(api_port, key, host=None):
+    script = ROOT / "scripts/http_probe.py"
+    command = [sys.executable, "-I", str(script)]
+    if host:
+        # Forward only the disposable API, never the DB, Admin, or a production URL.
+        forward = f"127.0.0.1:{api_port}:127.0.0.1:{api_port}"
+        command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                   "-o", "ExitOnForwardFailure=yes", "-o", "ForwardAgent=no", "-R", forward,
+                   "--", host, "python3 -I -c " + shlex.quote(script.read_text())]
+
+    def run(stage, rate, seconds):
+        # The ephemeral test key travels on stdin, outside command lines, logs and reports.
+        data = dict(api_port=api_port, key=key, stage=stage, rate=rate, seconds=seconds)
+        process = subprocess.run(command, input=json.dumps(data), text=True, stdout=subprocess.PIPE,
+                                 timeout=seconds + 60, check=True)
+        return json.loads(process.stdout)
+    return run
+
+
+def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
     results = []
     for i in range(warmup):
         event("/v1/assign", {"experimentKey": "release-check", "userId": f"warmup-{i}"})
@@ -64,43 +84,16 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, metric=None):
         if metric:
             initial_timers = traffic_timers(sql, metric)
         before = mysql_counters(sql)
-        slots = threading.BoundedSemaphore(32)
         scheduled = rate * seconds
-
-        def visit(i, due):
-            try:
-                identity = {"experimentKey": "release-check", "userId": prefix + str(i)}
-                sent = time.monotonic()
-                assignment = event("/v1/assign", identity)
-                variant = assignment["variant"]
-                received = time.monotonic()
-                assert assignment["userId"] == identity["userId"] and variant in ("A", "B")
-                if i % 5 == 0:
-                    event("/v1/conversions/exposure", dict(identity, eventName="purchase", variant=variant,
-                                                           impressionId=assignment["remoteImpressionId"]))
-                return (variant, (received - due) * 1000, i % 5 == 0, identity["userId"],
-                        assignment["remoteImpressionId"], (sent - due) * 1000, (received - sent) * 1000,
-                        (time.monotonic() - received) * 1000 if i % 5 == 0 else None, i)
-            finally:
-                slots.release()
-
-        futures = []
-        dropped_by_second = Counter()
-        start = time.monotonic()
-        with ThreadPoolExecutor(max_workers=32) as pool:
-            for i in range(scheduled):
-                due = start + i / rate
-                time.sleep(max(0, due - time.monotonic()))
-                if slots.acquire(blocking=False):
-                    futures.append(pool.submit(visit, i, due))
-                else:
-                    dropped_by_second[i // rate] += 1
-        elapsed = time.monotonic() - start
+        response = probe(stage, rate, seconds)
+        done, failures = response["done"], response["failures"]
+        elapsed = response["elapsed"]
+        dropped_by_second = response["dropped_by_second"]
+        dropped = sum(dropped_by_second.values())
+        assert len(done) + sum(failures.values()) + dropped == scheduled
         after = mysql_counters(sql)
         if metric:
             final_timers = traffic_timers(sql, metric)
-        failures = Counter(type(f.exception()).__name__ for f in futures if f.exception())
-        done = [f.result() for f in futures if not f.exception()]
         def percentile(p, column=1, samples=done):
             values = sorted(sample[column] for sample in samples if sample[column] is not None)
             return round(values[math.ceil(p * len(values)) - 1], 2) if values else None
@@ -119,7 +112,7 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, metric=None):
                       dispatch_p95_ms=percentile(.95, 5), request_p95_ms=percentile(.95, 6),
                       purchase_p95_ms=percentile(.95, 7), dropped_by_second=dict(dropped_by_second),
                       first_second_p95_ms=percentile(.95, samples=[r for r in done if r[-1] < rate]),
-                      successful_rps=round(len(done) / elapsed, 2), dropped=scheduled-len(futures),
+                      successful_rps=round(len(done) / elapsed, 2), dropped=dropped,
                       errors=dict(failures), error_percent=round(100 * errors / scheduled, 4),
                       p50_ms=percentile(.50), p95_ms=percentile(.95), p99_ms=percentile(.99),
                       direct_db_matches=sorted(observed) == sorted(expected), persisted=counts)
@@ -130,7 +123,7 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, metric=None):
     return results
 
 
-def measure_analysis(sql):
+def measure_analysis(sql, *, ready=None):
     """Publish all matured observations atomically. The real Admin scheduler completes them."""
     sql("""
         SET time_zone='+00:00';
@@ -140,36 +133,40 @@ def measure_analysis(sql):
             VALUES ('fixture-count','','purchase','ENDED',1),('fixture-net','','purchase','ENDED',1),
                    ('fixture-retention','','purchase','ENDED',1),('fixture-rate','','purchase','ENDED',1);
         INSERT INTO variants (experiment_id,name,weight)
-            SELECT id,v.name,50 FROM experiments CROSS JOIN (SELECT 'A' name UNION ALL SELECT 'B') v;
+            SELECT id,v.name,50 FROM experiments CROSS JOIN (SELECT 'A' name UNION ALL SELECT 'B') v
+             WHERE experiment_key LIKE 'fixture-%';
         INSERT INTO analysis_plans (experiment_id,control_variant,outcome_hours,lateness_hours,segments_json,
                                     cuped_enabled,created_at,primary_metric,revenue_currency)
             SELECT id,'A',IF(experiment_key='fixture-net',168,48),1,'{}',0,@start - INTERVAL 1 DAY,
                    CASE experiment_key WHEN 'fixture-net' THEN 'NET_REVENUE_PER_USER'
                    WHEN 'fixture-retention' THEN 'RETENTION_D1' WHEN 'fixture-count' THEN 'EVENTS_PER_USER'
                    ELSE 'CONVERSION_RATE' END,IF(experiment_key='fixture-net','USD',NULL)
-              FROM experiments;
+              FROM experiments WHERE experiment_key LIKE 'fixture-%';
         INSERT INTO log_impression (experiment_key,variant,user_id,timestamp)
             WITH RECURSIVE numbers(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM numbers WHERE n<49)
             SELECT e.experiment_key,IF(b.n%2=0,'A','B'),CONCAT('bench-',a.n*50+b.n),@start
-              FROM experiments e CROSS JOIN numbers a CROSS JOIN numbers b;
+              FROM experiments e CROSS JOIN numbers a CROSS JOIN numbers b WHERE e.experiment_key LIKE 'fixture-%';
         INSERT INTO log_conversion (experiment_key,variant,user_id,impression_id,event_name,timestamp,amount_minor,currency)
             SELECT i.experiment_key,i.variant,i.user_id,i.id,'purchase',@start + INTERVAL h.n HOUR,1500,'USD'
               FROM log_impression i CROSS JOIN (SELECT 1 n UNION ALL SELECT 25 UNION ALL SELECT 26) h
-             WHERE CAST(SUBSTRING(i.user_id,7) AS UNSIGNED)%5=0;
+             WHERE i.experiment_key LIKE 'fixture-%' AND CAST(SUBSTRING(i.user_id,7) AS UNSIGNED)%5=0;
         INSERT INTO revenue_refund(event_id,purchase_id,amount_minor,occurred_at)
-            SELECT UUID(),id,200,@start + INTERVAL 2 HOUR FROM log_conversion WHERE timestamp=@start + INTERVAL 1 HOUR;
+            SELECT UUID(),id,200,@start + INTERVAL 2 HOUR FROM log_conversion
+             WHERE experiment_key LIKE 'fixture-%' AND timestamp=@start + INTERVAL 1 HOUR;
         INSERT INTO analysis_observations (id,experiment_id,user_id,variant,exposure_id,exposed_at,outcome_ends_at,
                                            matures_at,segments_json)
             SELECT SHA2(CONCAT(e.id,':',i.user_id),256),e.id,i.user_id,i.variant,i.id,@start,
                    TIMESTAMPADD(HOUR,a.outcome_hours,@start),TIMESTAMPADD(HOUR,a.outcome_hours+1,@start),'{}'
               FROM log_impression i JOIN experiments e ON e.experiment_key=i.experiment_key
-              JOIN analysis_plans a ON a.experiment_id=e.id;
+              JOIN analysis_plans a ON a.experiment_id=e.id WHERE e.experiment_key LIKE 'fixture-%';
         COMMIT;
     """)
     started = time.monotonic()
+    if ready is not None:
+        ready.set()
     remaining = 10000
     while remaining:
-        remaining = int(sql("SELECT COUNT(*) FROM analysis_observations WHERE finalized_at IS NULL"))
+        remaining = int(sql("SELECT COUNT(*) FROM analysis_observations WHERE finalized_at IS NULL AND user_id LIKE 'bench-%'"))
         if not remaining:
             break
         if time.monotonic() - started > 240:
@@ -181,12 +178,27 @@ def measure_analysis(sql):
             IF(CAST(SUBSTRING(o.user_id,7) AS UNSIGNED)%5=0,
                CASE p.primary_metric WHEN 'RETENTION_D1' THEN 1 WHEN 'NET_REVENUE_PER_USER' THEN 4300 ELSE 3 END,0))
         FROM analysis_observations o JOIN analysis_plans p ON o.experiment_id=p.experiment_id
-        GROUP BY p.primary_metric""").splitlines()
+        WHERE o.user_id LIKE 'bench-%' GROUP BY p.primary_metric""").splitlines()
     assert len(checks) == 4 and all(row.endswith("\t2500\t0") for row in checks), checks
     result = dict(observations=10000, seconds=round(seconds, 2), users_per_second=round(10000/seconds, 1),
                   interval_ms=1000, per_metric=2500, mismatches=0)
     print("Analysis", json.dumps(result), flush=True)
     return result
+
+
+def verify_mixed_observations(sql, stages, sdk_users):
+    enrolled, mismatches, lag_ms = map(int, sql("""
+        SELECT COUNT(*), SUM(o.id IS NULL OR o.user_id<>i.user_id OR o.variant<>i.variant
+            OR o.exposed_at<>i.timestamp OR o.invalid_reason IS NOT NULL OR o.finalized_at IS NOT NULL),
+            TIMESTAMPDIFF(MICROSECOND, MAX(IF(i.user_id LIKE 'peak-%',i.timestamp,NULL)),
+                MAX(IF(i.user_id LIKE 'sdk-durable-%',i.timestamp,NULL))) DIV 1000
+        FROM log_impression i JOIN experiments e ON e.experiment_key=i.experiment_key
+        LEFT JOIN analysis_observations o ON o.experiment_id=e.id AND o.exposure_id=i.id
+        WHERE e.experiment_key='release-check'
+    """).split())
+    assert enrolled == sdk_users + sum(stage["completed"] for stage in stages) and not mismatches
+    assert lag_ms >= 0, "SDK input ended before HTTP traffic finished"
+    return dict(enrolled=enrolled, mismatches=mismatches, sdk_tail_ms=lag_ms)
 
 
 def prepare_sdk(directory):
@@ -317,3 +329,73 @@ def attribution_digest(sql):
                          COALESCE(c.event_name,'') FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
                   WHERE i.experiment_key='release-check' ORDER BY i.id,c.id""")
     return {"joined_rows": len(rows.splitlines()), "sha256": hashlib.sha256(rows.encode()).hexdigest()}
+
+
+def snapshot_digest(stream):
+    # SHOW CREATE TABLE can make an inherited charset explicit after import. A named utf8mb4
+    # collation already implies utf8mb4. Do not rewrite SQL data, keys, defaults or other collations.
+    implicit = re.compile(rb"^(  `[a-z0-9_]+` (?:varchar\(\d+\)|text|longtext)) CHARACTER SET utf8mb4 "
+                          rb"(?=COLLATE utf8mb4_0900_bin\b)")
+    digest = hashlib.sha256()
+    stream.seek(0)
+    for line in stream:
+        if line.startswith(b"  `"):
+            line = implicit.sub(rb"\1 ", line, count=1)
+        digest.update(line)
+    return digest.hexdigest()
+
+
+def seed_recovery(sql, users):
+    """Create deterministic, already finalized history outside the live release-check experiment."""
+    if not 1 <= users <= 1_000_000:
+        raise ValueError("Expected 1 to 1,000,000 synthetic users")
+    sql(f"""
+        SET time_zone='+00:00';
+        SET @start=UTC_TIMESTAMP(6) - INTERVAL 30 DAY;
+        START TRANSACTION;
+        INSERT INTO experiments (experiment_key,description,goal_event_name,status,configuration_locked)
+            VALUES ('recovery-history','Synthetic history','purchase','ENDED',1);
+        SET @e=LAST_INSERT_ID();
+        INSERT INTO variants(experiment_id,name,weight) VALUES (@e,'A',50),(@e,'B',50);
+        INSERT INTO analysis_plans(experiment_id,control_variant,outcome_hours,lateness_hours,segments_json,
+                                    cuped_enabled,created_at,primary_metric,revenue_currency)
+            VALUES(@e,'A',168,24,'{{}}',0,@start - INTERVAL 1 DAY,'NET_REVENUE_PER_USER','USD');
+        INSERT INTO log_impression (experiment_key,variant,user_id,timestamp,event_id)
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<999)
+            SELECT 'recovery-history',IF(b.i%2=0,'A','B'),CONCAT('history-',1000*a.i+b.i),
+                   TIMESTAMPADD(SECOND,1000*a.i+b.i,@start),UUID()
+              FROM n a CROSS JOIN n b WHERE 1000*a.i+b.i < {users};
+        INSERT INTO log_conversion(experiment_key,variant,user_id,impression_id,event_name,timestamp,event_id,
+                                   amount_minor,currency,refunded_minor)
+            SELECT experiment_key,variant,user_id,id,'purchase',timestamp+INTERVAL 1 HOUR,UUID(),3250,'USD',
+                   IF(CAST(SUBSTRING(user_id,9) AS UNSIGNED)%25=0,500,0)
+              FROM log_impression WHERE experiment_key='recovery-history' AND CAST(SUBSTRING(user_id,9) AS UNSIGNED)%5=0;
+        INSERT INTO revenue_refund(event_id,purchase_id,amount_minor,occurred_at)
+            SELECT UUID(),id,refunded_minor,timestamp+INTERVAL 1 HOUR FROM log_conversion
+             WHERE experiment_key='recovery-history' AND refunded_minor>0;
+        INSERT INTO event_receipts(event_id,payload_hash,config_version)
+            SELECT event_id,SHA2(event_id,256),SHA2('fixture',256) FROM log_impression WHERE experiment_key='recovery-history'
+            UNION ALL SELECT event_id,SHA2(event_id,256),SHA2('fixture',256) FROM log_conversion WHERE experiment_key='recovery-history'
+            UNION ALL SELECT r.event_id,SHA2(r.event_id,256),SHA2('fixture',256) FROM revenue_refund r
+                JOIN log_conversion c ON c.id=r.purchase_id WHERE c.experiment_key='recovery-history';
+        INSERT INTO analysis_observations(id,experiment_id,user_id,variant,exposure_id,exposed_at,outcome_ends_at,
+                                           matures_at,segments_json,outcome_value,finalized_at)
+            SELECT SHA2(CONCAT(@e,':',i.user_id),256),@e,i.user_id,i.variant,i.id,i.timestamp,
+                i.timestamp + INTERVAL 168 HOUR,i.timestamp + INTERVAL 192 HOUR,'{{}}',
+                IFNULL(c.amount_minor-c.refunded_minor,0),i.timestamp + INTERVAL 193 HOUR
+            FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
+            WHERE i.experiment_key='recovery-history';
+        COMMIT;
+    """)
+    return {"users": users, "purchases": (users + 4) // 5, "refunds": (users + 24) // 25}
+
+
+def check_history(sql, expected):
+    counts = sql("""SELECT COUNT(*), COUNT(c.id), COUNT(r.event_id),
+                    SUM(o.outcome_value IS NULL OR o.outcome_value<>IFNULL(c.amount_minor-IFNULL(r.amount_minor,0),0))
+                  FROM log_impression i JOIN analysis_observations o ON o.exposure_id=i.id
+                   AND o.variant=i.variant AND o.user_id=i.user_id AND o.finalized_at IS NOT NULL
+                  LEFT JOIN log_conversion c ON c.impression_id=i.id AND c.user_id=i.user_id AND c.variant=i.variant
+                  LEFT JOIN revenue_refund r ON r.purchase_id=c.id
+                  WHERE i.experiment_key='recovery-history'""")
+    assert list(map(int, counts.split())) == [expected["users"], expected["purchases"], expected["refunds"], 0], counts
