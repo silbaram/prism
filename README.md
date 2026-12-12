@@ -114,7 +114,9 @@ Spring 전략 Resolver는 양수 비중의 모든 변형에 구현이 있는지 
 
 ## 이벤트 수집과 설정 전파
 
-기본 `DIRECT` 모드는 배치 이벤트를 동기 저장합니다. Kafka 수집은 API에 다음과 같이 설정합니다.
+기본 `DIRECT` 모드는 배치 이벤트를 동기 저장합니다. 분석 계획이 없는 실험의 노출은 최대 100건씩 접수 기록과 노출 로그를 한 트랜잭션에 저장합니다. 같은 ID를 다시 보내면 본문이 같을 때만 중복으로 처리합니다. 묶음에 분석 계획이 있는 실험이나 알 수 없는 키가 섞였거나 저장 중 충돌하면 개별 처리합니다. 전환과 환불은 참조하는 이벤트가 저장된 뒤 처리하며 응답 순서는 요청 순서와 같습니다.
+
+Kafka 수집은 API에 다음과 같이 설정합니다.
 
 ```yaml
 prism:
@@ -168,7 +170,9 @@ baseline은 계획의 사전 기간에 계산한 유한 값이며 절댓값 10�
 - CUPED: 비교할 모든 사용자에게 유효 baseline이 있고 각 군 30명 이상이며 사전 지표 분산이 있을 때 계산합니다. 표준오차는 진단용 근사치이며 별도 유의성 판정은 없습니다.
 - 세그먼트: 사전 등록 집단의 기술 통계이며 사후 탐색 검정이나 인과 효과 판정을 제공하지 않습니다.
 
-적어도 하나의 Admin에서 `prism.analysis.finalization-enabled=true`가 필요합니다. 확정 작업은 기본 30초 간격이며 `prism.analysis.finalization-interval-ms`로 조정합니다. 미확정·무효 사용자 수와 처리 backlog를 확인합니다. 일반 CVR과 고급 분석은 분모가 다를 수 있습니다.
+적어도 하나의 Admin에서 `prism.analysis.finalization-enabled=true`가 필요합니다. 기본적으로 확정 작업을 마치고 5초 뒤 다시 실행합니다. 간격은 `prism.analysis.finalization-interval-ms`로 조정합니다. 한 번에 500명씩 최대 10페이지를 확인하며, 페이지 처리 후 2초가 지났으면 다음 실행에서 이어갑니다. 한 트랜잭션에서 최대 64명의 관측을 잠급니다. 실패하면 롤백 후 개별 처리하고 실패한 사용자만 30초부터 최대 1시간 간격으로 다시 시도합니다.
+
+고급 분석의 **결과 확정 진행 상황**은 미확정 사용자를 네 단계로 나눕니다. 관측 중과 수집 대기는 사전에 정한 기간이 지나기를 기다리는 단계입니다. 집계 대기는 마감된 사용자, 재시도 대기는 처리에 실패해 다음 시도 시각을 기다리는 사용자입니다. 새로고침해도 집계 대기가 계속 늘면 Admin의 작업 설정과 DB 지연을, 재시도가 반복되면 서버 로그를 확인하세요. 일반 CVR과 고급 분석은 분모가 다를 수 있습니다.
 
 ### 결과 해설
 
@@ -388,8 +392,8 @@ QA 폼의 브라우저 회귀 테스트는 임시 실험을 생성하고 삭제�
 # 테스트 전용 Kafka 브로커를 지정한 뒤 실행
 ./gradlew :prism-api:kafkaTest
 # 배포 ZIP을 빈 DB에 설치해 동시 배정, 변형별 집계, DB 재기동과 백업 복원을 점검합니다.
-./gradlew -PprismVersion=1.0.0-rc.5 prismDistribution
-python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.5.zip
+./gradlew -PprismVersion=1.0.0-rc.8 prismDistribution
+python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.8.zip
 ```
 
 피크 트래픽, SDK 종료 시 유실, 장애 알림과 백업 복구 시간을 측정하려면 [출시 후보 운영 측정](docs/release-measurements.md)의 `--measure` 절차를 사용하세요.

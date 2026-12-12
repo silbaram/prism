@@ -3,15 +3,45 @@
 고객의 예상 피크나 복구 목표가 아직 없으면 같은 패키지와 조건으로 기준값을 측정합니다. 이 절차는 테스트용 실험과 사용자만 사용합니다. Linux, JDK 21, Python 3.11 이상, Docker Compose v2, Gradle 의존성 저장소와 Docker 이미지에 대한 접근이 필요합니다.
 
 ```bash
-./gradlew -PprismVersion=1.0.0-rc.5 prismDistribution
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.5.zip \
+./gradlew -PprismVersion=1.0.0-rc.8 prismDistribution
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.8.zip \
   --measure --rates 25 75 150 --seconds 30 \
   --report build/distributions/measurements.json
 ```
 
 원본 ZIP을 만든 소스 체크아웃에서 실행합니다. 명령은 임의 루프백 포트, 별도 Compose 프로젝트와 빈 볼륨을 사용합니다. 기존 고객의 DB나 알림 주소를 입력할 필요가 없습니다. GitHub Actions에서는 **Release verification → Run workflow → operational_drill**로 같은 검증을 실행하고 JSON 결과를 받을 수 있습니다.
 
-한 항목만 반복하려면 `--measure peak`, `--measure sdk`, `--measure restart`, `--measure recovery`, `--measure endurance` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. `restart`는 SDK 검증에서 메모리 10만 명 한도 시험을 제외하고 정상 종료·강제 종료·디스크 복구·REMOTE를 실행합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
+한 항목만 반복하려면 `--measure http`, `--measure analysis`, `--measure peak`, `--measure sdk`, `--measure restart`, `--measure recovery`, `--measure endurance` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. `restart`는 SDK 검증에서 메모리 10만 명 한도 시험을 제외하고 정상 종료·강제 종료·디스크 복구·REMOTE를 실행합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
+
+## 첫 요청과 집계 속도 비교
+
+같은 패키지의 첫 요청과 후속 요청을 비교하려면 아래 명령을 실행합니다. 각 명령은 빈 DB를 만들고 완료 후 삭제합니다. 두 측정은 배포 검증 중 관련 단계만 실행합니다. DB 재기동과 백업 복구는 기본 검증과 `--measure recovery`에서 따로 확인하세요.
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.8.zip \
+  --measure http --rates 75 75 150 150 --seconds 20 --report build/http.json
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.8.zip \
+  --measure analysis --report build/analysis.json
+```
+
+- `http`는 API와 Admin 준비 및 실험 시작 직후 첫 배정부터 측정합니다. `peak`는 DB 재기동과 복원 확인, 준비 요청 40건을 거친 뒤 측정합니다. 같은 초당 요청 수를 반복해도 구간마다 사용자 ID가 구분됩니다. 각 구간의 DB 귀속을 대조합니다.
+- 보고서의 `completed`는 검증 절차의 종료 여부입니다. HTTP 목표 달성은 `all_scheduled_verified`로 판단하세요. 이 값은 모든 구간에서 예정한 요청을 전부 처리했고 DB 귀속이 일치할 때만 참입니다. 발생기의 미발송은 경고와 함께 기록합니다. 발송 후 요청 오류 또는 귀속 불일치가 있으면 검증이 실패합니다.
+- `first_second_p95_ms`는 시작 후 첫 1초에 예약한 배정의 p95입니다. `dispatch_p95_ms`는 예정 시각부터 작업 시작까지, `request_p95_ms`는 작업 시작부터 배정 응답까지, `purchase_p95_ms`는 구매를 보낸 요청의 후속 처리 시간입니다. 각 분위수는 따로 계산하므로 더해서 전체 p95를 구할 수 없습니다.
+- `dropped_by_second`는 0부터 시작하는 구간 내 초별 미발송 수입니다. 동시 작업 32개가 모두 사용 중이면 해당 요청은 발송되지 않습니다. 미발송과 전송 실패는 p95에 포함되지 않으므로 `completed`, `dropped`, `errors`를 함께 확인하세요. `mysql_delta`는 테스트 중 MySQL 전체의 조회·삽입·커밋 횟수, 버퍼 풀 디스크 읽기, 로그 대기 횟수와 행 잠금 대기 밀리초 차이입니다. Admin의 백그라운드 작업도 포함됩니다.
+- `analysis`는 실제 Admin의 작업 간격을 두 버전 모두 1초로 설정합니다. 테스트 DB에 관측 기간이 끝난 전환율·횟수·순매출·D1 리텐션 사용자를 각각 2,500명씩 넣습니다. 5명당 한 명은 목표 행동을 세 번, 그중 하루 뒤 두 번 수행하며 첫 주문에 부분 환불이 있습니다. 사용자별로 0건, 3건, 순매출 4,300센트, 리텐션 1 여부를 대조합니다. 소요 시간에는 작업 간격과 0.5초 단위 완료 확인이 포함됩니다. 테스트 데이터 생성, 실제 관측 기간과 보고서 렌더링은 제외합니다.
+
+### DB 연결과 쓰기 지연
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.8.zip \
+  --measure http --timings --rates 75 75 150 150 --seconds 20 --report build/http-timings.json
+```
+
+`--timings`는 `http`, `peak`, 전체 실행에서 선택할 수 있습니다. 이 옵션을 사용할 때만 임시 API의 루프백 주소에 인증이 필요한 Actuator 메트릭을 추가로 노출합니다. 운영 패키지의 기본 노출 설정은 변경하지 않습니다. 첫 배정 전에 메트릭 요청이 있으므로 예열 없는 HTTP 시험과 별도로 실행하세요.
+
+- `timings`의 각 항목은 해당 구간의 호출 횟수(`count`)와 호출당 평균 밀리초(`mean_ms`)입니다. 표본이 없으면 평균은 `null`입니다.
+- `api_connection_acquire`와 `api_connection_usage`는 API의 HikariCP가 연결을 얻는 데 걸린 시간과 빌린 연결을 반환하기까지 걸린 시간입니다. 후자에는 여러 SQL과 애플리케이션 처리가 포함될 수 있습니다.
+- `mysql_insert`, `mysql_commit`, `mysql_select`는 MySQL Performance Schema에 기록된 `prism` 계정의 문장별 실행 시간입니다. API와 Admin을 포함하며 명시적 COMMIT만 커밋 항목으로 집계합니다. 호출 단위가 다른 평균을 합산하거나 HTTP p95와 직접 비교할 수 없습니다.
 
 ## 2026년 12월 12일 작업공간 재측정
 
@@ -21,7 +51,9 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.5.z
 
 ### 디스크 모드 지속 부하
 
-`--measure endurance`는 전용 디스크 저장소를 사용해 834초간 초당 120명씩 100,080명을 배정합니다. 5명당 1명에게 구매를 전송하고 첫 사용자 재방문, 큐 거절과 최종 대기 수, DB 노출·구매의 귀속을 검사합니다. 설치와 검증 시간을 추가로 확보하세요. RC.3 시험에서 노출 100,080건과 구매 20,016건이 일치했고 배정 p95는 7.485ms였습니다. 표본에서 최대 2,984건, 가장 오래 대기한 이벤트는 19.868초였으므로 배정 지연과 DB 반영 지연을 따로 판단하세요.
+`--measure endurance`는 전용 디스크 저장소를 사용해 834초간 초당 120명씩 100,080명을 배정합니다. 5명당 1명에게 구매를 전송하고 첫 사용자 재방문, 큐 거절과 최종 대기 수, DB 노출·구매의 귀속을 검사합니다. 설치와 검증 시간을 추가로 확보하세요. `mysql_delta`는 SDK를 실행하기 직전부터 종료 직후까지의 DB 전체 변화량입니다. 여러 이벤트를 한 INSERT로 저장할 수 있으므로 저장 건수는 `db_exposures`와 `db_conversions`에서 확인합니다. RC.3 시험에서 노출 100,080건과 구매 20,016건이 일치했고 배정 p95는 7.485ms였습니다. 표본에서 최대 2,984건, 가장 오래 대기한 이벤트는 19.868초였으므로 배정 지연과 DB 반영 지연을 따로 판단하세요.
+
+RC.8 재시험에서 최대 대기 340건, 대기열 거절 0건, 최종 대기 0건이었고 노출 100,080건과 구매 20,016건이 일치했습니다. 빌드와 다른 부하가 겹친 RC.6에서는 대기열 거절이 1,450건 있었습니다. [시험별 결과와 제약](../plans/2026-12-12-prism-product-goals.md#디스크-모드-지속-부하-재검증)에서 동시 작업 조건을 확인하세요.
 
 ## 운영자 흐름 검증
 
