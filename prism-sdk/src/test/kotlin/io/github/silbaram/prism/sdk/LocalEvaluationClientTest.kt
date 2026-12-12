@@ -386,6 +386,23 @@ class LocalEvaluationClientTest {
     }
 
     @Test
+    fun `revenue references the original exposure and prevents duplicate pending order IDs`() {
+        create()
+        val exposure = client.assign("buyer", "checkout", mapOf("age" to 25, "country" to "KR"))
+        val order = java.util.UUID.randomUUID()
+        val now = java.time.Instant.now()
+        repeat(2) { assertTrue(client.trackRevenue(exposure, "purchase", order, Revenue(5300, "KRW"), now)) }
+        assertFalse(client.trackRevenue(exposure, "purchase", order, Revenue(5301, "KRW"), now))
+        assertTrue(client.trackRevenue(exposure, "purchase", java.util.UUID.randomUUID(), Revenue(100, "KRW", order.toString()), now))
+        assertTrue(client.flush())
+        val events = eventRequests.single().events
+        assertEquals(3, events.size)
+        assertEquals(5300L, Revenue.parse(events[1])!!.amountMinor)
+        assertEquals(order.toString(), Revenue.parse(events[2])!!.purchaseEventId)
+        assertEquals(exposure.exposureEventId, events[2].exposureEventId)
+    }
+
+    @Test
     fun `persistent queue restores exact references and retries beyond memory capacity`(
         @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
     ) {

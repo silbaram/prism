@@ -40,6 +40,10 @@ private const val ELIGIBLE_CONVERSION = "c.experimentKey = :experimentKey AND " 
 
 @Repository
 interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM ConversionLogEntity c WHERE c.eventId = :eventId")
+    fun lockPurchase(eventId: String): ConversionLogEntity?
+
     @Query("SELECT DISTINCT c.eventName FROM ConversionLogEntity c WHERE " + ATTRIBUTED_CONVERSION +
         " AND c.eventName LIKE :pattern ESCAPE '!' ORDER BY c.eventName")
     fun findEventNames(pattern: String, pageable: Pageable): List<String>

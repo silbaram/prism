@@ -14,7 +14,8 @@ import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 
 data class FeatureExposureRequest(val decision: FeatureDecision, val timestamp: String)
-data class FeatureConversionRequest(val decision: FeatureDecision, val eventId: String, val eventName: String, val timestamp: String)
+data class FeatureConversionRequest(val decision: FeatureDecision, val eventId: String, val eventName: String, val timestamp: String,
+                                    val revenue: Map<String, Any?>? = null)
 
 @RestController
 @RequestMapping("/v1/features")
@@ -37,6 +38,7 @@ class FeatureController(private val evaluations: FeatureEvaluationService, priva
     @PostMapping("/conversions")
     fun convert(@RequestBody request: FeatureConversionRequest): EventResult = with(request.decision) {
         events.admit(listOf(ClientEvent(request.eventId, "conversion", userId, experimentKey, variant,
-            request.timestamp, configVersion, request.eventName, exposureEventId))).results.single()
+            request.timestamp, configVersion, request.eventName, exposureEventId,
+            extensions = request.revenue?.let { mapOf("revenue" to it) }.orEmpty()))).results.single()
     }
 }

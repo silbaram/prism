@@ -79,6 +79,31 @@ class LocalEvaluationIntegrationTest {
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
 
+    @Test fun `monetary conversions and refunds are atomic replayable and exposure bound`() {
+        val exposure = exposure()
+        val order = conversion(exposure).copy(extensions = mapOf("revenue" to Revenue(10000, "KRW").metadata()))
+        fun refund(amount: Long, currency: String = "KRW") = conversion(exposure).copy(
+            extensions = mapOf("revenue" to Revenue(amount, currency, order.eventId).metadata()))
+        fun send(e: ClientEvent) = post(listOf(e)).results.single().status
+        val partial = refund(3000)
+        assertEquals(EventStatus.ACCEPTED, send(exposure))
+        assertEquals(EventStatus.RETRY, send(partial))
+        assertTrue(post(listOf(partial, order)).results.all { it.status == EventStatus.ACCEPTED })
+        assertEquals(EventStatus.DUPLICATE, send(partial))
+        assertEquals(EventStatus.REJECTED, send(refund(7001)))
+        assertEquals(EventStatus.REJECTED, send(refund(1, "USD")))
+        val other = exposure("other")
+        assertEquals(EventStatus.ACCEPTED, send(other))
+        assertEquals(EventStatus.REJECTED, send(refund(1).copy(userId = "other", exposureEventId = other.eventId)))
+        val attempts = (1..2).map { CompletableFuture.supplyAsync { send(refund(7000)) } }.map { it.get(10, TimeUnit.SECONDS) }
+        assertEquals(setOf(EventStatus.ACCEPTED, EventStatus.REJECTED), attempts.toSet())
+        assertEquals(10000L, conversions.findAll().single().refundedMinor)
+        for (invalid in listOf(-1, 0, 1.2, "123")) {
+            assertEquals(EventStatus.REJECTED, send(conversion(exposure).copy(extensions =
+                mapOf("revenue" to mapOf("amountMinor" to invalid, "currency" to "USD")))))
+        }
+    }
+
     @Test fun `session page views keep exposure attribution and stay outside the conversion count`() {
         val context = PageViewContext(UUID.randomUUID().toString(), "/checkout", "/products", "Search.Example",
             "search", "cpc", "spring")
@@ -223,6 +248,7 @@ class LocalEvaluationIntegrationTest {
 
             val exposure = mapOf("decision" to decision, "timestamp" to Instant.now().toString())
             val purchase = mapOf("decision" to decision, "timestamp" to Instant.now().toString(),
+                "revenue" to mapOf("amountMinor" to 3250, "currency" to "USD"),
                 "eventName" to "purchase", "eventId" to UUID.randomUUID().toString())
             assertEquals(EventStatus.RETRY, submit("conversions", purchase))
             assertEquals(EventStatus.ACCEPTED, submit("exposures", exposure))

@@ -476,6 +476,25 @@ internal class LocalEvaluationClient(
         return queued
     }
 
+    fun trackRevenue(assignment: AssignmentResponse, eventName: String, eventId: UUID,
+                     revenue: Revenue, occurredAt: Instant, supportedVariants: Set<String>?): Boolean {
+        if (!isValidEventTime(occurredAt) || !validIdentity(eventName)) return false
+        val exposure = explicitExposure(assignment, supportedVariants) ?: return false
+        val id = eventId.toString()
+        if (id == exposure.eventId || revenue.purchaseEventId == id || revenue.purchaseEventId == exposure.eventId) return false
+        try { revenue.validate() } catch (_: IllegalArgumentException) { return false }
+        val event = ClientEvent(id, "conversion", exposure.userId, exposure.experimentKey, exposure.variant,
+            occurredAt.toString(), exposure.configVersion, eventName, exposure.eventId,
+            extensions = mapOf(Revenue.FIELD to revenue.metadata()))
+        val queued = synchronized(queue) {
+            if (closed.get() || rejectedExposures.getIfPresent(exposure.eventId) == true) return false
+            queue[id]?.let { return it == event }
+            enqueue(event)
+        }
+        if (queued) scheduleFlush()
+        return queued
+    }
+
     fun trackPageView(assignment: AssignmentResponse, page: PageViewContext, occurredAt: Instant, supportedVariants: Set<String>?): Boolean {
         if (!isValidEventTime(occurredAt)) return false
         val exposure = explicitExposure(assignment, supportedVariants) ?: return false

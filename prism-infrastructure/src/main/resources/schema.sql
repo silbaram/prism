@@ -127,7 +127,11 @@ CREATE TABLE IF NOT EXISTS log_conversion (
     event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     timestamp TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+    amount_minor BIGINT NULL,
+    currency VARCHAR(3) NULL,
+    refunded_minor BIGINT NOT NULL DEFAULT 0,
     UNIQUE INDEX uk_conversion_event_id (event_id),
+    INDEX idx_business_events (experiment_key, user_id, timestamp),
     INDEX idx_experiment_key (experiment_key),
     CONSTRAINT fk_conversion_impression FOREIGN KEY (impression_id) REFERENCES log_impression(id),
     INDEX idx_variant (variant),
@@ -135,6 +139,14 @@ CREATE TABLE IF NOT EXISTS log_conversion (
     INDEX idx_conversion_goal (experiment_key, event_name, variant),
     INDEX idx_conversion_event_name (event_name),
     INDEX idx_conversion_journey (experiment_key, user_id, variant(191), timestamp, id)
+);
+
+CREATE TABLE IF NOT EXISTS revenue_refund (
+    event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
+    purchase_id BIGINT NOT NULL,
+    amount_minor BIGINT NOT NULL,
+    occurred_at TIMESTAMP(6) NOT NULL,
+    CONSTRAINT fk_refund_purchase FOREIGN KEY (purchase_id) REFERENCES log_conversion(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS event_definitions (

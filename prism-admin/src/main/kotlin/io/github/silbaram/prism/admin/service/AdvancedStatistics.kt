@@ -106,13 +106,20 @@ internal fun cupedEffect(control: AnalysisMoments, treatment: AnalysisMoments): 
  */
 internal fun countDifferenceInterval(control: CountOutcomeGroup, treatment: CountOutcomeGroup,
                                      comparisons: Int): AnalysisInterval? {
-    if (control.users < 2 || treatment.users < 2) return null
-    val a = (control.variance ?: return null) / control.users
-    val b = (treatment.variance ?: return null) / treatment.users
+    return welchDifference(control.users, control.mean, control.variance, treatment.users, treatment.mean,
+        treatment.variance, comparisons)
+}
+
+internal fun welchDifference(controlN: Long, controlMean: Double, controlVariance: Double?,
+                             treatmentN: Long, treatmentMean: Double, treatmentVariance: Double?,
+                             comparisons: Int): AnalysisInterval? {
+    if (controlN < 2 || treatmentN < 2 || comparisons < 1) return null
+    val a = (controlVariance ?: return null) / controlN
+    val b = (treatmentVariance ?: return null) / treatmentN
     val variance = a + b
     if (variance <= 0.0) return null
-    val df = variance * variance / (a * a / (control.users - 1) + b * b / (treatment.users - 1))
+    val df = variance * variance / (a * a / (controlN - 1) + b * b / (treatmentN - 1))
     val margin = TDistribution(df).inverseCumulativeProbability(1.0 - 0.025 / comparisons) * sqrt(variance)
-    val difference = treatment.mean - control.mean
+    val difference = treatmentMean - controlMean
     return AnalysisInterval(difference - margin, difference + margin)
 }

@@ -225,6 +225,12 @@ class PrismClient @JvmOverloads constructor(
         return sendConversion("conversions/exposure", payload, assignment.userId, assignment.experimentKey, eventName)
     }
 
+    /** LOCAL only. Reuse the business event UUID and timestamp on retries, including refunds. */
+    fun trackRevenue(assignment: AssignmentResponse, eventName: String, eventId: java.util.UUID,
+                     revenue: io.github.silbaram.prism.common.rest.dto.event.Revenue, occurredAt: Instant): Boolean =
+        supportsLocalTracking(assignment.experimentKey) && local?.trackRevenue(assignment, eventName, eventId,
+            revenue, occurredAt, supportedVariants[assignment.experimentKey]) == true
+
     /** Queue a viewed route against an actual LOCAL experiment exposure. */
     @JvmOverloads
     fun trackPageView(assignment: AssignmentResponse, page: PageViewContext, occurredAt: Instant = Instant.now()): Boolean =

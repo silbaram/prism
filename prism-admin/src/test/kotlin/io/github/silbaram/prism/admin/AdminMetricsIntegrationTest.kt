@@ -65,6 +65,7 @@ class AdminMetricsIntegrationTest {
     @Autowired lateinit var buildInfo: org.springframework.boot.info.BuildProperties
     @Autowired lateinit var changes: ExperimentChangeRepository
     @Autowired lateinit var service: ExperimentService
+    @Autowired lateinit var businessMetrics: io.github.silbaram.prism.admin.service.BusinessMetricsService
     @Autowired lateinit var funnels: FunnelAnalysisService
     @Autowired lateinit var analytics: AnalyticsService
     @Autowired lateinit var catalog: EventCatalogService
@@ -1009,6 +1010,49 @@ class AdminMetricsIntegrationTest {
             assertTrue(response.body().contains("&lt;script&gt;"))
             assertFalse(response.body().contains(name))
         } finally { viewer.close() }
+    }
+
+    @Test fun `business report separates currencies refunds cohorts and exact return days`() {
+        val exp = service.createExperiment(ExperimentCreateDto("commerce", "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50))))
+        val id = exp.id!!
+        service.startExperiment(id)
+        fun customer(user: String, variant: String, at: LocalDateTime = funnelStart) =
+            impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = user, variant = variant, timestamp = at))
+        fun activity(owner: ImpressionLogEntity, hours: Long, amount: Long? = null,
+                     refunded: Long = 0, currency: String? = if (amount == null) null else "KRW") {
+            conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = owner.variant, userId = owner.userId,
+                impressionId = owner.id!!, timestamp = owner.timestamp.plusHours(hours),
+                eventName = if (amount == null) "visit" else "purchase", amountMinor = amount, currency = currency,
+                refundedMinor = refunded))
+        }
+        val user = customer("a", "A")
+        customer("a", "A", funnelStart.plusDays(2))
+        activity(user, 0, 7000, 2000)
+        activity(user, 1, 1000, 1000)
+        activity(user, 2, 199, currency = "USD")
+        activity(user, 168, 9999)
+        for (h in listOf(24L, 25L, 168L, 720L)) activity(user, h)
+        val other = customer("a2", "A")
+        activity(other, 48)
+        repeat(8) { customer("zero-$it", "A") }
+        repeat(10) { activity(customer("b-$it", "B"), 0, 1500) }
+        service.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        fun report(day: Long) = businessMetrics.report(id, "visit", funnelStart.plusDays(day).toInstant(ZoneOffset.UTC))
+        val early = report(1)
+        assertTrue(early.retention.all { it.percent == null })
+        assertTrue(early.revenue.all { it.interval == null })
+        val result = report(31)
+        assertEquals(listOf(1L, 1L, 1L), result.retention.filter { it.variant == "A" }.map { it.returned })
+        assertTrue(result.retention.all { it.eligible == 10L })
+        val a = result.revenue.single { it.currency == "KRW" && it.variant == "A" }
+        assertEquals(500.0, a.arpu.toDouble())
+        assertEquals(5000.0, a.aov!!.toDouble())
+        assertEquals(8000L, a.gross.toLong())
+        assertEquals(1.99, result.revenue.single { it.currency == "USD" && it.variant == "A" }.net.toDouble())
+        assertNotNull(result.revenue.single { it.currency == "KRW" && it.variant == "B" }.interval)
+        val html = get("/admin/experiments/$id/business?activity=visit")
+        assertTrue(html.contains("사용자당 순매출") && html.contains("10.00%"), html.take(300))
     }
 
     private val funnelStart = java.time.LocalDateTime.of(2026, 1, 1, 0, 0)

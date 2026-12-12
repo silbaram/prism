@@ -46,9 +46,17 @@ def verify_journey(admin, api, key, http, sql, started):
         path = "conversions" if purchase else "exposures"
         if purchase:
             payload.update(eventId=str(uuid4()), eventName="purchase")
+            if replay:
+                payload["revenue"] = {"amountMinor": 3250, "currency": "USD"}
         assert call(path, payload)["status"] == "ACCEPTED"
         if replay:
             assert call(path, payload)["status"] == "DUPLICATE"
+            if purchase:
+                refund = dict(payload, eventId=str(uuid4()), revenue=dict(amountMinor=500, currency="USD",
+                                                                          purchaseEventId=payload["eventId"]))
+                assert call(path, refund)["status"] == "ACCEPTED"
+                assert call(path, refund)["status"] == "DUPLICATE"
+                replays += 1
             replays += 1
         if purchase:
             conversions += 1
@@ -123,6 +131,9 @@ def verify_journey(admin, api, key, http, sql, started):
         page.goto(admin + "/admin/experiments")
         row = page.locator(".prism-list-table tr").filter(has_text="journey-first")
         assert "40명" in row.inner_text() and row.locator(".prism-list-status a").is_visible()
+        page.goto(first + "/business")
+        figures = page.locator("#business").inner_text()
+        assert "USD" in figures and "27.50" in figures and "D30" in figures, figures
         page.goto(first + "/end")
         click("실험 종료 및 결정 저장")
         panel = page.locator("#feature-release")
@@ -150,6 +161,6 @@ def verify_journey(admin, api, key, http, sql, started):
         assert any(evaluate(f"journey-{i}")["values"]["layout"] == "wide" for i in range(100))
         assert not errors, errors
         browser.close()
-    assert (len(expected), conversions, replays) == (41, 21, 2)
+    assert (len(expected), conversions, replays) == (41, 21, 3)
     return dict(first_seconds=first_seconds, repeat_seconds=repeat_seconds, exposures=len(expected),
                 conversions=conversions, replays=replays, rollback=True, attribution_verified=True)

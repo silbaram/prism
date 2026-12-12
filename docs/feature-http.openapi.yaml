@@ -128,3 +128,11 @@ components:
           properties:
             eventId: { type: string, format: uuid, description: Generate once per business event and persist for retries }
             eventName: { $ref: '#/components/schemas/Identity' }
+            revenue:
+              type: object
+              additionalProperties: false
+              required: [amountMinor, currency]
+              properties:
+                amountMinor: { type: integer, minimum: 1, maximum: 999999999999999 }
+                currency: { type: string, pattern: '^[A-Z]{3}$', description: ISO 4217 currency with minor units }
+                purchaseEventId: { type: string, format: uuid, description: Only for a refund against the original conversion }

@@ -55,5 +55,19 @@ class ConversionLogEntity(
     val timestamp: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC),
 
     @Column(name = "event_id", length = 36, unique = true)
-    val eventId: String? = null
+    val eventId: String? = null,
+
+    val amountMinor: Long? = null,
+    @Column(length = 3) val currency: String? = null,
+    @Column(nullable = false) var refundedMinor: Long = 0
+)
+
+@Entity
+@Table(name = "revenue_refund")
+class RevenueRefundEntity(
+    @Id @Column(length = 36) val eventId: String,
+    @Column(nullable = false) val purchaseId: Long,
+    @Column(nullable = false) val amountMinor: Long,
+    @Convert(converter = UtcLogTimestampConverter::class)
+    @Column(nullable = false) val occurredAt: LocalDateTime
 )

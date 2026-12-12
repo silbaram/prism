@@ -97,3 +97,35 @@ HTTP 200 응답에서는 `status`를 확인합니다.
 | `QUEUED` | Kafka가 수신했습니다. 집계에는 비동기로 반영됩니다. |
 | `RETRY` | 선행 노출이 도착했는지 확인한 뒤 같은 본문을 지수 백오프로 다시 전송합니다. 타임아웃·일시적인 서버 오류에도 같은 본문을 사용합니다. |
 | `REJECTED` | `message`를 확인합니다. 이미 사용한 UUID로 시각이나 내용을 바꾸어 보내면 거절됩니다. |
+
+## 구매와 환불
+
+구매 한 건에 일반 전환 대신 금액을 포함한 전환 한 건을 전송합니다. 주문마다 고유한 UUID를 저장하고, 재시도에는 원래 본문과 UTC 시각을 사용합니다. USD 32.50은 3250, KRW 32000원은 32000으로 전송합니다. 통화는 ISO 4217 대문자 코드, 금액은 최소 화폐 단위의 양의 정수입니다.
+
+```js
+const order = {
+  decision, eventName: "purchase", eventId: orderUuid, timestamp: paidAt,
+  revenue: {amountMinor: 3250, currency: "USD"}
+};
+await prism("conversions", order);
+const refund = {
+  decision, eventName: "purchase", eventId: refundUuid, timestamp: refundedAt,
+  revenue: {amountMinor: 500, currency: "USD", purchaseEventId: orderUuid}
+};
+await prism("conversions", refund);
+```
+
+환불마다 새 UUID를 저장하고 원래 구매의 노출과 이벤트 이름을 사용합니다. 전액 취소는 남은 금액을 환불합니다. 구매보다 먼저 도착한 환불은 원 구매가 저장된 뒤 같은 ID로 재시도합니다. 환불은 원래 전환 횟수나 리텐션을 추가하지 않습니다. 일반 전환만 보내던 주문은 금액 집계에 포함되지 않습니다.
+
+JVM LOCAL SDK에서는 실제 노출의 할당 참조와 업무 이벤트 시각을 전달합니다. 반환값은 로컬 등록 성공 여부입니다.
+
+```kotlin
+import io.github.silbaram.prism.common.rest.dto.event.Revenue
+
+client.trackRevenue(assignment, "purchase", orderUuid, Revenue(3250, "USD"), paidAt)
+client.trackRevenue(assignment, "purchase", refundUuid, Revenue(500, "USD", orderUuid.toString()), refundedAt)
+```
+
+사용자·변형별 첫 노출부터 168시간 미만의 금액 전환을 통화별로 합산합니다. 늦게 들어온 환불도 원 주문에서 뺍니다. 객단가는 순매출을 잔액이 있는 주문 수로, 사용자당 순매출은 미구매자까지 포함한 노출 사용자 수로 나눕니다. 비교 기준은 분석 계획의 대조군 또는 참여 비중이 양수인 첫 변형입니다. 종료와 7일 관측 완료, 배정 검사 통과 후 사용자당 순매출 차이에 Welch 신뢰구간을 계산하며 통화·변형 비교 수를 보정합니다. 탐색용 보조 지표이므로 단독으로 운영값을 결정하지 않습니다.
+
+리텐션의 재방문 기준은 선택한 전환 이벤트입니다. 기본값은 목표 이벤트이며 실제 재방문을 보려면 같은 원 노출에 연결한 방문 이벤트를 전송하고 선택합니다. D7은 최초 노출 후 168시간 이상 192시간 미만입니다. 각 구간이 끝난 사용자 중 해당 구간에 한 번 이상 행동한 사람의 비율입니다.

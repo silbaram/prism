@@ -43,6 +43,7 @@
     </div>
     <nav class="prism-detail-nav" aria-label="실험 분석 및 적용">
         <a th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">고급 분석</a>
+        <a th:href="@{/admin/experiments/{id}/business(id=${experiment.id})}">매출과 리텐션</a>
         <a th:if="${canManageExperiments and countReport == null}" href="#experiment-explanation">결과 해설</a>
         <a th:if="${!experiment.guardrailEventNames.empty}" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 감시</a>
         <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계 보기</a>

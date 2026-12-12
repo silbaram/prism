@@ -39,7 +39,13 @@ class EventIngestionService(
 
     fun ingest(events: List<ClientEvent>): EventsResponse {
         // Same-batch events can precede their exposure on the wire.
-        val results = events.sortedBy { if (it.type.endsWith("exposure")) 0 else 1 }
+        val results = events.sortedBy {
+            when {
+                it.type.endsWith("exposure") -> 0
+                (it.extensions[Revenue.FIELD] as? Map<*, *>)?.containsKey("purchaseEventId") == true -> 2
+                else -> 1
+            }
+        }
             .associate { it.eventId to ingestOne(it) }
         return EventsResponse(events.map { results.getValue(it.eventId) })
     }
@@ -83,7 +89,11 @@ class EventIngestionService(
                     require(receipts.findById(requireNotNull(event.exposureEventId)).orElse(null)?.configVersion == event.configVersion) {
                         "Exposure configuration mismatch"
                     }
-                    if (event.type == PAGE_VIEW_EVENT) {
+                    val money = Revenue.parse(event)
+                    if (money != null) require(time >= exposure.timestamp) { "Revenue precedes the referenced exposure" }
+                    if (money?.purchaseEventId != null) {
+                        refund(event, money, exposure, time)
+                    } else if (event.type == PAGE_VIEW_EVENT) {
                         val page = PageViewContext.fromMetadata(event.extensions[PAGE_VIEW_CONTEXT])
                         entityManager.persist(PageViewEntity(impressionId = requireNotNull(exposure.id), experimentKey = event.experimentKey,
                             variant = event.variant, userId = event.userId, sessionId = page.sessionId, occurredAt = time,
@@ -92,7 +102,8 @@ class EventIngestionService(
                     } else {
                         val recorded = conversions.saveAndFlush(ConversionLogEntity(experimentKey = event.experimentKey,
                             variant = event.variant, userId = event.userId, eventName = requireNotNull(event.eventName),
-                            impressionId = exposure.id!!, timestamp = time, eventId = event.eventId))
+                            impressionId = exposure.id!!, timestamp = time, eventId = event.eventId,
+                            amountMinor = money?.amountMinor, currency = money?.currency))
                         analysis.conversion(recorded)
                     }
                 }
@@ -101,7 +112,7 @@ class EventIngestionService(
                 EventResult(event.eventId, EventStatus.ACCEPTED)
             })
         } catch (_: MissingExposure) {
-            EventResult(event.eventId, EventStatus.RETRY, "Referenced exposure has not arrived")
+            EventResult(event.eventId, EventStatus.RETRY, "Referenced exposure or purchase has not arrived")
         } catch (e: IllegalArgumentException) {
             EventResult(event.eventId, EventStatus.REJECTED, e.message)
         } catch (e: RuntimeException) {
@@ -117,6 +128,20 @@ class EventIngestionService(
         }
     }
 
+    private fun refund(event: ClientEvent, money: Revenue, exposure: ImpressionLogEntity, time: LocalDateTime) {
+        val original = requireNotNull(money.purchaseEventId)
+        val purchase = conversions.lockPurchase(original) ?: run {
+            require(!receipts.existsById(original)) { "Referenced event is not a purchase" }
+            throw MissingExposure()
+        }
+        val total = requireNotNull(purchase.amountMinor) { "Original conversion has no monetary value" }
+        require(purchase.impressionId == exposure.id && purchase.eventName == event.eventName &&
+            purchase.currency == money.currency && time >= purchase.timestamp) { "Refund does not match the original order" }
+        require(money.amountMinor <= total - purchase.refundedMinor) { "Refund exceeds remaining order value" }
+        purchase.refundedMinor += money.amountMinor
+        entityManager.persist(RevenueRefundEntity(event.eventId, requireNotNull(purchase.id), money.amountMinor, time))
+    }
+
     private fun isStorageFailure(error: RuntimeException) =
         error is DataAccessException || error is PersistenceException || error is TransactionException
 
@@ -128,6 +153,7 @@ class EventIngestionService(
 
     fun validate(event: ClientEvent) {
         if (event.extensions.isNotEmpty()) {
+            Revenue.parse(event)
             val reserved = setOf("eventId", "type", "userId", "experimentKey", "variant", "timestamp", "configVersion", "eventName", "exposureEventId", "analysis")
             require(event.extensions.size <= 16 && event.extensions.keys.all { it.isNotBlank() && it.length <= 64 && it !in reserved } &&
                 mapper.writeValueAsBytes(event.extensions).size <= 16384) { "Invalid or oversized event extension metadata" }
