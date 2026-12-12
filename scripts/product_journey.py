@@ -146,6 +146,12 @@ def verify_journey(admin, api, key, http, sql, started):
         restored = wait_for_value(user, "DEFAULT")
         assert restored["values"]["layout"] == "standard" and restored["reason"] == "NO_ACTIVE_EXPERIMENT"
 
+        click("다음 가설 제안받기")
+        hypothesis = page.input_value("#next-hypothesis")
+        assert hypothesis and "50.00%p" in page.locator("#next-experiment").inner_text()
+        click("가설로 새 초안 작성")
+        assert page.input_value("#experiment-description") == hypothesis and not page.input_value("#experiment-key")
+        page.goto(first)
         repeat_start = time.monotonic()
         page.get_by_role("link", name="복제하여 새 실험").click()
         assert page.input_value("#experiment-key") == "" and page.input_value("#goalEventName") == "purchase"
@@ -163,4 +169,4 @@ def verify_journey(admin, api, key, http, sql, started):
         browser.close()
     assert (len(expected), conversions, replays) == (41, 21, 3)
     return dict(first_seconds=first_seconds, repeat_seconds=repeat_seconds, exposures=len(expected),
-                conversions=conversions, replays=replays, rollback=True, attribution_verified=True)
+                conversions=conversions, replays=replays, rollback=True, follow_up_draft=True, attribution_verified=True)

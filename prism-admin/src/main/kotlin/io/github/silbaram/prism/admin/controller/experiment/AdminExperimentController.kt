@@ -9,6 +9,7 @@ import io.github.silbaram.prism.admin.service.AdvancedAnalysisService
 import io.github.silbaram.prism.admin.service.ExperimentOverviewService
 import io.github.silbaram.prism.admin.security.AdminDeployment
 import io.github.silbaram.prism.admin.service.ExperimentApprovalService
+import io.github.silbaram.prism.admin.service.FollowUpService
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ApprovalAction
 import io.github.silbaram.prism.admin.service.ReleaseReviewService
 import io.github.silbaram.prism.admin.service.AnalysisPlanService
@@ -55,6 +56,7 @@ class AdminExperimentController(
     private val overview: ExperimentOverviewService,
     private val deployment: AdminDeployment,
     private val approvals: ExperimentApprovalService,
+    private val followUps: FollowUpService,
     private val preflight: ExperimentPreflightService
 ) {
 
@@ -160,6 +162,20 @@ class AdminExperimentController(
         return "experiment/list"
     }
 
+    @PostMapping("/{id}/follow-up")
+    fun followUp(@PathVariable id: Long, redirect: RedirectAttributes): String {
+        redirect.addFlashAttribute("followUp", followUps.suggest(id))
+        return "redirect:/admin/experiments/$id#next-experiment"
+    }
+
+    @PostMapping("/{id}/follow-up/draft")
+    fun draft(@PathVariable id: Long, @RequestParam hypothesis: String, redirect: RedirectAttributes): String {
+        require(hypothesis.trim().length in 1..255) { "가설은 1–255자로 작성하세요." }
+        require(experimentService.getExperimentById(id).status == ExperimentStatus.ENDED) { "종료된 실험을 선택하세요." }
+        redirect.addFlashAttribute("suggestedHypothesis", hypothesis.trim())
+        return "redirect:/admin/experiments/new?copyFrom=$id"
+    }
+
     // 2. 실험 생성 폼 페이지
     @GetMapping("/new")
     fun createForm(@RequestParam(required = false) copyFrom: Long?, model: Model): String {
@@ -167,6 +183,7 @@ class AdminExperimentController(
             val original = experimentService.getExperimentById(it)
             model.addAttribute("copiedKey", original.key)
             ExperimentFormView.from(original, false).copy(id = null, editVersion = "", key = "",
+                description = model.getAttribute("suggestedHypothesis") as? String ?: original.description,
                 status = ExperimentStatus.DRAFT, selectedStatus = "DRAFT", minimumAllocation = 0,
                 startsAt = "", endsAt = "", layerKey = "", layerStart = "", layerEnd = "")
         }

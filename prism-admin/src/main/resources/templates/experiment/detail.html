@@ -63,6 +63,7 @@
     <nav class="prism-detail-nav" aria-label="실험 분석 및 적용">
         <a th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">고급 분석</a>
         <a th:href="@{/admin/experiments/{id}/business(id=${experiment.id})}">매출과 리텐션</a>
+        <a th:if="${canManageExperiments and experiment.status.name() == 'ENDED'}" href="#next-experiment">후속 실험</a>
         <a th:if="${canManageExperiments and countReport == null}" href="#experiment-explanation">결과 해설</a>
         <a th:if="${!experiment.guardrailEventNames.empty}" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 감시</a>
         <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계 보기</a>
@@ -130,6 +131,32 @@
             </section>
             <section th:if="${canManageExperiments and countReport == null}" th:insert="~{experiment/result-explanation :: panel}"
                      class="prism-panel prism-explanation" id="experiment-explanation" aria-labelledby="result-explanation-title" tabindex="-1"></section>
+            <section th:if="${canManageExperiments and experiment.status.name() == 'ENDED'}" class="prism-panel"
+                     id="next-experiment" aria-labelledby="follow-up-title" tabindex="-1">
+                <header class="prism-panel-head">
+                    <h3 id="follow-up-title">후속 실험 가설</h3>
+                    <span class="badge text-bg-light" th:if="${followUp != null and followUp.hypothesis != null}"
+                          th:text="${followUp.assisted ? 'AI 보조' : '기본 규칙'}"></span>
+                </header>
+                <div class="prism-panel-body">
+                    <form th:if="${followUp == null}" method="post" th:action="@{/admin/experiments/{id}/follow-up(id=${experiment.id})}">
+                        <p>종료 결과와 주요 세션 경로를 검토합니다. AI가 연결된 경우 이름과 경로를 제외한 집계 수치로 검증 방법을 선택합니다.</p>
+                        <button class="btn btn-outline-primary">다음 가설 제안받기</button>
+                    </form>
+                    <th:block th:if="${followUp != null}">
+                        <strong th:if="${followUp.hypothesis == null}">제안 전 확인이 필요합니다</strong>
+                        <ul class="text-break"><li th:each="note : ${followUp.observations}" th:text="${note}"></li></ul>
+                        <form th:if="${followUp.hypothesis != null}" method="post"
+                              th:action="@{/admin/experiments/{id}/follow-up/draft(id=${experiment.id})}">
+                            <label for="next-hypothesis" class="form-label">검증할 가설</label>
+                            <textarea class="form-control" id="next-hypothesis" rows="3" name="hypothesis" maxlength="255"
+                                      required th:text="${followUp.hypothesis}"></textarea>
+                            <p class="small mt-2">탐색용 제안입니다. 승자를 판정하지 않습니다. 새 실험에서 변형과 표본을 다시 검토하세요.</p>
+                            <button class="btn btn-primary">가설로 새 초안 작성</button>
+                        </form>
+                    </th:block>
+                </div>
+            </section>
             <section th:if="${countReport == null}" class="prism-panel" aria-labelledby="experiment-test">
                 <header class="prism-panel-head"><h3 id="experiment-test" tabindex="-1">실험 검정</h3></header>
                 <div class="prism-panel-body">
