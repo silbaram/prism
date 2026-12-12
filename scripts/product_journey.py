@@ -211,7 +211,8 @@ def verify_journey(admin, api, key, http, sql, started, example):
         assert page.input_value("#experiment-feature") == "checkout.summary" and settings.nth(1).input_value() == "compact"
         page.fill("#experiment-key", "journey-second")
         settings.nth(1).select_option("wide")
-        assert start_experiment(plan_revenue=True) != first
+        second_detail = start_experiment(plan_revenue=True)
+        assert second_detail != first
         repeat_seconds = round(time.monotonic() - repeat_start, 2)
         second = wait_for_value(user, "EXPERIMENT", "journey-second")
         send(second["decision"])
@@ -219,9 +220,17 @@ def verify_journey(admin, api, key, http, sql, started, example):
         check_db()
         assert any(evaluate(f"journey-{i}")["values"]["layout"] == "wide" for i in range(100))
         verify_checkout(browser, example, api, key, sql)
+        page.goto(second_detail + "/analysis")
+        queue = page.locator("#observation-queue")
+        for width in (1280, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert "미확정 2명" in queue.inner_text(), queue.inner_text()
+            assert queue.locator("dd").all_inner_texts() == ["2명", "0명", "0명", "0명"]
+            assert queue.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth")
         assert not errors, errors
         browser.close()
     assert (len(expected), conversions, replays) == (41, 21, 3)
     return dict(first_seconds=first_seconds, repeat_seconds=repeat_seconds, exposures=len(expected),
                 conversions=conversions, replays=replays, rollback=True, follow_up_draft=True,
-                primary_metric_verified=True, checkout_verified=True, attribution_verified=True)
+                primary_metric_verified=True, checkout_verified=True, observation_queue_verified=True,
+                attribution_verified=True)

@@ -110,6 +110,8 @@ def verify(directory, stack, options, report, started):
     # BCrypt fixture for prism-test-password, used only on this disposable loopback installation.
     admin_settings = dict(PRISM_ADMIN_USERNAME="admin", SERVER_SERVLET_SESSION_COOKIE_SECURE="false",
                           PRISM_ADMIN_PASSWORD_HASH="$2b$04$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS")
+    if options.measure == "analysis":
+        admin_settings["PRISM_ANALYSIS_FINALIZATION_INTERVAL_MS"] = "1000"
     admin, admin_process = start("admin", admin_port, **admin_settings)
 
     def submit(path, form_path, fields):
@@ -135,6 +137,10 @@ def verify(directory, stack, options, report, started):
 
     assert sql("SELECT stage,installation_id FROM prism_installation").strip() == "staging\t" + env["PRISM_INSTALLATION_ID"]
     report["environment_verified"] = True
+    if options.measure == "analysis":
+        from release_measurements import measure_analysis
+        report["analysis"] = measure_analysis(sql)
+        return
     if options.product:
         integration_started = time.monotonic()
         from product_journey import verify_journey
@@ -162,6 +168,12 @@ def verify(directory, stack, options, report, started):
         result = json.loads(body)
         assert result["resultCode"] == "0000", (path, result["resultCode"])
         return result
+
+    if options.measure == "http":
+        from release_measurements import peak_traffic
+        report["http"] = peak_traffic(event, sql, options.rates, options.seconds, warmup=0)
+        assert all(r["direct_db_matches"] and not r["errors"] for r in report["http"]), report["http"]
+        return
 
     def visit(customer):
         identity = {"experimentKey": "release-check", "userId": f"customer-{customer:03}"}
@@ -291,7 +303,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
     parser.add_argument("--product", action="store_true", help="Check the operator journey using Playwright and Chromium")
-    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "peak", "sdk", "restart", "recovery", "endurance"),
+    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "analysis", "http", "peak", "sdk", "restart", "recovery", "endurance"),
                         help="Run all operational drills or repeat one independently")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
     parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")
@@ -299,8 +311,10 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if not __debug__:
         parser.error("verification requires Python assertions")
-    if min(options.rates) <= 0 or len(set(options.rates)) != len(options.rates) or options.seconds <= 0:
-        parser.error("rates must be distinct positive integers and seconds must be positive")
+    if options.product and options.measure in ("analysis", "http"):
+        parser.error("run the cold HTTP and analysis checks on a fresh installation without --product")
+    if min(options.rates) <= 0 or options.seconds <= 0:
+        parser.error("rates must be positive integers and seconds must be positive")
     archive = options.archive.resolve(strict=True)
     report = {"archive": archive.name}
     if options.measure or options.product:
@@ -319,4 +333,4 @@ if __name__ == "__main__":
         finally:
             if options.report:
                 options.report.write_text(json.dumps(report, indent=2) + "\n")
-    print("Release installation, attribution, readiness, persistence and backup restoration verified")
+    print("Selected release checks completed")

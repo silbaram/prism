@@ -19,30 +19,43 @@ ROOT = Path(__file__).resolve().parents[1]
 GATUS = "twinproduction/gatus:v5.25.2@sha256:9ff09fe5eb5e96b7f2126dc95b375a87a7bc16380d5cb9d798af4e0ef36f0049"
 
 
-def peak_traffic(event, sql, rates, seconds):
+def mysql_counters(sql):
+    # On the exclusive test database, count server work without sampling the request path.
+    rows = sql("""SHOW GLOBAL STATUS
+                  WHERE VARIABLE_NAME IN ('Com_select','Com_insert','Com_commit','Innodb_log_waits',
+                                          'Innodb_row_lock_time','Innodb_buffer_pool_reads')""")
+    return {k: int(v) for k, v in (row.split("\t") for row in rows.splitlines())}
+
+
+def peak_traffic(event, sql, rates, seconds, *, warmup=40):
     results = []
-    for i in range(40):
+    for i in range(warmup):
         event("/v1/assign", {"experimentKey": "release-check", "userId": f"warmup-{i}"})
-    for rate in rates:
-        prefix = f"peak-{rate}-"
+    for stage, rate in enumerate(rates, 1):
+        prefix = f"peak-{stage}-{rate}-"
+        before = mysql_counters(sql)
         slots = threading.BoundedSemaphore(32)
         scheduled = rate * seconds
 
         def visit(i, due):
             try:
                 identity = {"experimentKey": "release-check", "userId": prefix + str(i)}
+                sent = time.monotonic()
                 assignment = event("/v1/assign", identity)
                 variant = assignment["variant"]
-                latency = (time.monotonic() - due) * 1000
+                received = time.monotonic()
                 assert assignment["userId"] == identity["userId"] and variant in ("A", "B")
                 if i % 5 == 0:
                     event("/v1/conversions/exposure", dict(identity, eventName="purchase", variant=variant,
                                                            impressionId=assignment["remoteImpressionId"]))
-                return variant, latency, i % 5 == 0, identity["userId"], assignment["remoteImpressionId"]
+                return (variant, (received - due) * 1000, i % 5 == 0, identity["userId"],
+                        assignment["remoteImpressionId"], (sent - due) * 1000, (received - sent) * 1000,
+                        (time.monotonic() - received) * 1000 if i % 5 == 0 else None, i)
             finally:
                 slots.release()
 
         futures = []
+        dropped_by_second = Counter()
         start = time.monotonic()
         with ThreadPoolExecutor(max_workers=32) as pool:
             for i in range(scheduled):
@@ -50,23 +63,30 @@ def peak_traffic(event, sql, rates, seconds):
                 time.sleep(max(0, due - time.monotonic()))
                 if slots.acquire(blocking=False):
                     futures.append(pool.submit(visit, i, due))
+                else:
+                    dropped_by_second[i // rate] += 1
         elapsed = time.monotonic() - start
+        after = mysql_counters(sql)
         failures = Counter(type(f.exception()).__name__ for f in futures if f.exception())
         done = [f.result() for f in futures if not f.exception()]
-        latencies = sorted(sample[1] for sample in done)
-        def percentile(p):
-            return round(latencies[math.ceil(p * len(latencies)) - 1], 2) if latencies else None
+        def percentile(p, column=1, samples=done):
+            values = sorted(sample[column] for sample in samples if sample[column] is not None)
+            return round(values[math.ceil(p * len(values)) - 1], 2) if values else None
         readback = sql(f"""SELECT i.variant, i.user_id, i.id, c.id IS NOT NULL
             FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
             AND c.user_id=i.user_id AND c.variant=i.variant AND c.experiment_key=i.experiment_key AND c.event_name='purchase'
             WHERE i.experiment_key='release-check' AND i.user_id LIKE '{prefix}%'""")
         observed = readback.splitlines()
-        expected = [f"{v}\t{user}\t{impression}\t{int(bought)}" for v, _, bought, user, impression in done]
+        expected = [f"{v}\t{user}\t{impression}\t{int(bought)}" for v, _, bought, user, impression, *_ in done]
         saved = [row.split("\t") for row in observed]
         counts = {v: (sum(a == v for a, *_ in saved), len({u for a, u, *_ in saved if a == v}),
                       sum(int(bought) for a, _, _, bought in saved if a == v)) for v in {row[0] for row in saved}}
         errors = scheduled - len(done)
-        result = dict(target_rps=rate, seconds=seconds, scheduled=scheduled, completed=len(done),
+        result = dict(stage=stage, target_rps=rate, seconds=seconds, scheduled=scheduled, completed=len(done),
+                      mysql_delta={k: after[k] - v for k, v in before.items()},
+                      dispatch_p95_ms=percentile(.95, 5), request_p95_ms=percentile(.95, 6),
+                      purchase_p95_ms=percentile(.95, 7), dropped_by_second=dict(dropped_by_second),
+                      first_second_p95_ms=percentile(.95, samples=[r for r in done if r[-1] < rate]),
                       successful_rps=round(len(done) / elapsed, 2), dropped=scheduled-len(futures),
                       errors=dict(failures), error_percent=round(100 * errors / scheduled, 4),
                       p50_ms=percentile(.50), p95_ms=percentile(.95), p99_ms=percentile(.99),
@@ -74,6 +94,65 @@ def peak_traffic(event, sql, rates, seconds):
         print("Peak", json.dumps(result), flush=True)
         results.append(result)
     return results
+
+
+def measure_analysis(sql):
+    """Publish all matured observations atomically. The real Admin scheduler completes them."""
+    sql("""
+        SET time_zone='+00:00';
+        SET @start=UTC_TIMESTAMP(6) - INTERVAL 10 DAY;
+        START TRANSACTION;
+        INSERT INTO experiments (experiment_key,description,goal_event_name,status,configuration_locked)
+            VALUES ('fixture-count','','purchase','ENDED',1),('fixture-net','','purchase','ENDED',1),
+                   ('fixture-retention','','purchase','ENDED',1),('fixture-rate','','purchase','ENDED',1);
+        INSERT INTO variants (experiment_id,name,weight)
+            SELECT id,v.name,50 FROM experiments CROSS JOIN (SELECT 'A' name UNION ALL SELECT 'B') v;
+        INSERT INTO analysis_plans (experiment_id,control_variant,outcome_hours,lateness_hours,segments_json,
+                                    cuped_enabled,created_at,primary_metric,revenue_currency)
+            SELECT id,'A',IF(experiment_key='fixture-net',168,48),1,'{}',0,@start - INTERVAL 1 DAY,
+                   CASE experiment_key WHEN 'fixture-net' THEN 'NET_REVENUE_PER_USER'
+                   WHEN 'fixture-retention' THEN 'RETENTION_D1' WHEN 'fixture-count' THEN 'EVENTS_PER_USER'
+                   ELSE 'CONVERSION_RATE' END,IF(experiment_key='fixture-net','USD',NULL)
+              FROM experiments;
+        INSERT INTO log_impression (experiment_key,variant,user_id,timestamp)
+            WITH RECURSIVE numbers(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM numbers WHERE n<49)
+            SELECT e.experiment_key,IF(b.n%2=0,'A','B'),CONCAT('bench-',a.n*50+b.n),@start
+              FROM experiments e CROSS JOIN numbers a CROSS JOIN numbers b;
+        INSERT INTO log_conversion (experiment_key,variant,user_id,impression_id,event_name,timestamp,amount_minor,currency)
+            SELECT i.experiment_key,i.variant,i.user_id,i.id,'purchase',@start + INTERVAL h.n HOUR,1500,'USD'
+              FROM log_impression i CROSS JOIN (SELECT 1 n UNION ALL SELECT 25 UNION ALL SELECT 26) h
+             WHERE CAST(SUBSTRING(i.user_id,7) AS UNSIGNED)%5=0;
+        INSERT INTO revenue_refund(event_id,purchase_id,amount_minor,occurred_at)
+            SELECT UUID(),id,200,@start + INTERVAL 2 HOUR FROM log_conversion WHERE timestamp=@start + INTERVAL 1 HOUR;
+        INSERT INTO analysis_observations (id,experiment_id,user_id,variant,exposure_id,exposed_at,outcome_ends_at,
+                                           matures_at,segments_json)
+            SELECT SHA2(CONCAT(e.id,':',i.user_id),256),e.id,i.user_id,i.variant,i.id,@start,
+                   TIMESTAMPADD(HOUR,a.outcome_hours,@start),TIMESTAMPADD(HOUR,a.outcome_hours+1,@start),'{}'
+              FROM log_impression i JOIN experiments e ON e.experiment_key=i.experiment_key
+              JOIN analysis_plans a ON a.experiment_id=e.id;
+        COMMIT;
+    """)
+    started = time.monotonic()
+    remaining = 10000
+    while remaining:
+        remaining = int(sql("SELECT COUNT(*) FROM analysis_observations WHERE finalized_at IS NULL"))
+        if not remaining:
+            break
+        if time.monotonic() - started > 240:
+            raise TimeoutError(f"{remaining} observations still pending")
+        time.sleep(.5)
+    seconds = time.monotonic() - started
+    checks = sql("""SELECT p.primary_metric,COUNT(*),
+        SUM(o.invalid_reason IS NOT NULL OR o.outcome_value IS NULL OR o.outcome_value <>
+            IF(CAST(SUBSTRING(o.user_id,7) AS UNSIGNED)%5=0,
+               CASE p.primary_metric WHEN 'RETENTION_D1' THEN 1 WHEN 'NET_REVENUE_PER_USER' THEN 4300 ELSE 3 END,0))
+        FROM analysis_observations o JOIN analysis_plans p ON o.experiment_id=p.experiment_id
+        GROUP BY p.primary_metric""").splitlines()
+    assert len(checks) == 4 and all(row.endswith("\t2500\t0") for row in checks), checks
+    result = dict(observations=10000, seconds=round(seconds, 2), users_per_second=round(10000/seconds, 1),
+                  interval_ms=1000, per_metric=2500, mismatches=0)
+    print("Analysis", json.dumps(result), flush=True)
+    return result
 
 
 def prepare_sdk(directory):
