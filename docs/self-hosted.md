@@ -36,14 +36,15 @@ JVM 이외의 서비스는 서버에서 HTTP로 기능 키를 평가하고 실�
 Linux에서 Python 3.11 이상으로 ZIP의 도구를 실행하면 한 설치에 필요한 DB 연결 정보, 독립 Compose 프로젝트 이름, 설치 ID, 서버·클라이언트 키를 생성합니다. 저장소 밖의 새 경로를 지정하세요. 기존 디렉터리에는 쓰지 않습니다. 환경마다 한 번만 실행하고 생성한 파일을 비밀 저장소에 보관하세요.
 
 ```bash
-python3 init-environment.py production "$HOME/prism-production" --mysql-port 3306
+python3 init-environment.py production "$HOME/prism-production" --mysql-port 3306 --admin operator --approver reviewer
 chmod a+r schema.sql app-grants.sql
 docker compose --env-file "$HOME/prism-production/compose.env" -f compose.yaml up -d --wait
 ```
 
 - `compose.env`는 DB 초기화에만 씁니다. 기존 셸의 같은 이름 환경 변수가 파일 값보다 우선하므로 새 셸에서 실행하세요. 같은 호스트의 다른 환경에는 다른 포트를 지정하세요.
 - `database.env`를 API와 Admin 양쪽에, `api.env`를 API에, `client.env`의 키는 연동할 서버에만 전달합니다. systemd의 EnvironmentFile 형식입니다. 셸에서 파일을 직접 실행하지 마세요.
-- 관리자 계정과 BCrypt 해시는 아래 안내를 따라 `admin.env`에 별도로 준비합니다. 운영에서는 승인자 계정도 준비하세요. 서비스의 SDK 주소와 TLS 설정은 설치 위치에 맞게 지정하세요.
+- `--admin`을 지정하면 터미널에서 관리자 암호를 두 번 묻고 배포본 JAR로 BCrypt 해시를 생성해 `admin.env`에 기록합니다. 운영에서는 `--approver`도 지정하고 별도 승인자가 다른 암호를 직접 입력합니다. 개발과 스테이징에서는 `--admin`만 사용합니다. 생성된 설정은 HTTPS 쿠키를 사용하므로 TLS 프록시를 설정하세요.
+- 비밀 관리 시스템에서 계정을 별도로 준비할 때는 두 옵션을 모두 생략하고 `admin.env`를 직접 준비하세요. 운영에서는 승인자 계정과 해시도 필요합니다.
 - 첫 기동 시 DB에 환경과 설치 ID가 기록됩니다. 이후 다른 환경·설치 ID를 가진 API 또는 Admin은 시작되지 않습니다. 복원할 때 원래 `database.env`와 함께 사용하세요. 생성 도구가 만든 설정으로 DB를 시작했다면 아래 수동 생성 단계를 건너뛰세요.
 
 대화형 터미널에서 `java -jar lib/prism-admin.jar --hash-password`를 실행하면 암호를 화면에 표시하지 않고 BCrypt 해시를 생성합니다. 입력은 UTF-8 기준 1~72바이트입니다. 생성된 해시를 `PRISM_ADMIN_PASSWORD_HASH` 값으로 보관하세요. 이 명령은 서버를 시작하지 않습니다.
@@ -75,7 +76,7 @@ export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/prism?connectionTimeZo
 | 프로세스 | 로컬 바인딩 | 추가 설정 | 시작 명령 |
 |---|---|---|---|
 | API | `SERVER_ADDRESS=127.0.0.1`, `SERVER_PORT=8080` | `PRISM_API_KEYS`에 32자 이상의 무작위 키 | `java -jar lib/prism-api.jar` |
-| Admin | `SERVER_ADDRESS=127.0.0.1`, `SERVER_PORT=8070` | `PRISM_ADMIN_USERNAME`, `PRISM_ADMIN_PASSWORD_HASH`, `SERVER_SERVLET_SESSION_COOKIE_SECURE=true` | `java -jar lib/prism-admin.jar` |
+| Admin | `SERVER_ADDRESS=127.0.0.1`, `SERVER_PORT=8070` | `PRISM_ADMIN_USERNAME`, `PRISM_ADMIN_PASSWORD_HASH`, `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`. 운영에서는 `PRISM_ADMIN_APPROVER_USERNAME`, `PRISM_ADMIN_APPROVER_PASSWORD_HASH` 추가 | `java -jar lib/prism-admin.jar` |
 
 두 프로세스에 DB 연결 설정을 전달하고 MySQL 관리자 비밀번호는 DB 초기화에만 제공하세요. SDK 키는 `openssl rand -hex 32`로 생성할 수 있습니다. Admin 해시는 `htpasswd -nBC 12 admin`을 실행해 비밀번호를 입력한 뒤 출력에서 `admin:` 뒤의 값을 그대로 보관하세요. Admin은 운영자 전용 경로로 노출하고 SDK 키는 서비스 백엔드의 비밀 저장소에 둡니다. 원격 MySQL은 TLS와 서버 신원 검증을 사용하세요. 모니터링과 가드레일 수신 주소를 사용할 때에는 배포 환경의 주소와 담당자를 지정합니다.
 

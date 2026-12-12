@@ -97,18 +97,15 @@ def check_order(url):
 def run_demo(work, stack, check):
     db_port, api_port, admin_port = ports(3)
     config = work / "settings"
-    runpy.run_path(str(ROOT / "init-environment.py"))["initialize"]("development", config, db_port)
+    setup = runpy.run_path(str(ROOT / "init-environment.py"))
+    setup["initialize"]("development", config, db_port)
 
     def settings(name):
         return dict(row.split("=", 1) for row in (config / name).read_text().splitlines())
 
     env = {name: os.environ[name] for name in ("PATH", "HOME", "JAVA_HOME", "LANG") if name in os.environ}
     password = secrets.token_urlsafe(20)
-    admin_jar = ROOT / "lib/prism-admin.jar"
-    hashed = subprocess.run(["java", "-jar", admin_jar, "--hash-password"], text=True, check=True,
-                            input=password + "\n", stdout=subprocess.PIPE, timeout=30, env=env, cwd=work).stdout.strip()
-    if not re.fullmatch(r"\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}", hashed):
-        raise RuntimeError("관리자 암호를 준비하지 못했습니다. 배포 ZIP과 JDK 21을 확인하세요.")
+    hashed = setup["hash_password"](password)
     print("1/3  임시 개발 DB를 준비합니다.", flush=True)
     for name in ("compose.yaml", "schema.sql", "app-grants.sql"):
         shutil.copyfile(ROOT / name, work / name)
@@ -182,7 +179,7 @@ def main():
             run_demo(Path(directory), stack, args.check)
     except KeyboardInterrupt:
         print("예제를 종료했습니다.")
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"실행 실패  {error}\n")
 
 
