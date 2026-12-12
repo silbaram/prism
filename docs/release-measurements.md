@@ -3,8 +3,8 @@
 고객의 예상 피크나 복구 목표가 아직 없으면 같은 패키지와 조건으로 기준값을 측정합니다. 이 절차는 테스트용 실험과 사용자만 사용합니다. Linux, JDK 21, Python 3.11 이상, Docker Compose v2, Gradle 의존성 저장소와 Docker 이미지에 대한 접근이 필요합니다.
 
 ```bash
-./gradlew -PprismVersion=1.0.0-rc.9 prismDistribution
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.zip \
+./gradlew -PprismVersion=1.0.0-rc.10 prismDistribution
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
   --measure --rates 25 75 150 --seconds 30 \
   --report build/distributions/measurements.json
 ```
@@ -16,13 +16,15 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.z
 ## HTTP와 SDK, 관측 확정을 동시에 검증하기
 
 ```bash
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.zip \
-  --measure mixed --timings --rates 75 75 150 150 --seconds 15 --sdk-rate 120 \
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
+  --measure mixed --timings --rates 75 75 150 150 --seconds 15 --sdk-rate 120 --revisit-percent 30 --with-segments \
   --report build/mixed.json
 ```
 
 - Admin으로 전환율 계획을 고정하고 실험을 시작합니다. 같은 API와 MySQL에서 디스크 저장을 켠 LOCAL SDK와 HTTP 요청을 처리합니다. SDK의 첫 노출 저장과 이전 관측 1만 건의 준비를 확인한 뒤 첫 HTTP 구간을 시작합니다. 이전 관측은 별도 실험 4개에 속하며 1초 간격으로 실행하는 Admin 작업이 처리합니다.
-- SDK 입력은 HTTP 예정 시간의 합보다 20초 길게 실행합니다. 위 조건에서는 SDK 9,600명과 HTTP 6,750명이 각각 5명당 한 번 구매를 보냅니다. 새 노출의 실험·사용자·변형·노출 시각이 미확정 관측과 일치해야 합니다. 이전 관측은 지표별로 사용자의 예상 결과를 대조합니다. SDK의 마지막 노출이 HTTP의 마지막 노출보다 빠르면 동시 부하 조건을 충족하지 못해 실패합니다.
+- SDK 입력은 HTTP 예정 시간의 합보다 20초 길게 실행합니다. 위 조건에서는 SDK 9,600명과 HTTP 6,750회 방문을 생성하고 각각 5번마다 구매를 보냅니다. 사용자별 최초 노출의 실험·변형·시각을 미확정 관측과 대조합니다. 이전 관측은 지표별로 사용자의 예상 결과를 대조합니다. SDK의 마지막 노출이 HTTP의 마지막 노출보다 빠르면 동시 부하 조건을 충족하지 못해 실패합니다.
+- `--revisit-percent`는 각 HTTP 구간의 예정 방문 중 기존 사용자에게 배정할 비율입니다. 0~99를 지정하며 기본값은 0입니다. 구간마다 소수점 이하는 버리고, 첫 방문 이후에 재방문을 섞습니다. 같은 구간 번호와 조건이면 같은 사용자 순서가 생성됩니다. 미발송이나 실패가 있으면 완료 기준의 `unique_users`, `return_visits`가 예정과 다를 수 있습니다. 재방문 시 변형이 바뀌거나 구매가 해당 방문의 노출과 다르면 실패합니다. `new_p95_ms`, `returning_p95_ms`를 함께 확인하세요.
+- `--with-segments`는 혼합 시험의 분석 계획에 기기와 유입 경로를 등록합니다. SDK에 모바일과 데스크톱을 1대 1, 검색과 직접 유입을 1대 2로 지정하고 사용자별 값이 DB에 저장됐는지 검사합니다. 재방문율과 분포는 합성 예시입니다.
 - `http`에는 구간별 완료와 미발송, `persistent_peak`에는 SDK 거절과 대기, `analysis`에는 기존 관측 확정 시간과 오차, `enrollment`에는 새 사용자 등록과 마지막 노출 시각 차이가 기록됩니다. 같은 DB에서 동시에 측정하므로 HTTP와 SDK의 `mysql_delta`에는 서로의 작업도 들어갑니다. 두 값을 합산하지 마세요.
 - 기본 HTTP 발생기는 로컬의 별도 Python 프로세스입니다. 배정과 구매를 처리하는 작업자 한도는 32개입니다. `--load-host prism-load`를 명시하면 신뢰하는 전용 SSH 호스트에서 실행합니다. 미리 등록한 호스트 키, 비대화형 SSH 로그인, 루프백 포트 전달 권한, Python 3.11 이상이 필요합니다. API와 같은 번호의 포트가 원격 호스트에서 사용 가능해야 합니다.
 - 원격 실행은 테스트용 API만 SSH로 전달합니다. 원격에서 이 저장소의 `scripts/http_probe.py`를 실행하고 일회용 SDK 키를 표준 입력으로 전송하므로 직접 관리하는 호스트만 지정하세요. DB와 Admin의 접속 정보는 제공하지 않습니다. 측정에는 SSH 터널의 전송 시간도 포함됩니다. 운영 서비스의 직접 연결 지연과 구분하세요.
@@ -32,9 +34,9 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.z
 같은 패키지의 첫 요청과 후속 요청을 비교하려면 아래 명령을 실행합니다. 각 명령은 빈 DB를 만들고 완료 후 삭제합니다. 두 측정은 배포 검증 중 관련 단계만 실행합니다. DB 재기동과 백업 복구는 기본 검증과 `--measure recovery`에서 따로 확인하세요.
 
 ```bash
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.zip \
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
   --measure http --rates 75 75 150 150 --seconds 20 --report build/http.json
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.zip \
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
   --measure analysis --report build/analysis.json
 ```
 
@@ -47,7 +49,7 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.z
 ### DB 연결과 쓰기 지연
 
 ```bash
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.zip \
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
   --measure http --timings --rates 75 75 150 150 --seconds 20 --report build/http-timings.json
 ```
 
@@ -101,7 +103,7 @@ RC.5의 `--measure restart`에서는 메모리 모드의 강제 종료 직전 �
 ## 3. 장애 통보와 새 DB 복구
 
 ```bash
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.zip \
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
   --product --measure recovery --recovery-users 100000 --report build/recovery.json
 ```
 
@@ -112,6 +114,27 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.z
 Gatus가 API와 Admin의 `/readyz`를 각각 5초마다 확인합니다. 연속 2회 실패하면 `TRIGGERED`, 연속 2회 성공하면 `RESOLVED`를 Bearer 인증이 적용된 로컬 웹훅에 보냅니다. 웹훅 수신기는 인증된 통보가 처음 도착한 시각을 기록합니다.
 
 감시가 정상 상태를 확인하면 백업을 만들고, 백업 직후 노출 한 건을 추가한 다음 DB를 중단합니다. 장애 통보를 받은 뒤 별도 볼륨의 **새 MySQL**을 기동하고 덤프를 복원합니다. 두 서비스를 새 DB에 연결하고 노출·전환 귀속의 해시, 새 배정과 구매, Admin 로그인을 확인합니다. JSON에는 DB 중단 명령부터 업무 요청 성공까지의 경과 시간과 두 복구 통보의 수신 시간이 포함됩니다. 백업 뒤에 추가한 한 건은 복원 시점과 데이터 손실 범위를 확인하기 위한 표식입니다.
+
+### 백업 이후 특정 거래까지 복구하기
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
+  --measure recovery --recovery-users 100000 --point-in-time --max-lost-events 0 \
+  --report build/replay.json
+```
+
+이 검증은 같은 Docker 호스트에 미리 준비한 MySQL 8.4 대기 DB와 별도 볼륨을 사용합니다. 시험용 복제 계정은 임시 DB에서만 만들며 TLS 연결로 바이너리 로그를 수신합니다. SQL 적용은 복원 전까지 중지합니다.
+
+1. 원본 DB에서 쓰기가 없는 구간을 선택해 백업합니다. 백업 전후 로그 위치가 다르면 중단합니다.
+2. 노출을 기록하고 바이너리 로그 파일을 교체한 뒤 그 노출의 구매를 전송합니다. 구매 직후 위치와 전체 DB 해시를 보관합니다.
+3. 제외할 노출을 추가하고 대기 DB가 이 거래까지 받은 것을 확인한 뒤 수신을 끊고 원본을 중지합니다.
+4. 대기 DB에 백업을 복원하고 해시를 확인합니다. MySQL이 보관한 릴레이 로그를 구매 시점까지만 적용합니다. 전체 DB 해시, 구매의 노출 귀속, 이후 노출 제외와 새 요청 처리를 검사합니다.
+
+`point_in_time`의 `start`, `cutoff`, `received_through`는 각각 백업, 목표 거래, 수신 종료 시점의 파일명과 바이트 위치입니다. `--max-lost-events`는 선택한 복구 범위에서 시험용 거래의 허용 손실 건수이며 의도적으로 제외한 거래는 세지 않습니다. `--max-recovery-seconds`는 원본 중단 명령부터 배정·구매·관리자 로그인 확인까지의 허용 시간입니다. 기준을 넘으면 보고서를 남기고 실패합니다.
+
+대기 DB 기동은 이 시험의 장애 시간에 포함되지 않습니다. 두 DB가 같은 호스트에 있어 호스트 전체 장애, 별도 지역으로의 복제 지연과 실제 운영 중의 연속 백업을 검증하려면 별도 훈련이 필요합니다.
+
+### 외부 감시 설정
 
 실제 고객 배포에서는 Gatus를 Prism과 다른 장애 영역에서 실행하세요. [감시 설정](../deploy/monitoring/gatus.yaml)에 다음 환경 값을 전달합니다.
 

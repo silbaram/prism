@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import release_measurements as measurements
+from http_probe import visitors
+from recovery_drill import RelayArchive, coordinates
 
 
 class MeasurementTests(unittest.TestCase):
@@ -76,6 +78,38 @@ class MeasurementTests(unittest.TestCase):
         self.assertNotEqual(digest(b"INSERT " + column), digest(b"INSERT " + explicit))
         self.assertNotEqual(digest(column + b"INSERT INTO orders VALUES (1)"),
                             digest(explicit + b"INSERT INTO orders VALUES (2)"))
+
+    def test_revisit_sample_is_reproducible_and_includes_paying_customers(self):
+        for length in (1, 7, 100, 1125):
+            for percent in (0, 30, 99):
+                ids = list(visitors(length, percent, 1))
+                self.assertEqual(len(set(ids)), length - length * percent // 100)
+                self.assertEqual(list(visitors(length, percent, 1)), ids)
+        example = list(visitors(1125, 30, 1))
+        self.assertTrue(any(example[i] in example[:i] for i in range(0, len(example), 5)))
+
+    def test_returning_user_cannot_change_variant_even_when_both_records_exist(self):
+        rows = [["A", 4, True, "peak-1-2-0", 4, 1, 3, 4, 0], ["B", 6, False, "peak-1-2-0", 5, 1, 5, None, 1]]
+        def probe(*_):
+            return dict(elapsed=1, failures={}, dropped_by_second={}, done=rows)
+        def sql(query):
+            return "Com_commit\t1" if "SHOW GLOBAL" in query else "A\tpeak-1-2-0\t4\t1\nB\tpeak-1-2-0\t5\t0"
+        with self.assertRaisesRegex(AssertionError, "Variant changed"):
+            measurements.peak_traffic(None, sql, [2], 1, warmup=0, probe=probe)
+
+    def test_relay_refuses_ambiguous_snapshot_and_wrong_replay_boundary(self):
+        relay = object.__new__(RelayArchive)
+        relay.start = ("binlog.000001", 100)
+        relay.source = lambda _: "binlog.000001\t120"
+        with self.assertRaisesRegex(AssertionError, "Source changed"):
+            relay.receive()
+        with self.assertRaises(ValueError):
+            coordinates(lambda _: "../invalid\t120")
+        relay.cutoff = ("binlog.000002", 220)
+        relay.target = lambda _, **options: "Replica_SQL_Running: No\nLast_IO_Errno: 0\nLast_SQL_Errno: 0\n" \
+                                 "Relay_Source_Log_File: binlog.000002\nExec_Source_Log_Pos: 221"
+        with self.assertRaises(AssertionError):
+            relay.replay()
 
     def test_empty_timer_interval_has_no_mean(self):
         elapsed = measurements.timer_deltas({"db": (3, 7.5)}, {"db": (3, 7.5)})

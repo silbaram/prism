@@ -56,7 +56,7 @@ def timer_deltas(before, after):
     return deltas
 
 
-def http_probe(api_port, key, host=None):
+def http_probe(api_port, key, host=None, revisit_percent=0):
     script = ROOT / "scripts/http_probe.py"
     command = [sys.executable, "-I", str(script)]
     if host:
@@ -68,7 +68,7 @@ def http_probe(api_port, key, host=None):
 
     def run(stage, rate, seconds):
         # The ephemeral test key travels on stdin, outside command lines, logs and reports.
-        data = dict(api_port=api_port, key=key, stage=stage, rate=rate, seconds=seconds)
+        data = dict(api_port=api_port, key=key, stage=stage, rate=rate, seconds=seconds, revisit_percent=revisit_percent)
         process = subprocess.run(command, input=json.dumps(data), text=True, stdout=subprocess.PIPE,
                                  timeout=seconds + 60, check=True)
         return json.loads(process.stdout)
@@ -106,8 +106,17 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
         saved = [row.split("\t") for row in observed]
         counts = {v: (sum(a == v for a, *_ in saved), len({u for a, u, *_ in saved if a == v}),
                       sum(int(bought) for a, _, _, bought in saved if a == v)) for v in {row[0] for row in saved}}
+        visitors = {}
+        first, repeat = [], []
+        for row in done:  # Futures are collected in dispatch order, regardless of the completion order.
+            user = row[3]
+            (repeat if user in visitors else first).append(row)
+            assert visitors.setdefault(user, row[0]) == row[0], "Variant changed on a return visit"
         errors = scheduled - len(done)
         result = dict(stage=stage, target_rps=rate, seconds=seconds, scheduled=scheduled, completed=len(done),
+                      unique_users=len(first), return_visits=len(repeat),
+                      returning_purchases=sum(row[2] for row in repeat),
+                      new_p95_ms=percentile(.95, samples=first), returning_p95_ms=percentile(.95, samples=repeat),
                       mysql_delta={k: after[k] - v for k, v in before.items()},
                       dispatch_p95_ms=percentile(.95, 5), request_p95_ms=percentile(.95, 6),
                       purchase_p95_ms=percentile(.95, 7), dropped_by_second=dict(dropped_by_second),
@@ -186,19 +195,32 @@ def measure_analysis(sql, *, ready=None):
     return result
 
 
-def verify_mixed_observations(sql, stages, sdk_users):
-    enrolled, mismatches, lag_ms = map(int, sql("""
-        SELECT COUNT(*), SUM(o.id IS NULL OR o.user_id<>i.user_id OR o.variant<>i.variant
-            OR o.exposed_at<>i.timestamp OR o.invalid_reason IS NOT NULL OR o.finalized_at IS NOT NULL),
-            TIMESTAMPDIFF(MICROSECOND, MAX(IF(i.user_id LIKE 'peak-%',i.timestamp,NULL)),
-                MAX(IF(i.user_id LIKE 'sdk-durable-%',i.timestamp,NULL))) DIV 1000
-        FROM log_impression i JOIN experiments e ON e.experiment_key=i.experiment_key
-        LEFT JOIN analysis_observations o ON o.experiment_id=e.id AND o.exposure_id=i.id
-        WHERE e.experiment_key='release-check'
+def verify_mixed_observations(sql, stages, sdk_users, with_segments=False):
+    enrolled, mismatches, lag_ms, segmented, nonempty = map(int, sql("""
+        WITH visits AS (
+            SELECT e.id AS experiment_id, i.user_id, MIN(i.timestamp) AS first_at, MAX(i.timestamp) AS last_at,
+                   MIN(i.variant) AS variant, COUNT(DISTINCT i.variant) AS variants
+            FROM log_impression i JOIN experiments e ON e.experiment_key=i.experiment_key
+            WHERE e.experiment_key='release-check' GROUP BY e.id,i.user_id
+        )
+        SELECT COUNT(*), SUM(v.variants<>1 OR o.id IS NULL OR i.id IS NULL OR i.user_id<>v.user_id
+            OR i.experiment_key<>'release-check' OR i.timestamp<>v.first_at OR o.variant<>v.variant
+            OR o.exposed_at<>v.first_at OR o.invalid_reason IS NOT NULL OR o.finalized_at IS NOT NULL),
+            TIMESTAMPDIFF(MICROSECOND, MAX(IF(v.user_id LIKE 'peak-%',v.last_at,NULL)),
+                MAX(IF(v.user_id LIKE 'sdk-durable-%',v.last_at,NULL))) DIV 1000,
+            COUNT(IF(v.user_id LIKE 'sdk-durable-%' AND JSON_LENGTH(o.segments_json)=2
+                AND JSON_UNQUOTE(JSON_EXTRACT(o.segments_json,'$.device')) =
+                    IF(MOD(SUBSTRING_INDEX(v.user_id,'-',-1),2)=0,'mobile','desktop')
+                AND JSON_UNQUOTE(JSON_EXTRACT(o.segments_json,'$.channel')) =
+                    IF(MOD(SUBSTRING_INDEX(v.user_id,'-',-1),3)=0,'search','direct'),1,NULL)),
+            COUNT(IF(JSON_LENGTH(o.segments_json)>0,1,NULL))
+        FROM visits v LEFT JOIN analysis_observations o ON o.experiment_id=v.experiment_id AND o.user_id=v.user_id
+        LEFT JOIN log_impression i ON i.id=o.exposure_id
     """).split())
-    assert enrolled == sdk_users + sum(stage["completed"] for stage in stages) and not mismatches
+    assert enrolled == sdk_users + sum(stage["unique_users"] for stage in stages) and not mismatches
+    assert segmented == nonempty == (sdk_users if with_segments else 0), "Unexpected SDK segment attribution"
     assert lag_ms >= 0, "SDK input ended before HTTP traffic finished"
-    return dict(enrolled=enrolled, mismatches=mismatches, sdk_tail_ms=lag_ms)
+    return dict(enrolled=enrolled, mismatches=mismatches, sdk_tail_ms=lag_ms, sdk_segmented=segmented)
 
 
 def prepare_sdk(directory):
@@ -231,10 +253,12 @@ def sdk_db_counts(sql, mode):
     return tuple(map(int, counts.split()))
 
 
-def local_peak(lib, api, key, sql, rate, seconds, persistent=False):
+def local_peak(lib, api, key, sql, rate, seconds, persistent=False, with_segments=False):
     mode = "durable" if persistent else "peak"
     storage = [lib.parent / "prism-peak-store"] if persistent else []
     before = mysql_counters(sql)
+    if with_segments:
+        storage.append("segments")
     measured = sdk_probe(lib, api, key, mode, rate, seconds, *storage)
     after = mysql_counters(sql)
     measured["mysql_delta"] = {k: after[k] - v for k, v in before.items()}

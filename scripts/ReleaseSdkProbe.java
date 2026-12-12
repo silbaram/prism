@@ -1,4 +1,6 @@
+import io.github.silbaram.prism.common.rest.dto.event.ExposureAnalysisContext;
 import io.github.silbaram.prism.sdk.EvaluationMode;
+import java.util.Map;
 import io.github.silbaram.prism.sdk.PrismClient;
 import io.github.silbaram.prism.sdk.PrismClientOptions;
 import java.time.Duration;
@@ -30,7 +32,8 @@ public class ReleaseSdkProbe {
             return;
         }
         if (mode.equals("peak") || mode.equals("durable")) {
-            measureLocalPeak(sdk, mode, Integer.parseInt(args[2]), Integer.parseInt(args[3]));
+            measureLocalPeak(sdk, mode, Integer.parseInt(args[2]), Integer.parseInt(args[3]),
+                    mode.equals("durable") && args.length > 5 && args[5].equals("segments"));
             sdk.close();
             return;
         }
@@ -69,7 +72,7 @@ public class ReleaseSdkProbe {
         System.exit(0); // The SDK shutdown hook drains its queue within the configured budget.
     }
 
-    private static void measureLocalPeak(PrismClient sdk, String mode, int rate, int seconds) throws Exception {
+    private static void measureLocalPeak(PrismClient sdk, String mode, int rate, int seconds, boolean segments) throws Exception {
         if (!sdk.refreshConfig()) throw new AssertionError("Initial config refresh failed");
         int total = Math.multiplyExact(rate, seconds);
         long[] assignmentNanos = new long[total];
@@ -82,7 +85,9 @@ public class ReleaseSdkProbe {
             long due = start + (long) i * 1_000_000_000L / rate;
             while (System.nanoTime() < due) LockSupport.parkNanos(due - System.nanoTime());
             String user = "sdk-" + mode + "-" + i;
-            var result = sdk.assign(user, "release-check");
+            var context = segments ? new ExposureAnalysisContext(Map.of(
+                    "device", i % 2 == 0 ? "mobile" : "desktop", "channel", i % 3 == 0 ? "search" : "direct")) : null;
+            var result = sdk.assign(user, "release-check", Map.of(), context);
             if ("0000".equals(result.getResultCode())) {
                 if (i == 0) firstId = result.getExposureEventId();
                 assignmentNanos[assigned++] = System.nanoTime() - due;

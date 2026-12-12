@@ -58,9 +58,12 @@ jobs:
       - name: Measure the release candidate on an isolated installation
         if: ${{ inputs.operational_drill }}
         run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure --recovery-users 100000 --report build/distributions/measurements.json
+      - name: Restore the last expected transaction from MySQL relay logs
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure recovery --point-in-time --recovery-users 100000 --max-lost-events 0 --report build/distributions/replay.json
       - name: Check simultaneous HTTP, SDK and analysis work
         if: ${{ inputs.operational_drill }}
-        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure mixed --timings --rates 75 75 150 150 --seconds 15 --report build/distributions/mixed.json
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure mixed --timings --revisit-percent 30 --with-segments --rates 75 75 150 150 --seconds 15 --report build/distributions/mixed.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ always() && inputs.operational_drill }}
         with:
@@ -68,3 +71,4 @@ jobs:
           path: |
             build/distributions/measurements.json
             build/distributions/mixed.json
+            build/distributions/replay.json

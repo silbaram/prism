@@ -2,13 +2,27 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
+import random
 import sys
 import threading
 import time
 import urllib.request
 
 
-def run(api_port, key, stage, rate, seconds):
+def visitors(scheduled, revisit_percent, stage):
+    # A fixed sample avoids coupling every fifth visit (purchase) to the return schedule.
+    randomizer = random.Random(stage)
+    returns = set(randomizer.sample(range(1, scheduled), scheduled * revisit_percent // 100))
+    unique = 0
+    for i in range(scheduled):
+        if i in returns:
+            yield randomizer.randrange(unique)
+        else:
+            yield unique
+            unique += 1
+
+
+def run(api_port, key, stage, rate, seconds, revisit_percent=0):
     prefix = f"peak-{stage}-{rate}-"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -24,9 +38,9 @@ def run(api_port, key, stage, rate, seconds):
     slots = threading.BoundedSemaphore(32)
     scheduled = rate * seconds
 
-    def visit(i, due):
+    def visit(i, user, due):
         try:
-            identity = {"experimentKey": "release-check", "userId": prefix + str(i)}
+            identity = {"experimentKey": "release-check", "userId": prefix + str(user)}
             sent = time.monotonic()
             assignment = event("/v1/assign", identity)
             variant = assignment["variant"]
@@ -45,11 +59,11 @@ def run(api_port, key, stage, rate, seconds):
     dropped_by_second = Counter()
     start = time.monotonic()
     with ThreadPoolExecutor(max_workers=32) as pool:
-        for i in range(scheduled):
+        for i, user in enumerate(visitors(scheduled, revisit_percent, stage)):
             due = start + i / rate
             time.sleep(max(0, due - time.monotonic()))
             if slots.acquire(blocking=False):
-                futures.append(pool.submit(visit, i, due))
+                futures.append(pool.submit(visit, i, user, due))
             else:
                 dropped_by_second[i // rate] += 1
     elapsed = time.monotonic() - start

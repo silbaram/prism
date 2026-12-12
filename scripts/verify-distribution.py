@@ -115,9 +115,10 @@ def verify(directory, stack, options, report, started):
     report["installation_seconds"] = round(time.monotonic() - started, 2)
     root_mysql = 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -u root "$@"'
 
-    def sql(query, **target):
+    def sql(query, *, column_names=False, **target):
         return compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "prism", "--batch",
-                       "--skip-column-names", "-e", query, capture_output=True, text=True, **target).stdout
+                       "--column-names" if column_names else "--skip-column-names",
+                       input=query, capture_output=True, text=True, **target).stdout
 
     assert sql("SELECT stage,installation_id FROM prism_installation").strip() == "staging\t" + env["PRISM_INSTALLATION_ID"]
     report["environment_verified"] = True
@@ -142,7 +143,11 @@ def verify(directory, stack, options, report, started):
     assert status == 200 and "release-check" in listing
     detail = re.search(r'href="(/admin/experiments/\d+)(?:\?[^"]*)?">release-check</a>', listing).group(1)
     if options.measure == "mixed":
-        assert submit(detail + "/analysis/plan", detail + "/analysis", {"controlVariant": "A"})[0] == 200
+        plan = {"controlVariant": "A"}
+        if options.with_segments:
+            plan["segments"] = "device=mobile,desktop\nchannel=search,direct"
+        assert submit(detail + "/analysis/plan", detail + "/analysis", plan)[0] == 200
+        report["sdk_segments"] = options.with_segments
     preflight = http(admin + detail + "/preflight", client=session)[1]
     version = re.search(r'name="editVersion"[^>]*value="(\d+)"', preflight).group(1)
     assert submit(detail + "/start", detail + "/preflight", dict(reviewed="true", editVersion=version))[0] == 200
@@ -159,8 +164,9 @@ def verify(directory, stack, options, report, started):
     def measure_http(name, warmup):
         from release_measurements import http_probe, peak_traffic
         report["http_generator"] = "ssh" if options.load_host else "local_process"
+        report["http_revisit_percent"] = options.revisit_percent
         stages = peak_traffic(event, sql, options.rates, options.seconds, warmup=warmup,
-                              probe=http_probe(api_port, key, options.load_host), metric=metric)
+                              probe=http_probe(api_port, key, options.load_host, options.revisit_percent), metric=metric)
         report[name] = stages
         report["all_scheduled_verified"] = all(
             stage["direct_db_matches"] and stage["scheduled"] == stage["completed"] for stage in stages)
@@ -170,6 +176,10 @@ def verify(directory, stack, options, report, started):
             dropped = sum(r["dropped"] for r in stages)
             print(f"HTTP target not verified: {completed}/{scheduled} completed, {dropped} unsent. Check stage results.",
                   file=sys.stderr, flush=True)
+        if options.measure != "mixed":
+            check_http(stages)
+
+    def check_http(stages):
         assert all(r["direct_db_matches"] for r in stages), "Database counts differ from client outcomes"
         assert all(not r["errors"] for r in stages), "HTTP request errors recorded"
 
@@ -180,7 +190,7 @@ def verify(directory, stack, options, report, started):
         seconds = len(options.rates) * options.seconds + 20
         ready = threading.Event()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            sdk = pool.submit(local_peak, lib, api, key, sql, options.sdk_rate, seconds, True)
+            sdk = pool.submit(local_peak, lib, api, key, sql, options.sdk_rate, seconds, True, options.with_segments)
             wait_for(lambda: sdk.done() or sql("SELECT 1 FROM log_impression WHERE user_id LIKE 'sdk-durable-%' LIMIT 1").strip(), "SDK delivery", 30)
             if sdk.done():
                 sdk.result()
@@ -193,12 +203,14 @@ def verify(directory, stack, options, report, started):
             measure_http("http", warmup=0)
             report["analysis"] = analysis.result()
             local = report["persistent_peak"] = sdk.result()
+        # Keep simultaneous SDK and analysis diagnostics even when HTTP requests fail.
+        check_http(report["http"])
         assert local["db_matches_admitted"] and local["assigned"] == local["attempted"]
         assert local["purchases"] == (local["attempted"] + 4) // 5
         assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"]
         assert not any(local[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
         from release_measurements import verify_mixed_observations
-        report["enrollment"] = verify_mixed_observations(sql, report["http"], local["assigned"])
+        report["enrollment"] = verify_mixed_observations(sql, report["http"], local["assigned"], options.with_segments)
         return
     if options.measure == "http":
         measure_http("http", warmup=0)
@@ -299,6 +311,10 @@ def verify(directory, stack, options, report, started):
     monitor_port, replacement_port = ports(2)
     replacement = dict(instance=project + "-recovery", port=replacement_port)
     stack.callback(compose, "down", "--volumes", **replacement)
+    relay = None
+    if options.point_in_time:
+        from recovery_drill import RelayArchive, coordinates
+        relay = RelayArchive(stack, compose, sql, replacement)
     with readiness_alerts(directory, api, admin, monitor_port, stop) as (healthy, received), tempfile.TemporaryFile() as backup:
         wait_for(healthy, "independent monitor to observe both healthy services")
         snapshot = attribution_digest(sql)
@@ -310,7 +326,21 @@ def verify(directory, stack, options, report, started):
         dump_hash = hashlib.file_digest(backup, "sha256").hexdigest()
         snapshot_hash = snapshot_digest(backup)
         marker = {"experimentKey": "release-check", "userId": "post-backup-marker"}
-        event("/v1/assign", marker)
+        if relay:
+            relay.receive()
+        exposure = event("/v1/assign", marker)
+        if relay:
+            sql("FLUSH BINARY LOGS")
+            event("/v1/conversions/exposure", dict(marker, eventName="purchase", variant=exposure["variant"],
+                                                    impressionId=exposure["remoteImpressionId"]))
+            cutoff = coordinates(sql)
+            snapshot = attribution_digest(sql)
+            with tempfile.TemporaryFile() as at_cutoff:
+                dump(at_cutoff)
+                cutoff_hash = snapshot_digest(at_cutoff)
+            assert coordinates(sql) == cutoff, "Source changed during cutoff verification"
+            event("/v1/assign", dict(marker, userId="after-cutoff"))
+            relay.seal(cutoff)
         outage = time.monotonic()
         compose("stop", "mysql")
         services = ("prism-api", "prism-admin")
@@ -318,7 +348,8 @@ def verify(directory, stack, options, report, started):
         stop(api_process)
         stop(admin_process)
         restore_start = time.monotonic()
-        compose("up", "-d", "--wait", "--wait-timeout", "180", **replacement)
+        if not relay:
+            compose("up", "-d", "--wait", "--wait-timeout", "180", **replacement)
         backup.seek(0)
         compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "prism", stdin=backup, **replacement)
         restore_end = time.monotonic()
@@ -326,6 +357,17 @@ def verify(directory, stack, options, report, started):
         with tempfile.TemporaryFile() as restored_dump:
             dump(restored_dump, **replacement)
             assert snapshot_digest(restored_dump) == snapshot_hash, "Restored schema or data differs"
+        if relay:
+            replay = report["point_in_time"] = relay.replay()
+            with tempfile.TemporaryFile() as at_cutoff:
+                dump(at_cutoff, **replacement)
+                assert snapshot_digest(at_cutoff) == cutoff_hash, "Replay differs from the cutoff snapshot"
+            assert sql("SELECT COUNT(*) FROM log_impression WHERE user_id='after-cutoff'", **replacement).strip() == "0"
+            count = sql("""SELECT COUNT(*) FROM log_impression i JOIN log_conversion c ON c.impression_id=i.id
+                           AND c.user_id=i.user_id AND c.variant=i.variant AND c.experiment_key=i.experiment_key
+                           WHERE i.user_id='post-backup-marker' AND c.event_name='purchase'""", **replacement)
+            assert count.strip() == "1"
+            replay.update(verified_cutoff_sha256=cutoff_hash, purchases_restored=1, intentionally_excluded_exposures=1)
         if history:
             check_history(lambda query: sql(query, **replacement), history)
         verified = time.monotonic()
@@ -333,7 +375,8 @@ def verify(directory, stack, options, report, started):
         start("api", api_port, **api_settings)
         start("admin", admin_port, **admin_settings)
         assert attribution_digest(lambda query: sql(query, **replacement)) == snapshot
-        assert sql("SELECT COUNT(*) FROM log_impression WHERE user_id='post-backup-marker'", **replacement).strip() == "0"
+        restored = int(sql("SELECT COUNT(*) FROM log_impression WHERE user_id='post-backup-marker'", **replacement))
+        assert restored == int(relay is not None)
         assigned = event("/v1/assign", dict(marker, userId="restored-customer"))
         event("/v1/conversions/exposure", dict(marker, userId="restored-customer", eventName="purchase",
                                                variant=assigned["variant"], impressionId=assigned["remoteImpressionId"]))
@@ -346,10 +389,14 @@ def verify(directory, stack, options, report, started):
                                   verification_seconds=round(verified-restore_end, 2),
                                   backup_seconds=round(backup_finished-before_backup, 2),
                                   backup_age_at_outage_seconds=round(outage-before_backup, 2),
-                                  fresh_db_and_import_seconds=round(restore_end-restore_start, 2),
+                                  preprovisioned_db=bool(relay), db_start_and_import_seconds=round(restore_end-restore_start, 2),
                                   outage_to_business_seconds=round(business_ready-outage, 2),
                                   seconds_from_outage={f"{s}_{state}": round(t-outage, 2) for (s,state),t in received.items()},
-                                  snapshot=snapshot, post_backup_exposures_lost=1)
+                                  snapshot=snapshot, post_backup_exposures_lost=1 - restored)
+        if options.max_recovery_seconds is not None:
+            assert business_ready - outage <= options.max_recovery_seconds, "Recovery exceeded time budget"
+        if options.max_lost_events is not None:
+            assert 1 - restored <= options.max_lost_events, "Recovery exceeded loss budget"
 
 
 if __name__ == "__main__":
@@ -363,7 +410,12 @@ if __name__ == "__main__":
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
     parser.add_argument("--load-host", help="Trusted SSH alias for the HTTP generator (requires Python 3.11+)")
     parser.add_argument("--sdk-rate", type=int, default=120, help="Concurrent disk-backed LOCAL users per second in mixed mode")
+    parser.add_argument("--revisit-percent", type=int, default=0, help="Fraction of HTTP visits returning within each stage (0–99 percent)")
+    parser.add_argument("--with-segments", action="store_true", help="Attach and verify device and channel on mixed SDK traffic")
     parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")
+    parser.add_argument("--point-in-time", action="store_true", help="Replay MySQL relay logs up to an exact transaction on a standby")
+    parser.add_argument("--max-recovery-seconds", type=int, help="Fail if outage to verified business recovery exceeds this time")
+    parser.add_argument("--max-lost-events", type=int, help="Fail if more expected events are lost before the chosen recovery point")
     parser.add_argument("--recovery-users", type=int, default=0,
                         help="Seed up to 1,000,000 historical users before the disaster recovery drill")
     parser.add_argument("--report", type=Path, help="Write measured results to this JSON file")
@@ -371,6 +423,11 @@ if __name__ == "__main__":
     if not 0 <= options.recovery_users <= 1_000_000 or (
             options.recovery_users and options.measure not in ("recovery", "all")):
         parser.error("--recovery-users requires --measure recovery or all and 0–1,000,000 users")
+    budgets = (options.max_recovery_seconds, options.max_lost_events)
+    if (options.point_in_time or any(v is not None for v in budgets)) and options.measure not in ("recovery", "all"):
+        parser.error("recovery options require --measure recovery or all")
+    if any(v is not None and v < 0 for v in budgets):
+        parser.error("recovery budgets must be non-negative")
     if not __debug__:
         parser.error("verification requires Python assertions")
     if options.product and options.measure in ("analysis", "http", "mixed"):
@@ -378,6 +435,10 @@ if __name__ == "__main__":
     if options.load_host is not None and (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", options.load_host)
                                           or options.measure not in ("http", "mixed", "peak", "all")):
         parser.error("--load-host requires a trusted SSH alias and --measure http, mixed, peak, or all")
+    if options.with_segments and options.measure != "mixed":
+        parser.error("--with-segments requires --measure mixed")
+    if not 0 <= options.revisit_percent <= 99 or (options.revisit_percent and options.measure not in ("http", "mixed", "peak", "all")):
+        parser.error("--revisit-percent requires HTTP traffic and a percentage from 0 through 99")
     if options.timings and options.measure not in ("http", "mixed", "peak", "all"):
         parser.error("--timings requires --measure http, mixed, peak, or all")
     if min(options.rates) <= 0 or options.seconds <= 0 or options.sdk_rate <= 0:
