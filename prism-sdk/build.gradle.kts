@@ -26,6 +26,9 @@ dependencies {
     implementation("com.github.ben-manes.caffeine:caffeine:3.2.3")
 
     // 테스트 의존성
+    // Only applications opting into the persistent LOCAL queue need MVStore.
+    compileOnly("com.h2database:h2:2.4.240")
+    testRuntimeOnly("com.h2database:h2:2.4.240")
     testImplementation(kotlin("test-junit5"))
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:6.0.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.11.0")

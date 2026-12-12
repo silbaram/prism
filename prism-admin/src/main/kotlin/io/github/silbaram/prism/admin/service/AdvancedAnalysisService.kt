@@ -1,16 +1,19 @@
 package io.github.silbaram.prism.admin.service
 
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.CountOutcomeGroup
 import org.springframework.stereotype.Service
 
 data class AdvancedGroup(val variant: String, val users: Long, val conversions: Long, val rate: Double?, val baselineUsers: Long)
 data class AdvancedComparison(val variant: String, val difference: Double?, val sequential: AnalysisInterval?,
     val bayesian: BayesianEffect?, val cuped: CupedEffect?)
 data class SegmentEffect(val key: String, val value: String?, val group: AdvancedGroup, val difference: Double?)
+data class CountResult(val variant: String, val users: Long, val mean: Double?, val difference: Double?,
+                       val interval: AnalysisInterval?)
 data class AdvancedReport(val plan: AnalysisPlanEntity?, val pendingUsers: Long = 0, val invalidUsers: Long = 0,
     val srm: SrmResult? = null, val message: String = "시작 전 분석 계획을 설정하세요.", val available: Boolean = false,
     val groups: List<AdvancedGroup> = emptyList(), val comparisons: List<AdvancedComparison> = emptyList(),
-    val segments: List<SegmentEffect> = emptyList())
+    val segments: List<SegmentEffect> = emptyList(), val countResults: List<CountResult> = emptyList())
 
 @Service
 class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
@@ -36,6 +39,8 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
         val segmented = snapshot.segmented
         val variants = snapshot.state.weights.filter { it.second > 0 }.map { it.first }
         val srm = sampleRatioMismatch(snapshot.state.weights, revision.enrolled, revision.uniqueUsers)
+        if (plan.primaryMetric == PrimaryMetric.EVENTS_PER_USER)
+            return countReport(plan, revision, srm, variants, snapshot.counts)
         val invalid = revision.invalid
         val pending = revision.pending
         val available = srm.status == SrmStatus.PASS && invalid == 0L && plan.controlVariant in variants
@@ -58,5 +63,30 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
             else if (srm.status != SrmStatus.PASS) srm.message
             else "고정된 관측 기간을 마친 사용자만 분석합니다. 기존 전체 기간 CVR과 분모가 다릅니다.",
             available, overall.map { group(it.key, it.value) }, comparisons, segments)
+    }
+
+    private fun countReport(plan: AnalysisPlanEntity, revision: AnalysisRevision, srm: SrmResult,
+                            variants: List<String>, groups: List<CountOutcomeGroup>): AdvancedReport {
+        val byVariant = groups.associateBy { it.variant }
+        val control = byVariant[plan.controlVariant]
+        val end = revision.countEndAt
+        val blocked = when {
+            revision.invalid > 0 -> "무효 관측이 있습니다. 변형 중복 노출과 확정 후 도착한 이벤트를 확인하세요."
+            srm.status != SrmStatus.PASS -> srm.message
+            end == null -> "실험을 종료하면 대조군 대비 차이의 신뢰구간을 확인할 수 있습니다."
+            revision.pending > 0 -> "모든 사용자의 관측 기간과 수집 대기가 끝나면 신뢰구간을 계산합니다."
+            groups.any { it.lastExposure >= end } -> "종료 시각 이후의 노출이 있어 신뢰구간을 계산할 수 없습니다."
+            else -> null
+        }
+        val rows = variants.map { name ->
+            val arm = byVariant[name]
+            if (name == plan.controlVariant || control == null || arm == null)
+                CountResult(name, arm?.users ?: 0, arm?.mean, null, null)
+            else CountResult(name, arm.users, arm.mean, arm.mean - control.mean,
+                if (blocked == null) countDifferenceInterval(control, arm, variants.size - 1) else null)
+        }
+        return AdvancedReport(plan, revision.pending, revision.invalid, srm,
+            blocked ?: "관측이 완료된 사용자 기준입니다. 변형별 표본이 2명 미만이거나 양쪽 분산이 모두 0이면 구간을 표시하지 않습니다.",
+            available = rows.any { it.interval != null }, countResults = rows)
     }
 }

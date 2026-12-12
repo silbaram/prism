@@ -386,6 +386,63 @@ class LocalEvaluationClientTest {
     }
 
     @Test
+    fun `persistent queue restores exact references and retries beyond memory capacity`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        val options = PrismClientOptions(apiKey = SDK_TEST_KEY, eventStoreDirectory = directory,
+            eventFlushInterval = Duration.ofHours(1), exposureDedupCapacity = 1)
+        val attributes = mapOf("age" to 25, "country" to "KR")
+        create(options)
+        val original = client.assign("original", "checkout", attributes)
+        assertTrue(client.trackConversion(original, "purchase"))
+        val other = client.assign("other", "checkout", attributes)
+        assertNotNull(other.variant)
+        assertEquals(original.exposureEventId, client.assign("original", "checkout", attributes).exposureEventId)
+        loseEventResponse.set(true)
+        client.close()
+        val sent = eventRequests.single()
+        assertEquals(3, sent.events.size)
+        create(options)
+        assertEquals(3, client.pendingEventCount)
+        assertTrue(client.flush())
+        assertEquals(sent, eventRequests.last())
+        assertEquals(3, committedIds.size)
+        client.close()
+        create(options)
+        assertEquals(0, client.pendingEventCount)
+        assertEquals(original.exposureEventId, client.assign("original", "checkout", attributes).exposureEventId)
+        assertEquals(other.exposureEventId, client.assign("other", "checkout", attributes).exposureEventId)
+        assertEquals(0, client.pendingEventCount)
+    }
+
+    @Test
+    fun `persistent store drops rejected dependencies and prevents cross endpoint replay`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        val options = PrismClientOptions(apiKey = SDK_TEST_KEY, eventStoreDirectory = directory,
+            eventFlushInterval = Duration.ofHours(1))
+        val attributes = mapOf("age" to 25, "country" to "KR")
+        create(options)
+        val original = client.assign("rejected", "checkout", attributes)
+        assertTrue(client.trackConversion(original, "purchase"))
+        rejectExposure.set(true)
+        assertFalse(client.flush())
+        assertEquals(0, client.pendingEventCount)
+        client.close()
+        assertThrows(IllegalArgumentException::class.java) {
+            LocalEventStore.open(directory, "another-endpoint", mapper) { fail<Unit>() }
+        }
+        create(options)
+        assertEquals(0, client.pendingEventCount)
+        rejectExposure.set(false)
+        val retry = client.assign("rejected", "checkout", attributes)
+        assertNotNull(retry.exposureEventId)
+        assertNotEquals(original.exposureEventId, retry.exposureEventId)
+        assertTrue(client.flush())
+        assertEquals(1, committedIds.size)
+    }
+
+    @Test
     fun `capacity has a distinct assignment failure and boolean registration counts rejections`() {
         create(PrismClientOptions(exposureDedupCapacity = 1, configSyncInterval = Duration.ofHours(1),
             eventFlushInterval = Duration.ofHours(1), apiKey = SDK_TEST_KEY))

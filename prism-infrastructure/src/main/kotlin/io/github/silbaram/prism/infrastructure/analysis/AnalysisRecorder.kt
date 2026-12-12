@@ -54,9 +54,10 @@ class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val ob
         val experiment = experiments.findByKey(conversion.experimentKey) ?: return
         if (conversion.eventName != experiment.goalEventName) return
         val observation = observations.lock(identity(experiment.id!!, conversion.userId)) ?: return
-        if (observation.finalizedAt != null && observation.converted == false && conversion.variant == observation.variant) {
+        if (observation.finalizedAt != null && conversion.variant == observation.variant) {
             entityManager.refresh(conversion)
-            if (conversion.timestamp >= observation.exposedAt && conversion.timestamp < observation.outcomeEndsAt) {
+            if (conversion.timestamp >= observation.exposedAt && conversion.timestamp < observation.outcomeEndsAt &&
+                (observation.goalCount == 0L || plans.findById(experiment.id!!).orElseThrow().primaryMetric == PrimaryMetric.EVENTS_PER_USER)) {
                 observation.invalidReason = "LATE_CONVERSION_AFTER_FINALIZATION"
             }
         }

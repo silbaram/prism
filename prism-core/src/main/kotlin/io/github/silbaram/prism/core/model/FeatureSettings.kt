@@ -18,6 +18,16 @@ object FeatureSettings {
 
     fun validKey(key: String): Boolean = key.length <= 100 && featureKey.matches(key)
 
+    fun compatible(settings: Map<String, Any>, defaults: Map<String, Any>): Boolean =
+        settings.keys == defaults.keys && settings.all { (key, value) ->
+            (value is String || value is Boolean || value is Int) && defaults[key]?.javaClass == value.javaClass
+        }
+
+    fun validDefaults(values: Map<String, *>): Boolean =
+        values.size in 1..20 && values.all { (key, value) ->
+            parameterKey.matches(key) && (value is Boolean || value is Int || value is String && value.length <= 500)
+        }
+
     fun fields(json: String): Map<String, FeatureField> {
         val root = readObject(json)
         require(root.size() in 1..20) { "기능 설정 항목은 1–20개로 등록하세요." }

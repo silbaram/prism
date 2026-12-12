@@ -43,7 +43,6 @@
     let treatmentRows = [];
     let generatedFor;
     let requestInProgress = false;
-    let sampleRequested = !saveSample.hidden;
 
     function setStatus(message, tone) {
         status.dataset.tone = tone;
@@ -167,8 +166,6 @@
     }
 
     function refreshSampleAction() {
-        if (!sampleRequested) return;
-        saveSample.hidden = false;
         const positiveVariants = Array.from(variants.querySelectorAll('.variant-weight'))
             .filter(weight => weight.valueAsNumber > 0).length;
         const hasHypothesis = !!description.value.trim();
@@ -274,7 +271,6 @@
         const appliedItems = [];
         if (useHypothesis.checked) {
             description.value = hypothesis.value.trim();
-            sampleRequested = true;
             appliedItems.push('가설');
             useHypothesis.checked = false;
         }

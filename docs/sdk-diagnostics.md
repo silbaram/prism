@@ -95,7 +95,7 @@ SSE의 검증된 config 프레임도 신선도를 갱신한다. 주석 heartbeat
 
 전송 중에는 `lastBatchStatus=IN_FLIGHT`, 완전한 응답이면 `ACKNOWLEDGED`, 요청 실패이면 `FAILED`다. 빈 `flush()`는 마지막 배치 상태를 바꾸지 않는다. ACKNOWLEDGED도 전부 저장됐다는 뜻은 아니며 이벤트 상태 카운터와 pendingCount를 함께 본다. 잘못된 ACK는 성공 수치를 늘리지 않고 원래 이벤트 ID와 큐를 보존한다.
 
-`close()` 후에도 스냅샷을 조회할 수 있다. 남은 이벤트가 있다면 closed=true와 pendingCount로 확인한다. 메모리 큐이므로 프로세스 종료 후 복구되지는 않는다. 서버의 inbox/outbox backlog·DLQ 처리 결과, 관리자 통합 화면, 중앙 진단 수집, 영속 큐는 후속 개발 범위다.
+`close()` 후에도 스냅샷을 조회할 수 있다. 남은 이벤트가 있다면 closed=true와 pendingCount로 확인한다. 기본 메모리 큐는 프로세스 종료 후 복구되지 않는다. [LOCAL 디스크 저장](../prism-sdk/README.md#local-디스크-저장)을 선택한 경우 같은 경로로 재시작하면 미전송 이벤트를 복구한다. 대기 시간과 진단 카운터는 재시작한 시점부터 다시 집계한다. `eventStoreFailed`가 참이면 디스크 상태를 점검한 후 재시작한다. 전송 확인을 기록하지 못하면 `EVENT_STORE_ERROR`로 표시한다.
 
 ## 2026-10-19 검증 기록
 

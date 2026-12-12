@@ -9,14 +9,34 @@
     <p>Spring Boot 4 · JDK 21 기준입니다. SDK는 애플리케이션에서 공유하고 사용자 ID는 모든 단계에서 동일하게 전달합니다.</p>
     <p th:if="${qaExample != null}" class="alert alert-info">현재 상태에서 <a href="#qa-preview">실험 시작 전 QA</a>를 실행할 수 있습니다.</p>
     <p th:if="${qaExample == null and experiment.status.name() != 'ACTIVE'}" class="alert alert-info">현재 실험은 ACTIVE 상태가 아닙니다. 새로운 노출을 확인하려면 개발 환경에서 실험을 활성화하고 설정이 동기화될 때까지 기다리세요.</p>
+    <details th:if="${httpEvaluation != null}" class="mb-3">
+        <summary>Node.js · Python · Go 등 서버에서 HTTP로 연동</summary>
+        <p class="mt-2">서버에서 <code>X-Prism-Api-Key</code> 헤더를 설정하고 <code>POST /v1/features/evaluate</code>를 호출합니다. 아래 사용자 ID를 실제 값으로 교체하세요. 타기팅에는 <code>attributes</code>를 추가합니다.</p>
+        <button type="button" class="btn btn-outline-secondary" data-copy-code="httpEvaluation">평가 요청 JSON 복사</button>
+        <pre class="border p-2"><code id="httpEvaluation" th:text="${httpEvaluation}"></code></pre>
+        <p>응답의 <code>reason</code>이 <code>NO_ACTIVE_EXPERIMENT</code>이면 기능 키와 실험 상태, <code>NOT_ELIGIBLE</code>이면 참여 조건, <code>SETTINGS_MISMATCH</code>이면 설정 항목과 자료형을 확인하세요.</p>
+        <p>응답의 <code>values</code>로 화면을 표시합니다. <code>decision</code>이 있으면 서버에 보관하고 실제 노출 시 <code>POST /v1/features/exposures</code>에 원래 decision과 발생 시각(<code>timestamp</code>)을 보냅니다.</p>
+        <p>목표 행동이 완료되면 <code>POST /v1/features/conversions</code>에 같은 decision, 이벤트 이름(<code th:text="${eventName}"></code>), 전환 UUID(<code>eventId</code>), 발생 시각(<code>timestamp</code>)을 보냅니다. 재시도에는 처음 보낸 본문을 그대로 사용하세요.</p>
+    </details>
     <section class="card p-3 mb-3">
-        <h3>1. 의존성과 연결 설정</h3>
-        <p>SDK와 스타터 아티팩트를 사용하는 Maven 저장소에 먼저 게시해야 합니다. 공개 저장소에 이 버전이 게시되어 있다고 가정하지 않습니다.
-            로컬 개발에서는 Prism 저장소에서 다음 명령을 실행하세요.</p>
-        <pre class="border p-2"><code>./gradlew publishSdkToMavenLocal</code></pre>
-        <p>소비 애플리케이션의 <code>build.gradle.kts</code>에 추가합니다. 사내 저장소를 사용하면 <code>mavenLocal()</code>을 해당 저장소 설정으로 바꾸세요.</p>
-        <pre class="border p-2"><code th:text="${'repositories { mavenLocal(); mavenCentral() }' + '&#10;' + 'dependencies {' + '&#10;' + '    implementation(&quot;io.github.silbaram.prism:prism-spring-boot-starter:' + sdkVersion + '&quot;)' + '&#10;' + '}'}"></code></pre>
-        <p><code>application.yml</code>에 연결할 API 주소와 키를 환경 변수로 전달합니다. API 서버가 허용하는 키를 사용하세요.</p>
+        <h3>1. JVM SDK 의존성과 연결 설정</h3>
+        <p>배포 ZIP의 <code>maven/</code> 디렉터리 절대 경로를 빌드 환경 변수 <code>PRISM_MAVEN_DIR</code>에 지정하고,
+            서비스의 <code>build.gradle.kts</code>에 다음 설정을 추가하세요. 사내 Maven 저장소에 배포한 경우 해당 저장소 URL을 사용하세요.</p>
+        <pre class="border p-2"><code th:inline="text">repositories {
+    maven {
+        url = uri(providers.environmentVariable("PRISM_MAVEN_DIR").get())
+        content { includeGroup("io.github.silbaram.prism") }
+    }
+    mavenCentral()
+}
+dependencies {
+    implementation("io.github.silbaram.prism:prism-spring-boot-starter:[[${sdkVersion}]]")
+}</code></pre>
+        <details><summary>소스에서 로컬 개발하는 경우</summary>
+            <p>Prism 저장소에서 아래 명령을 실행하고 소비 서비스의 저장소에 <code>mavenLocal()</code>을 추가하세요.</p>
+            <pre class="border p-2"><code th:inline="text">./gradlew -PprismVersion=[[${sdkVersion}]] publishSdkToMavenLocal</code></pre>
+        </details>
+        <p>서비스 백엔드의 <code>application.yml</code>에 Prism API 주소와 서버용 키를 환경 변수로 전달합니다. 브라우저와 모바일 앱에서는 서비스 백엔드를 통해 연동하세요.</p>
         <pre class="border p-2"><code>prism:
   client:
     url: ${PRISM_API_URL}
@@ -56,9 +76,8 @@
         <ul th:if="${experiment.featureKey == null}">
             <li><code>expose()</code>의 <code>assigned</code>와 <code>variant</code>를 확인해 해당 경험을 제공합니다. 실패 시 기본 경험을 사용합니다. 타기팅에 필요한 속성은 <code>attributes</code>에 전달하세요.</li>
             <li>화면 준비와 실제 노출 시점이 다르면 <code>PrismClient.evaluate()</code>와 <code>recordExposure()</code>를 사용합니다.</li>
-            <li><code>recordEvent()</code>는 행동 성공과 DB 커밋 이후 호출합니다. 비동기 결제는 완료를 확인한 시점에 호출하세요. 추적 성공 여부로 구매 결과를 바꾸지 않습니다.</li>
+            <li>행동이 성공하고 DB 커밋이 끝나면 <code>expose()</code>가 반환한 <code>AssignmentOutcome</code>을 <code>recordEvent()</code>에 전달하세요. 비동기 결제는 주문과 함께 이 참조를 보관했다가 결제 완료 시 사용합니다.</li>
             <li>LOCAL의 <code>true</code>는 메모리 큐 등록 성공입니다. 실제 수집은 배치 전송 후 확인합니다. <code>false</code>는 노출 없음·큐 포화 등을 포함하므로 SDK 로그와 카운터도 확인하세요.</li>
-            <li>여러 프로세스에서 원래 노출에 연결하려면 <code>AssignmentOutcome</code>을 전달해 <code>experiments.track(outcome, eventName)</code>을 사용합니다. 현재 예제는 최근 노출을 조회합니다.</li>
         </ul>
     </section>
     <section class="card p-3 mb-3">

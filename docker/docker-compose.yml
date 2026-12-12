@@ -1,14 +1,23 @@
-version: "3.8"
-
 services:
   mysql:
-    image: mysql:latest
-    container_name: prism-mysql
+    image: mysql:8.4
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${PRISM_DB_ROOT_PASSWORD:?Set the MySQL bootstrap password}
       MYSQL_DATABASE: prism
+      MYSQL_USER: prism
+      MYSQL_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Set the Prism database password}
     ports:
-      - "3306:3306"
+      - "127.0.0.1:${PRISM_MYSQL_PORT:-3306}:3306"
     volumes:
-      - ../prism-infrastructure/src/main/resources/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+      - mysql-data:/var/lib/mysql
+      - ../prism-infrastructure/src/main/resources/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+      - ./app-grants.sql:/docker-entrypoint-initdb.d/zz-app-grants.sql:ro
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_bin
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h127.0.0.1 -u prism prism -e 'SELECT COUNT(*) FROM population_policy' >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+volumes:
+  mysql-data:

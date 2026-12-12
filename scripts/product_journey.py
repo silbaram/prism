@@ -1,0 +1,155 @@
+"""Browser and HTTP journey for a disposable Prism installation, with independent MySQL checks."""
+from datetime import datetime, timezone
+import json
+import re
+import shutil
+import time
+from uuid import uuid4
+
+from playwright.sync_api import sync_playwright
+
+
+def verify_journey(admin, api, key, http, sql, started):
+    def call(path, body):
+        status, response = http(api + "/v1/features/" + path, json.dumps(body).encode(),
+                                {"Content-Type": "application/json", "X-Prism-Api-Key": key})
+        assert status == 200, (path, status, response[:300])
+        return json.loads(response)
+
+    def evaluate(user):
+        return call("evaluate", {"featureKey": "checkout.summary", "defaults": {"layout": "standard"}, "userId": user})
+
+    def wait_for_value(user, source, experiment=None):
+        deadline = time.monotonic() + 20
+        while True:
+            response = evaluate(user)
+            decision = response.get("decision") or {}
+            if response["source"] == source and decision.get("experimentKey") == experiment:
+                return response
+            if time.monotonic() >= deadline:
+                raise AssertionError((source, experiment, response))
+            time.sleep(.25)
+
+    expected = {}
+    conversions = replays = 0
+    query = """SELECT i.event_id, i.experiment_key, i.user_id, i.variant, c.event_id, c.experiment_key,
+               c.user_id, c.variant, c.event_name FROM log_impression i
+               LEFT JOIN log_conversion c ON c.impression_id=i.id WHERE i.user_id LIKE 'journey-%'"""
+
+    def check_db():
+        actual = sql(query).splitlines()
+        assert sorted(actual) == sorted(expected.values()), "Exposure or conversion attribution differs from the service"
+
+    def send(decision, purchase=False, replay=False):
+        nonlocal conversions, replays
+        payload = dict(decision=decision, timestamp=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        path = "conversions" if purchase else "exposures"
+        if purchase:
+            payload.update(eventId=str(uuid4()), eventName="purchase")
+        assert call(path, payload)["status"] == "ACCEPTED"
+        if replay:
+            assert call(path, payload)["status"] == "DUPLICATE"
+            replays += 1
+        if purchase:
+            conversions += 1
+        exposure = decision["exposureEventId"]
+        identity = [decision[k] for k in ("experimentKey", "userId", "variant")]
+        conversion = [payload["eventId"], *identity, "purchase"] if purchase else ["NULL"] * 5
+        expected[exposure] = "\t".join([exposure, *identity, *conversion])
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
+        page = browser.new_page(locale="ko-KR")
+        page.set_default_timeout(8000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def click(text):
+            page.get_by_role("button", name=text, exact=True).click()
+
+        def start_experiment():
+            page.locator("#submitBtn").click()
+            page.wait_for_url(re.compile(r"/experiments/\d+/preflight"))
+            detail = page.url.removesuffix("/preflight")
+            page.locator("input[name=reviewed]").check()
+            click("실험 시작")
+            page.wait_for_url(detail)
+            return detail
+
+        page.goto(admin + "/login")
+        page.fill("#username", "admin")
+        page.fill("#password", "prism-test-password")
+        click("로그인")
+        page.goto(admin + "/admin/features")
+        page.fill("#feature-key", "checkout.summary")
+        page.fill("#feature-description", "Checkout")
+        page.fill("[data-field-key]", "layout")
+        page.fill("[data-field-value]", "standard")
+        page.fill("[data-field-options] input", "standard,compact,wide")
+        click("기능 등록")
+        page.goto(admin + "/admin/experiments/new")
+        page.fill("#experiment-key", "journey-first")
+        page.fill("#goalEventName", "purchase")
+        page.fill("#experiment-description", "결제 요약을 간결하게 만들면 구매가 증가할 것이다.")
+        for i, name in enumerate(("A", "B")):
+            page.locator('#variantsContainer input[name$=".name"]').nth(i).fill(name)
+        page.select_option("#experiment-feature", "checkout.summary")
+        settings = page.locator("#variantsContainer [data-settings-fields] select")
+        settings.nth(1).select_option("compact")
+        first = start_experiment()
+        counts = {"A": 0, "B": 0}
+        assert wait_for_value("journey-0", "EXPERIMENT", "journey-first")["reason"] == "ASSIGNED"
+        mismatch = call("evaluate", {"featureKey": "checkout.summary", "defaults": {"layout": 0}, "userId": "journey-0"})
+        assert mismatch["reason"] == "SETTINGS_MISMATCH" and mismatch.get("decision") is None
+        for i in range(300):
+            result = evaluate(f"journey-{i}")
+            decision = result["decision"]
+            variant = decision["variant"]
+            assert result["values"]["layout"] == {"A": "standard", "B": "compact"}[variant]
+            if counts[variant] >= 20:
+                continue
+            send(decision, replay=i == 0)
+            counts[variant] += 1
+            if counts[variant] <= (5 if variant == "A" else 15):
+                send(decision, purchase=True, replay=i == 0)
+            else:
+                delayed = decision
+            if i == 0:
+                check_db()
+                first_seconds = round(time.monotonic() - started, 2)
+            if min(counts.values()) == 20:
+                break
+        assert counts == {"A": 20, "B": 20}
+        page.goto(admin + "/admin/experiments")
+        row = page.locator(".prism-list-table tr").filter(has_text="journey-first")
+        assert "40명" in row.inner_text() and row.locator(".prism-list-status a").is_visible()
+        page.goto(first + "/end")
+        click("실험 종료 및 결정 저장")
+        panel = page.locator("#feature-release")
+        assert "채택 검토 가능" in panel.inner_text() and "50.00%p" in panel.inner_text(), panel.inner_text()
+        panel.locator("label").filter(has_text="B 채택").locator("input").check()
+        click("운영 결정 저장")
+        user = delayed["userId"]
+        assert wait_for_value(user, "LIVE")["values"]["layout"] == "compact"
+        click("이전 운영값으로 복구")
+        restored = wait_for_value(user, "DEFAULT")
+        assert restored["values"]["layout"] == "standard" and restored["reason"] == "NO_ACTIVE_EXPERIMENT"
+
+        repeat_start = time.monotonic()
+        page.get_by_role("link", name="복제하여 새 실험").click()
+        assert page.input_value("#experiment-key") == "" and page.input_value("#goalEventName") == "purchase"
+        assert page.input_value("#experiment-feature") == "checkout.summary" and settings.nth(1).input_value() == "compact"
+        page.fill("#experiment-key", "journey-second")
+        settings.nth(1).select_option("wide")
+        assert start_experiment() != first
+        repeat_seconds = round(time.monotonic() - repeat_start, 2)
+        second = wait_for_value(user, "EXPERIMENT", "journey-second")
+        send(second["decision"])
+        send(delayed, purchase=True)
+        check_db()
+        assert any(evaluate(f"journey-{i}")["values"]["layout"] == "wide" for i in range(100))
+        assert not errors, errors
+        browser.close()
+    assert (len(expected), conversions, replays) == (41, 21, 2)
+    return dict(first_seconds=first_seconds, repeat_seconds=repeat_seconds, exposures=len(expected),
+                conversions=conversions, replays=replays, rollback=True, attribution_verified=True)

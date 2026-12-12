@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.admin.controller
 
 import io.github.silbaram.prism.admin.service.*
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -23,7 +24,8 @@ data class AnalysisPlanForm(
     val effectPoints: Double? = null,
     val powerPercent: Int = 80,
     val dailyUsers: Long? = null,
-    val minimumDays: Int = 7
+    val minimumDays: Int = 7,
+    val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE
 ) {
     fun sampleInput() = SampleDesignInput(hypothesis, baselinePercent, effectPoints, powerPercent, dailyUsers, minimumDays)
 }
@@ -57,6 +59,7 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
         if (preview) {
             // Keep every field, including unrelated analysis settings, across a calculation.
             try {
+                require(form.primaryMetric == PrimaryMetric.CONVERSION_RATE) { "표본 수 계산은 전환율 주 지표에서 사용할 수 있습니다." }
                 model.addAttribute("samplePreview", plans.previewSampleDesign(id, form.sampleInput(), form.controlVariant,
                     form.outcomeHours, form.latenessHours))
             } catch (error: AdminValidationException) {
@@ -71,7 +74,7 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
         require(entries.map { it.first }.distinct().size == entries.size) { "세그먼트 키는 중복할 수 없습니다." }
         plans.create(id, AnalysisPlanInput(form.controlVariant, form.outcomeHours, form.latenessHours, entries.toMap(),
             form.cupedEnabled, parseCutoff(form.baselineCutoff), form.baselineMetric.takeIf(String::isNotBlank),
-            form.sampleInput().takeIf { form.sampleDesignEnabled }))
+            form.sampleInput().takeIf { form.sampleDesignEnabled }, form.primaryMetric))
         return "redirect:/admin/experiments/$id/analysis"
     }
 }

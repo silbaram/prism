@@ -90,4 +90,7 @@ data class VariantStats(val variant: String, val impressions: Long, val conversi
     val cvr: Double?, val confidenceInterval: ConfidenceInterval?)
 data class ConfidenceInterval(val lower: Double, val upper: Double)
 data class EventStats(val eventName: String, val variant: String, val users: Long, val events: Long, val kind: String,
-                      val exposedUsers: Long, val cvr: Double?, val lastOccurredAt: LocalDateTime?)
+                      val exposedUsers: Long, val cvr: Double?, val lastOccurredAt: LocalDateTime?) {
+    val eventsPerExposedUser: Double?
+        get() = if (exposedUsers > 0) events.toDouble() / exposedUsers else null
+}

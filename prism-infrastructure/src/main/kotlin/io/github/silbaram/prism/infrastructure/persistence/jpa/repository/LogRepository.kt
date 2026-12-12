@@ -10,6 +10,10 @@ import java.time.LocalDateTime
 
 @Repository
 interface ImpressionLogRepository : JpaRepository<ImpressionLogEntity, Long> {
+    @Query("SELECT i.experimentKey, COUNT(DISTINCT i.userId) FROM ImpressionLogEntity i " +
+        "WHERE i.experimentKey IN :keys GROUP BY i.experimentKey")
+    fun exposureTotals(keys: Collection<String>): List<Array<Any>>
+
     fun existsByExperimentKey(experimentKey: String): Boolean
     @Query("SELECT COUNT(DISTINCT i.userId) FROM ImpressionLogEntity i WHERE i.experimentKey = :experimentKey")
     fun countExposedUsers(experimentKey: String): Long

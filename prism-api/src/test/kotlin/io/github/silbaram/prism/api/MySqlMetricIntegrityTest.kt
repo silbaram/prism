@@ -491,7 +491,7 @@ class MySqlMetricIntegrityTest {
             assertEquals(1, retried.finalizationAttempts)
             row.finalizationRetryAt = null
             row.finalizationAttempts = 0
-            row.converted = false; row.finalizedAt = row.maturesAt
+            row.goalCount = 0; row.finalizedAt = row.maturesAt
             observations.saveAndFlush(row)
             val late = exposure.copy(eventId = UUID.randomUUID().toString(), type = "conversion", analysis = null,
                 timestamp = "2026-09-13T00:00:01.123456Z", eventName = "purchase", exposureEventId = exposure.eventId)
@@ -518,7 +518,7 @@ class MySqlMetricIntegrityTest {
         val precisionRow = observations.findAll().single { it.userId == "precision" }
         val persisted = context.getBean(ImpressionLogRepository::class.java).findByEventId(precise.eventId)!!
         assertEquals(persisted.timestamp, precisionRow.exposedAt)
-        precisionRow.converted = false; precisionRow.finalizedAt = precisionRow.maturesAt
+        precisionRow.goalCount = 0; precisionRow.finalizedAt = precisionRow.maturesAt
         observations.saveAndFlush(precisionRow)
         assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(precise.copy(eventId = UUID.randomUUID().toString()))).results.single().status)
         assertNull(observations.findById(precisionRow.id).orElseThrow().invalidReason)
@@ -528,6 +528,20 @@ class MySqlMetricIntegrityTest {
         val inWindow = context.getBean(ConversionLogRepository::class.java).countWindowConversions("native-analysis", "precision", "A", "purchase",
             precisionRow.exposedAt, precisionRow.outcomeEndsAt)
         assertEquals(if (inWindow > 0) "LATE_CONVERSION_AFTER_FINALIZATION" else null, observations.findById(precisionRow.id).orElseThrow().invalidReason)
+
+        // Exercise the production dialect's AVG and VAR_SAMP with zero-event users and a fractional mean.
+        listOf(0L, 0L, 2L).forEachIndexed { index, count ->
+            val event = precise.copy(eventId = UUID.randomUUID().toString(), userId = "count-$index", variant = "B")
+            assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(event)).results.single().status)
+            val sample = observations.findAll().single { it.userId == event.userId }
+            sample.goalCount = count
+            sample.finalizedAt = sample.maturesAt
+            observations.saveAndFlush(sample)
+        }
+        val countGroup = observations.countOutcomes(experiment.id!!).single { it.variant == "B" }
+        assertEquals(3L, countGroup.users)
+        assertEquals(2.0 / 3, countGroup.mean, 1e-10)
+        assertEquals(4.0 / 3, countGroup.variance!!, 1e-10)
 
         val dataSource = context.getBean(javax.sql.DataSource::class.java) as com.zaxxer.hikari.HikariDataSource
         val previousMaximum = dataSource.maximumPoolSize

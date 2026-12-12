@@ -1,0 +1,22 @@
+[Unit]
+Description=Prism %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+Environment=SERVER_ADDRESS=127.0.0.1
+EnvironmentFile=/etc/prism/database.env
+EnvironmentFile=/etc/prism/%i.env
+ExecStart=/usr/bin/java -jar /opt/prism/lib/prism-%i.jar
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

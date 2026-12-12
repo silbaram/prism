@@ -1,0 +1,99 @@
+# 서버에서 기능 키로 A/B 테스트하기
+
+Node.js, Python, Go, PHP 등 HTTP와 JSON을 지원하는 서버에서 같은 기능 키를 사용할 수 있습니다. Admin에서 기능 키와 변형별 값을 등록하고, 서비스에서는 그 키와 서비스가 처리할 기본값을 한 번 연결합니다. 예시는 `checkout.summary`에 `layout`이라는 문자열 항목을 등록한 경우입니다. [OpenAPI 명세](feature-http.openapi.yaml)
+
+| 호출 시점 | POST 경로 | 서비스가 할 일 |
+| --- | --- | --- |
+| 화면 준비 | `/v1/features/evaluate` | `userId`, `featureKey`, `defaults`와 필요한 타기팅 `attributes`를 보내고 응답의 `values`로 화면을 구성합니다. |
+| 실제 표시 | `/v1/features/exposures` | 평가에서 받은 `decision`이 있으면 그 객체와 실제 발생 시각 `timestamp`를 보냅니다. |
+| 구매 등 업무 완료 | `/v1/features/conversions` | 주문에 보관한 원래 `decision`, 전환별 UUID `eventId`, `eventName`, 실제 발생 시각 `timestamp`를 보냅니다. |
+
+세 요청 모두 서비스 백엔드에서 `X-Prism-Api-Key` 헤더를 사용합니다. 브라우저·앱에는 화면에 필요한 값만 전달하세요. 실제 표시를 클라이언트에서 감지한다면 백엔드는 자체 세션이나 주문에서 보관한 결정을 조회해 Prism에 전송합니다.
+
+평가 응답의 `source`는 실험 변형(`EXPERIMENT`), Admin에서 채택한 운영값(`LIVE`), 요청의 기본값(`DEFAULT`) 중 하나입니다. 활성 실험의 타기팅·트래픽 조건을 충족하고 설정 항목과 자료형이 기본값과 일치해야 실험에 배정됩니다. 운영값도 기본값과 자료형·항목이 맞을 때 적용됩니다. 운영값과 기본값에는 `decision: null`이 반환됩니다. 네트워크 오류 등으로 평가 응답을 받지 못하면 서비스 기본값을 표시할 수 있습니다.
+
+응답의 `reason`으로 적용 경로를 확인합니다. `ASSIGNED`는 실험 배정, `NO_ACTIVE_EXPERIMENT`는 해당 기능 키로 평가할 활성 실험 없음, `NOT_ELIGIBLE`은 참여 조건 미충족, `SETTINGS_MISMATCH`는 설정 항목이나 자료형 불일치입니다. 설정 불일치가 있으면 응답의 `source`로 실제 적용한 값을 확인하세요.
+
+## Node.js 18 이상
+
+```js
+async function prism(path, body) {
+  const response = await fetch(process.env.PRISM_API_URL + "/v1/features/" + path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Prism-Api-Key": process.env.PRISM_CLIENT_API_KEY,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(2000),
+  });
+  if (!response.ok) throw new Error("Prism HTTP " + response.status);
+  return response.json();
+}
+
+function evaluateCheckout(userId, country) {
+  return prism("evaluate", {
+    userId, featureKey: "checkout.summary", defaults: { layout: "standard" },
+    attributes: { country },
+  });
+}
+
+// 화면을 실제로 표시한 시점에 만든 본문을 보관하고 전송합니다.
+function checkoutExposure(decision, shownAt) {
+  return { decision, timestamp: shownAt };
+}
+
+// 주문 완료 시 생성한 UUID와 발생 시각을 보관합니다.
+function purchaseConversion(decision, eventId, paidAt) {
+  return { decision, eventId, eventName: "purchase", timestamp: paidAt };
+}
+```
+
+`await evaluateCheckout(userId, "KR")`의 `values.layout`을 사용합니다. `decision`이 있으면 서버에 보관하고 각 업무 시점에 `await prism("exposures", exposureBody)`와 `await prism("conversions", conversionBody)`를 호출합니다. 전환 UUID는 Node의 `crypto.randomUUID()`, UTC 시각은 `new Date().toISOString()`로 생성할 수 있습니다.
+
+## Python 3
+
+```python
+import json
+import os
+from urllib.request import Request, urlopen
+
+def prism(path, body):
+    request = Request(
+        os.environ["PRISM_API_URL"] + "/v1/features/" + path,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "X-Prism-Api-Key": os.environ["PRISM_CLIENT_API_KEY"]},
+        method="POST",
+    )
+    with urlopen(request, timeout=2) as response:
+        return json.load(response)
+
+def evaluate_checkout(user_id, country):
+    return prism("evaluate", {
+        "userId": user_id, "featureKey": "checkout.summary",
+        "defaults": {"layout": "standard"}, "attributes": {"country": country},
+    })
+
+def checkout_exposure(decision, shown_at):
+    return {"decision": decision, "timestamp": shown_at}
+
+def purchase_conversion(decision, event_id, paid_at):
+    return {"decision": decision, "eventId": event_id,
+            "eventName": "purchase", "timestamp": paid_at}
+```
+
+`evaluate_checkout(user_id, "KR")["values"]["layout"]`으로 표시할 레이아웃을 얻습니다. 같은 응답에 들어 있는 `decision`을 보관하고 업무 시점마다 `prism("exposures", exposure_body)`, `prism("conversions", conversion_body)`를 호출합니다. UUID는 `str(uuid.uuid4())`, 발생 시각은 UTC를 나타내는 ISO 8601 문자열을 사용합니다.
+
+## 중복과 재시도
+
+같은 사용자도 새로 평가하면 새 노출 ID를 받습니다. 화면 한 번을 표시하고 전송만 재시도할 때는 처음 받은 decision과 노출 시각을 그대로 사용하세요. 전환은 같은 업무 이벤트를 여러 번 전달해도 한 건이 되도록 UUID, 원래 decision, 이름, 시각을 함께 보관합니다. 실험이 종료되거나 후속 실험이 시작된 뒤의 결제도 원래 노출로 전송합니다.
+
+HTTP 200 응답에서는 `status`를 확인합니다.
+
+| status | 처리 |
+| --- | --- |
+| `ACCEPTED`, `DUPLICATE` | 저장됐거나 동일한 이벤트가 이미 저장됐습니다. 전송을 완료합니다. |
+| `QUEUED` | Kafka가 수신했습니다. 집계에는 비동기로 반영됩니다. |
+| `RETRY` | 선행 노출이 도착했는지 확인한 뒤 같은 본문을 지수 백오프로 다시 전송합니다. 타임아웃·일시적인 서버 오류에도 같은 본문을 사용합니다. |
+| `REJECTED` | `message`를 확인합니다. 이미 사용한 UUID로 시각이나 내용을 바꾸어 보내면 거절됩니다. |

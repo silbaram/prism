@@ -1,6 +1,7 @@
 .gradle/
 .gradle-local/
 .kotlin/
+/scripts/__pycache__/
 build/
 !gradle/wrapper/gradle-wrapper.jar
 !**/src/main/**/build/

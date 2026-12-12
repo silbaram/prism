@@ -31,8 +31,8 @@ class SdkGuideService {
                 }
 
                 // 업무 처리 성공과 트랜잭션 커밋 후 호출합니다.
-                public boolean recordEvent(String userId) {
-                    return experiments.trackIfAssigned(userId, $javaKey, $javaEvent);
+                public boolean recordEvent(AssignmentOutcome exposure) {
+                    return experiments.track(exposure, $javaEvent);
                 }
             }
         """.trimIndent(), """
@@ -47,8 +47,8 @@ class SdkGuideService {
                     experiments.assign(userId, $kotlinKey, attributes)
 
                 // 업무 처리 성공과 트랜잭션 커밋 후 호출합니다.
-                fun recordEvent(userId: String): Boolean =
-                    experiments.trackIfAssigned(userId, $kotlinKey, $kotlinEvent)
+                fun recordEvent(exposure: AssignmentOutcome): Boolean =
+                    experiments.track(exposure, $kotlinEvent)
             }
         """.trimIndent())
     }

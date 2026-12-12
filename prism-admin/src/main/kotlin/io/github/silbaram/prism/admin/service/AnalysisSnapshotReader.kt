@@ -10,15 +10,17 @@ import java.time.LocalDateTime
 
 data class AnalysisRevision(val experimentId: Long, val planCreatedAt: LocalDateTime?,
     val enrolled: Map<String, Long> = emptyMap(), val uniqueUsers: Long = 0, val finalized: Long = 0,
-    val pending: Long = 0, val invalid: Long = 0)
+    val pending: Long = 0, val invalid: Long = 0, val countEndAt: LocalDateTime? = null)
 data class AnalysisState(val revision: AnalysisRevision, val plan: AnalysisPlanEntity?, val weights: List<Pair<String, Int>>)
 data class AnalysisSnapshot(val state: AnalysisState, val overall: Map<String, AnalysisMoments> = emptyMap(),
-    val segmented: Map<Pair<String, String?>, Map<String, AnalysisMoments>> = emptyMap())
+    val segmented: Map<Pair<String, String?>, Map<String, AnalysisMoments>> = emptyMap(),
+    val counts: List<CountOutcomeGroup> = emptyList())
 
 /** Returns detached, bounded aggregates. Posterior sampling/rendering runs after this transaction ends. */
 @Service @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class AnalysisSnapshotReader(private val experiments: ExperimentRepository, private val plans: AnalysisPlanRepository,
-                             private val observations: AnalysisObservationRepository, private val impressions: ImpressionLogRepository) {
+                             private val observations: AnalysisObservationRepository, private val impressions: ImpressionLogRepository,
+                             private val changes: ExperimentChangeRepository) {
     private val mapper = jacksonObjectMapper()
     fun revision(id: Long) = state(id).revision
 
@@ -28,15 +30,19 @@ class AnalysisSnapshotReader(private val experiments: ExperimentRepository, priv
         val weights = experiment.variants.map { it.name to it.weight }
         if (plan == null) return AnalysisState(AnalysisRevision(id, null), null, weights)
         val enrolled = observations.enrollment(id).associate { it[0] as String to it[1] as Long }
+        val countEndAt = if (plan.primaryMetric == PrimaryMetric.EVENTS_PER_USER && experiment.status == ExperimentStatus.ENDED)
+            changes.firstEndAt(id)?.let { minOf(it, experiment.endsAt ?: it) } else null
         return AnalysisState(AnalysisRevision(id, plan.createdAt, enrolled, impressions.countExposedUsers(experiment.key),
             observations.countByExperimentIdAndFinalizedAtIsNotNull(id),
             observations.countByExperimentIdAndFinalizedAtIsNull(id),
-            observations.countByExperimentIdAndInvalidReasonIsNotNull(id)), plan, weights)
+            observations.countByExperimentIdAndInvalidReasonIsNotNull(id), countEndAt), plan, weights)
     }
 
     fun load(id: Long): AnalysisSnapshot {
         val state = state(id)
         val plan = state.plan ?: return AnalysisSnapshot(state)
+        if (plan.primaryMetric == PrimaryMetric.EVENTS_PER_USER)
+            return AnalysisSnapshot(state, counts = observations.countOutcomes(id))
         val variants = state.weights.filter { it.second > 0 }.map { it.first }
         val definitions = mapper.readValue<Map<String, List<String>>>(plan.segmentsJson)
         val overall = variants.associateWith { AnalysisMoments() }

@@ -21,6 +21,26 @@
                            maxlength="255" placeholder="결제 화면의 주문 요약 영역" required>
                 </div>
             </div>
+            <section id="feature-editor" class="my-3" hidden>
+                <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
+                    <h4 class="h6 m-0">서비스 기본값</h4>
+                    <button type="button" id="feature-mode" class="btn btn-sm btn-outline-secondary">JSON 직접 입력</button>
+                </div>
+                <div id="feature-fields"></div>
+                <button type="button" id="feature-add" class="btn btn-sm btn-outline-primary mt-2">항목 추가</button>
+                <template id="feature-field">
+                    <div class="row g-2 align-items-end mt-1">
+                        <label class="col-md-3">항목 이름<input class="form-control" data-field-key required maxlength="40" pattern="[A-Za-z][A-Za-z0-9_]{0,39}" placeholder="buttonText"></label>
+                        <label class="col-md-2">형식<select class="form-select" data-field-type>
+                            <option value="text">문자열</option><option value="integer">정수</option><option value="boolean">참·거짓</option>
+                        </select></label>
+                        <label class="col-md">기본값<input class="form-control" data-field-value maxlength="500" placeholder="결제하기"></label>
+                        <label class="col-md-3" data-field-options>선택지 (선택)<input class="form-control" placeholder="쉼표로 구분"></label>
+                        <div class="col-md-auto"><button type="button" class="btn btn-outline-danger" data-field-remove>삭제</button></div>
+                    </div>
+                </template>
+            </section>
+            <div id="feature-json">
             <label class="form-label" for="feature-parameters">설정 항목 정의 (JSON)</label>
             <textarea class="form-control font-monospace" id="feature-parameters" name="parameters"
                       aria-describedby="feature-parameters-help" rows="6" maxlength="16384" required
@@ -34,9 +54,11 @@
   "layout": {"default": "standard", "options": ["standard", "compact"]}
 }</code></pre>
             </details>
+            </div>
             <button type="submit" class="btn btn-primary">기능 등록</button>
         </form>
     </section>
+    <script th:if="${canManageExperiments}" th:src="@{/js/feature-fields.js}" defer></script>
     <section class="prism-panel" aria-labelledby="registered-features">
         <header class="prism-panel-head"><h3 id="registered-features">등록된 기능 키</h3></header>
         <p th:if="${features.empty}" class="prism-panel-body mb-0">등록된 기능 키가 없습니다.</p>

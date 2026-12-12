@@ -1,0 +1,304 @@
+"""Start an isolated installation from the release ZIP and exercise its public entry points."""
+import contextlib
+import argparse
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from http.cookiejar import CookieJar
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+
+def ports(count):
+    with contextlib.ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in sockets]
+
+
+def wait_for(check, description, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if check():
+                return
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            pass
+        time.sleep(1)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def stop(process):
+    process.terminate()
+    try:
+        process.wait(timeout=25)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def verify(directory, stack, options, report, started):
+    db_port, api_port, admin_port = ports(3)
+    db_env = dict(os.environ, PRISM_DB_ROOT_PASSWORD=secrets.token_hex(32),
+                  SPRING_DATASOURCE_PASSWORD=secrets.token_hex(32), PRISM_MYSQL_PORT=str(db_port))
+    project = "prism-smoke-" + secrets.token_hex(6)
+
+    def compose(*args, instance=project, port=db_port, **streams):
+        return subprocess.run(["docker", "compose", "-p", instance, "-f", "compose.yaml", *args],
+                              cwd=directory, env=dict(db_env, PRISM_MYSQL_PORT=str(port)), check=True, **streams)
+
+    stack.callback(compose, "down", "--volumes")
+    compose("up", "-d", "--wait", "--wait-timeout", "180")
+    process_env = {name: os.environ[name] for name in ("PATH", "HOME", "JAVA_HOME", "LANG") if name in os.environ}
+    env = dict(process_env, SPRING_DATASOURCE_PASSWORD=db_env["SPRING_DATASOURCE_PASSWORD"],
+               SPRING_DATASOURCE_URL=f"jdbc:mysql://127.0.0.1:{db_port}/prism?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=true",
+               SPRING_DATASOURCE_USERNAME="prism", SERVER_ADDRESS="127.0.0.1",
+               SPRING_DATASOURCE_HIKARI_CONNECTIONTIMEOUT="2000")
+    key = secrets.token_hex(32)
+    session = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                         urllib.request.HTTPCookieProcessor(CookieJar()))
+    anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def http(url, data=None, headers=None, client=anonymous):
+        try:
+            response = client.open(urllib.request.Request(url, data, headers or {}), timeout=8)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status, response.read().decode()
+
+    def health(url, expected_code, expected_status):
+        code, body = http(url)
+        return code == expected_code and json.loads(body) == {"status": expected_status}
+
+    def start(name, port, **settings):
+        log_path = directory / f"{name}.log"
+        log = stack.enter_context(log_path.open("w"))
+        process = subprocess.Popen(["java", "-Xmx384m", "-jar", f"lib/prism-{name}.jar"],
+                                   cwd=directory, env=dict(env, SERVER_PORT=str(port), **settings),
+                                   stdout=log, stderr=subprocess.STDOUT)
+        stack.callback(stop, process)
+        base = f"http://127.0.0.1:{port}"
+
+        def ready():
+            if process.poll() is not None:
+                raise RuntimeError(f"{name} exited during startup:\n{log_path.read_text()[-3000:]}")
+            return health(base + "/readyz", 200, "UP")
+
+        wait_for(ready, f"{name} readiness")
+        return base, process
+
+    api_settings = dict(PRISM_API_KEYS=key)
+    api, api_process = start("api", api_port, **api_settings)
+    # BCrypt fixture for prism-test-password, used only on this disposable loopback installation.
+    admin_settings = dict(PRISM_ADMIN_USERNAME="admin", SERVER_SERVLET_SESSION_COOKIE_SECURE="false",
+                          PRISM_ADMIN_PASSWORD_HASH="$2b$04$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS")
+    admin, admin_process = start("admin", admin_port, **admin_settings)
+
+    def submit(path, form_path, fields):
+        status, html = http(admin + form_path, client=session)
+        assert status == 200
+        token = re.search(r'name="_csrf"[^>]*value="([^"]+)"', html).group(1)
+        return http(admin + path, urllib.parse.urlencode(dict(fields, _csrf=token)).encode(), client=session)
+
+    assert http(api + "/v1/config")[0] == 401
+    login = http(admin + "/login")[1]
+    css = re.search(r'href="([^"]+/bootstrap\.min\.css)"', login).group(1)
+    assert css.startswith("/")
+    status, stylesheet = http(admin + css)
+    assert status == 200 and ".form-control{" in stylesheet
+    _, home = submit("/login", "/login", {"username": "admin", "password": "prism-test-password"})
+    assert "prism-sidebar" in home
+    report["installation_seconds"] = round(time.monotonic() - started, 2)
+    root_mysql = 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -u root "$@"'
+
+    def sql(query, **target):
+        return compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "prism", "--batch",
+                       "--skip-column-names", "-e", query, capture_output=True, text=True, **target).stdout
+
+    if options.product:
+        integration_started = time.monotonic()
+        from product_journey import verify_journey
+        report["product"] = verify_journey(admin, api, key, http, sql, integration_started)
+        report["automated_time_targets_met"] = (report["installation_seconds"] <= 900 and
+                                                 report["product"]["first_seconds"] <= 600 and
+                                                 report["product"]["repeat_seconds"] <= 180)
+        print("Product journey", json.dumps(report["product"]), flush=True)
+
+    fields = {"key": "release-check", "description": "checkout", "goalEventName": "purchase",
+              "variants[0].name": "A", "variants[0].weight": "50",
+              "variants[1].name": "B", "variants[1].weight": "50"}
+    status, listing = submit("/admin/experiments", "/admin/experiments/new", fields)
+    assert status == 200 and "release-check" in listing
+    detail = re.search(r'href="(/admin/experiments/\d+)(?:\?[^"]*)?">release-check</a>', listing).group(1)
+    edit = http(admin + detail + "/edit", client=session)[1]
+    version = re.search(r'name="editVersion"[^>]*value="(\d+)"', edit).group(1)
+    assert submit(detail, detail + "/edit", dict(fields, status="ACTIVE", editVersion=version))[0] == 200
+
+    def event(path, payload):
+        status, body = http(api + path, json.dumps(payload).encode(),
+                            {"Content-Type": "application/json", "X-Prism-Api-Key": key})
+        assert status == 200, (path, status)
+        result = json.loads(body)
+        assert result["resultCode"] == "0000", (path, result["resultCode"])
+        return result
+
+    def visit(customer):
+        identity = {"experimentKey": "release-check", "userId": f"customer-{customer:03}"}
+        assigned = event("/v1/assign", identity)
+        variant = assigned["variant"]
+        assert variant in ("A", "B")
+        if variant == "A":
+            event("/v1/conversions/exposure", dict(identity, eventName="purchase", variant=variant,
+                                                   impressionId=assigned["remoteImpressionId"]))
+        return identity["userId"], variant
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        visits = dict(workers.map(visit, range(128)))
+    assert set(visits.values()) == {"A", "B"}
+    # Recreate only this temporary project's DB container; both JVMs must recover using its volume.
+    compose("stop", "mysql")
+    for base in (api, admin):
+        assert health(base + "/readyz", 503, "DOWN")
+        assert health(base + "/livez", 200, "UP")
+    compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "180", "mysql")
+    for base in (api, admin):
+        wait_for(lambda: health(base + "/readyz", 200, "UP"), "database reconnection")
+    status, html = http(admin + detail + "/events?eventName=purchase", client=session)
+    assert status == 200
+    for variant in ("A", "B"):
+        exposures = list(visits.values()).count(variant)
+        metrics = [exposures, exposures, "1.00", "100.00%"] if variant == "A" else [0, 0, "0.00", "0.00%"]
+        cells = [variant, exposures, *metrics]
+        row = r"\s*".join(f"<td>{re.escape(str(cell))}</td>" for cell in cells)
+        assert re.search(row, html), f"Restored metrics differ for variant {variant}"
+
+    # Restore the logical backup into a second, empty schema and verify the original attribution.
+    with tempfile.TemporaryFile() as backup:
+        compose("exec", "-T", "mysql", "sh", "-ec",
+                'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump -u prism --single-transaction '
+                '--no-tablespaces --set-gtid-purged=OFF prism', stdout=backup)
+        compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "-e",
+                "CREATE DATABASE restored CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
+        backup.seek(0)
+        compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "restored", stdin=backup)
+    query = ("SELECT i.user_id, i.variant, c.user_id, c.variant, c.event_name "
+             "FROM experiments e JOIN log_impression i ON i.experiment_key=e.experiment_key "
+             "LEFT JOIN log_conversion c ON c.impression_id=i.id "
+             "WHERE e.experiment_key='release-check' ORDER BY i.user_id")
+    restored = compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "restored",
+                       "--batch", "--skip-column-names", "-e", query, capture_output=True, text=True)
+    expected = []
+    for customer, variant in sorted(visits.items()):
+        conversion = [customer, variant, "purchase"] if variant == "A" else ["NULL"] * 3
+        expected.append("\t".join([customer, variant, *conversion]))
+    assert restored.stdout.splitlines() == expected, "Backup lost or misattributed experiment events"
+    print(f"Restored {len(visits)} exposures and {list(visits.values()).count('A')} purchases across both variants.")
+    if not options.measure:
+        return
+
+    from release_measurements import attribution_digest, local_peak, peak_traffic, prepare_sdk, readiness_alerts, sdk_redeploy
+
+    if options.measure in ("all", "peak", "sdk"):
+        lib = prepare_sdk(directory)
+        if options.measure in ("all", "peak"):
+            report["peak"] = peak_traffic(event, sql, options.rates, options.seconds)
+            assert all(r["direct_db_matches"] for r in report["peak"]), "Database counts differ from client outcomes"
+            for name in ("local_peak", "persistent_peak"):
+                local = local_peak(lib, api, key, sql, max(options.rates), options.seconds, name == "persistent_peak")
+                report[name] = local
+                assert local["db_matches_admitted"] and local["pending_after_drain"] == 0, "LOCAL delivery differs from DB"
+                assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"], "Missing LOCAL ACKs"
+        if options.measure in ("all", "sdk"):
+            report["sdk"] = sdk_redeploy(lib, api, key, sql)
+    if options.measure not in ("recovery", "all"):
+        return
+
+    monitor_port, replacement_port = ports(2)
+    replacement = dict(instance=project + "-recovery", port=replacement_port)
+    stack.callback(compose, "down", "--volumes", **replacement)
+    with readiness_alerts(directory, api, admin, monitor_port, stop) as (healthy, received), tempfile.TemporaryFile() as backup:
+        wait_for(healthy, "independent monitor to observe both healthy services")
+        snapshot = attribution_digest(sql)
+        before_backup = time.monotonic()
+        compose("exec", "-T", "mysql", "sh", "-ec",
+                'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump -u prism --single-transaction '
+                '--no-tablespaces --set-gtid-purged=OFF prism', stdout=backup)
+        backup_finished = time.monotonic()
+        marker = {"experimentKey": "release-check", "userId": "post-backup-marker"}
+        event("/v1/assign", marker)
+        outage = time.monotonic()
+        compose("stop", "mysql")
+        services = ("prism-api", "prism-admin")
+        wait_for(lambda: all((s, "TRIGGERED") in received for s in services), "both outage notifications", 90)
+        stop(api_process)
+        stop(admin_process)
+        restore_start = time.monotonic()
+        compose("up", "-d", "--wait", "--wait-timeout", "180", **replacement)
+        backup.seek(0)
+        compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "prism", stdin=backup, **replacement)
+        restore_end = time.monotonic()
+        env["SPRING_DATASOURCE_URL"] = env["SPRING_DATASOURCE_URL"].replace(f":{db_port}/", f":{replacement_port}/")
+        start("api", api_port, **api_settings)
+        start("admin", admin_port, **admin_settings)
+        assert attribution_digest(lambda query: sql(query, **replacement)) == snapshot
+        assert sql("SELECT COUNT(*) FROM log_impression WHERE user_id='post-backup-marker'", **replacement).strip() == "0"
+        assigned = event("/v1/assign", dict(marker, userId="restored-customer"))
+        event("/v1/conversions/exposure", dict(marker, userId="restored-customer", eventName="purchase",
+                                               variant=assigned["variant"], impressionId=assigned["remoteImpressionId"]))
+        _, home = submit("/login", "/login", {"username": "admin", "password": "prism-test-password"})
+        assert "release-check" in home
+        business_ready = time.monotonic()
+        wait_for(lambda: all((s, "RESOLVED") in received for s in services), "both recovery notifications", 90)
+        report["recovery"] = dict(backup_seconds=round(backup_finished-before_backup, 2),
+                                  backup_age_at_outage_seconds=round(outage-before_backup, 2),
+                                  fresh_db_and_import_seconds=round(restore_end-restore_start, 2),
+                                  outage_to_business_seconds=round(business_ready-outage, 2),
+                                  seconds_from_outage={f"{s}_{state}": round(t-outage, 2) for (s,state),t in received.items()},
+                                  snapshot=snapshot, post_backup_exposures_lost=1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--product", action="store_true", help="Check the operator journey using Playwright and Chromium")
+    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "peak", "sdk", "recovery"),
+                        help="Run all operational drills or repeat one independently")
+    parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
+    parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")
+    parser.add_argument("--report", type=Path, help="Write measured results to this JSON file")
+    options = parser.parse_args()
+    if not __debug__:
+        parser.error("verification requires Python assertions")
+    if min(options.rates) <= 0 or len(set(options.rates)) != len(options.rates) or options.seconds <= 0:
+        parser.error("rates must be distinct positive integers and seconds must be positive")
+    archive = options.archive.resolve(strict=True)
+    report = {"archive": archive.name}
+    if options.measure or options.product:
+        with archive.open("rb") as bundle:
+            report["archive_sha256"] = hashlib.file_digest(bundle, "sha256").hexdigest()
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="prism-release-", dir=archive.parent) as tmp, contextlib.ExitStack() as stack:
+        directory = Path(tmp)
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(directory)
+        for script in ("schema.sql", "app-grants.sql"):
+            (directory / script).chmod(0o644)  # Read-only bind mounts are opened by the mysql container user.
+        try:
+            verify(directory, stack, options, report, started)
+            report["completed"] = True
+        finally:
+            if options.report:
+                options.report.write_text(json.dumps(report, indent=2) + "\n")
+    print("Release installation, attribution, readiness, persistence and backup restoration verified")

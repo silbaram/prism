@@ -1,22 +1,34 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-<div>
+<th:block th:replace="~{layout/default :: layout(~{::#experiment-analysis})}">
+<div id="experiment-analysis">
     <a class="prism-back" th:href="@{/admin/experiments/{id}(id=${experiment.id})}">
         <span aria-hidden="true">←</span> 실험 상세
     </a>
     <header class="prism-page-head">
         <div><h2>고급 분석</h2><p th:text="${experiment.key}"></p></div>
+        <a th:if="${canManageExperiments and experiment.status.name() == 'DRAFT'}" class="btn btn-outline-primary"
+           th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">연동과 QA 점검</a>
     </header>
     <section th:if="${report.plan == null}" class="prism-panel prism-editor-section prism-analysis-plan" aria-labelledby="analysis-plan-title">
         <h3 id="analysis-plan-title">분석 계획</h3>
         <p>첫 노출부터 동일한 기간 동안 전환을 관측합니다. 계획을 고정하면 실험 정의도 잠기므로 변형·목표·기간을 먼저 설정하세요.</p>
         <p th:if="${locked}">이미 시작·예약·노출된 실험에는 소급 적용할 수 없습니다. 새 실험에서 계획을 설정하세요.</p>
         <form th:if="${canManageExperiments and !locked}" th:action="@{/admin/experiments/{id}/analysis/plan(id=${experiment.id})}" method="post" th:object="${analysisForm}">
+            <div class="mb-3">
+                <label for="primaryMetric" class="form-label">주 지표</label>
+                <select class="form-select" th:field="*{primaryMetric}">
+                    <option value="CONVERSION_RATE">목표 이벤트 전환율 (%)</option>
+                    <option value="EVENTS_PER_USER">노출 사용자당 목표 이벤트 횟수 (회/명)</option>
+                </select>
+                <div class="form-text">횟수 지표는 반복 행동을 모두 세고, 목표 이벤트가 없는 사용자도 0회로 포함합니다.</div>
+            </div>
             <div class="mb-3"><label class="form-label" for="controlVariant">대조군</label><select th:field="*{controlVariant}" class="form-select">
                 <option th:each="variant : ${experiment.variants}" th:if="${variant.weight > 0}" th:value="${variant.name}" th:text="${variant.name}"></option></select></div>
             <div class="row mb-3"><div class="col"><label class="form-label" for="outcomeHours">전환 관측 기간 (시간)</label><input class="form-control" th:field="*{outcomeHours}" type="number" min="1" max="720" required></div>
                 <div class="col"><label class="form-label" for="latenessHours">수집 지연 허용 (시간)</label><input class="form-control" th:field="*{latenessHours}" type="number" min="0" max="168" required></div></div>
+            <fieldset id="conversion-options">
+            <legend class="fs-6">전환율 분석 옵션</legend>
             <div class="mb-3"><label class="form-label" for="segments">세그먼트와 허용 값 (한 줄에 하나, 최대 5개)</label>
                 <textarea class="form-control" th:field="*{segments}" rows="3" placeholder="user_type=new,returning&#10;device=mobile,desktop"></textarea>
                 <div class="form-text">사용자가 실험에 노출되기 전에 정해진 속성만 사용하세요. 누락·미등록 값은 별도 집단으로 표시합니다.</div></div>
@@ -81,18 +93,24 @@
                 </div>
             </fieldset>
             <p th:if="${!supportsSampleDesign and sampleError != null}" class="alert alert-danger" role="alert" th:text="${sampleError}"></p>
+            </fieldset>
             <div class="prism-analysis-save">
                 <button type="submit" class="btn btn-primary">분석 계획과 실험 정의 고정</button>
             </div>
         </form>
+        <script th:src="@{/js/analysis-plan.js}" defer></script>
     </section>
     <th:block th:if="${report.plan != null}">
         <div th:replace="~{experiment/sample-design :: progress(${sampleProgress})}"></div>
-        <div class="card p-3 mb-3">
+        <div th:if="${report.plan.primaryMetric.name() == 'CONVERSION_RATE'}" class="card p-3 mb-3">
             <p>대조군: <strong th:text="${report.plan.controlVariant}"></strong> · 목표: <strong th:text="${experiment.goalEventName}"></strong></p>
             <p class="mb-0">첫 노출 이후 <span th:text="${report.plan.outcomeHours}"></span>시간 관측 + <span th:text="${report.plan.latenessHours}"></span>시간 수집 대기.
                 미확정 <strong th:text="${report.pendingUsers}"></strong>명 · 무효 <strong th:text="${report.invalidUsers}"></strong>명</p>
         </div>
+        <th:block th:if="${report.plan.primaryMetric.name() == 'EVENTS_PER_USER'}">
+            <section th:replace="~{experiment/count-results :: results(${report}, ${experiment.goalEventName})}"></section>
+        </th:block>
+        <th:block th:if="${report.plan.primaryMetric.name() == 'CONVERSION_RATE'}">
         <div class="alert" th:classappend="${report.available ? 'alert-info' : 'alert-warning'}" th:text="${report.message}"></div>
         <h3>관측 완료 사용자</h3>
         <div class="table-responsive"><table class="table"><thead><tr><th>변형</th><th>사용자</th><th>전환 사용자</th><th>전환율</th><th>유효 사전 지표</th></tr></thead>
@@ -136,6 +154,7 @@
                 <td th:text="${segment.group.variant}"></td><td th:text="${segment.group.users}"></td><td th:text="${segment.group.conversions}"></td>
                 <td th:text="${segment.group.rate == null ? '—' : #numbers.formatDecimal(segment.group.rate * 100, 1, 3) + '%'}"></td>
                 <td th:text="${segment.difference == null ? '—' : #numbers.formatDecimal(segment.difference * 100, 1, 3)}"></td></tr></tbody></table></div>
+        </th:block>
     </th:block>
 </div>
 </th:block>

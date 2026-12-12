@@ -10,6 +10,8 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
@@ -32,6 +34,7 @@ class AdvancedAnalysisIntegrationTest {
     @Autowired lateinit var experiments: ExperimentRepository
     @Autowired lateinit var experimentService: ExperimentService
     @Autowired lateinit var sampleProgress: SampleProgressService
+    @Autowired lateinit var reviews: ReleaseReviewService
     @Autowired lateinit var plans: AnalysisPlanRepository
     @Autowired lateinit var planService: AnalysisPlanService
     @Autowired lateinit var observations: AnalysisObservationRepository
@@ -60,6 +63,76 @@ class AdvancedAnalysisIntegrationTest {
     }
     private fun create() = experimentService.createExperiment(ExperimentCreateDto("advanced", "", "purchase",
         listOf(VariantDto("A", 50), VariantDto("B", 50))))
+
+    @ParameterizedTest @ValueSource(booleans = [true, false])
+    fun `count plan freezes repeated attributed events per user and gates the Welch interval`(endBeforeMaturity: Boolean) {
+        val id = create().id!!
+        withAdmin { http, url ->
+            val path = "$url/admin/experiments/$id/analysis"
+            val form = http.send(HttpRequest.newBuilder(URI.create(path)).GET().build(), HttpResponse.BodyHandlers.ofString()).body()
+            assertTrue(form.contains("value=\"EVENTS_PER_USER\""), form)
+            val token = Regex("""name="_csrf"[^>]*value="([^"]+)"""").find(form)!!.groupValues[1]
+            val fields = "_csrf=" + URLEncoder.encode(token, Charsets.UTF_8) +
+                "&controlVariant=A&outcomeHours=1&latenessHours=1&primaryMetric=EVENTS_PER_USER"
+            fun save(extra: String) = http.send(HttpRequest.newBuilder(URI.create("$path/plan"))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(fields + extra)).build(), HttpResponse.BodyHandlers.ofString()).statusCode()
+            assertEquals(400, save("&sampleDesignEnabled=true"))
+            assertEquals(302, save(""))
+        }
+        assertEquals(PrimaryMetric.EVENTS_PER_USER, plans.findById(id).orElseThrow().primaryMetric)
+        experimentService.startExperiment(id)
+        val start = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+        val users = (0 until 20).map { i -> ClientEvent(UUID.randomUUID().toString(), "exposure", "u-$i",
+            "advanced", if (i < 10) "A" else "B", start.toString(), "a".repeat(64)) }
+        fun goal(user: ClientEvent, seconds: Long) = user.copy(eventId = UUID.randomUUID().toString(), type = "conversion",
+            exposureEventId = user.eventId, eventName = "purchase", timestamp = start.plusSeconds(seconds).toString())
+        // Ten exposed users in each arm. Five B users order twice each, the other fifteen never order.
+        val orders = users.takeLast(5).flatMap { listOf(goal(it, 0), goal(it, 60)) }
+        val events = orders + users + goal(users.first(), 3600) + users.first().copy(eventId = UUID.randomUUID().toString())
+        assertTrue(ingestion.ingest(events).results.all { it.status == EventStatus.ACCEPTED })
+        assertEquals(EventStatus.DUPLICATE, ingestion.ingest(listOf(orders.first())).results.single().status)
+        assertEquals(20, analytics.report(id).pendingUsers)
+        fun end() = experimentService.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        val ended = if (endBeforeMaturity) end() else null
+        if (ended != null) {
+            val waiting = reviews.review(ended)
+            assertEquals(20L, waiting.pending)
+            assertTrue(waiting.eligible.isEmpty())
+        }
+        assertNull(analytics.report(id).countResults.last().interval)
+        assertEquals(20, finalizer.finalizeDue(LocalDateTime.ofInstant(start.plusSeconds(7200), ZoneOffset.UTC)))
+        if (!endBeforeMaturity) assertNull(analytics.report(id).countResults.last().interval)
+        val reviewed = reviews.review(ended ?: end())
+        assertTrue("B" in reviewed.eligible, reviewed.toString())
+        assertEquals(1.0, reviewed.rows.single { it.variant == "B" }.difference)
+        val report = analytics.report(id)
+        val control = report.countResults.single { it.variant == "A" }
+        val treatment = report.countResults.single { it.variant == "B" }
+        assertEquals(10L, control.users)
+        assertEquals(0.0, control.mean)
+        assertEquals(10L, treatment.users)
+        assertEquals(1.0, treatment.mean)
+        assertEquals(1.0, treatment.difference)
+        // Welch reduces to t(9) with standard error 1/3 for this sample.
+        assertEquals(1 - 2.262157 / 3, treatment.interval!!.lower, 1e-6)
+        assertEquals(1 + 2.262157 / 3, treatment.interval.upper, 1e-6)
+        withAdmin { http, url ->
+            for (suffix in listOf("", "/analysis")) {
+                val page = http.send(HttpRequest.newBuilder(URI.create("$url/admin/experiments/$id$suffix")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString())
+                assertEquals(200, page.statusCode(), page.body())
+                assertTrue(page.body().contains("차이의 95% 신뢰구간 (회/명)"), page.body())
+                assertTrue(page.body().contains("0.246 ~ 1.754"), page.body())
+                assertFalse(page.body().contains("그룹 간 전환율 검정"))
+            }
+        }
+        assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(goal(users.last(), 90))).results.single().status)
+        val late = analytics.report(id)
+        assertEquals(1L, late.invalidUsers)
+        assertFalse(late.available)
+        assertNull(late.countResults.last().interval)
+    }
 
     @Test fun `a stale batch cutoff never schedules failed rows for retry in the past`() {
         val experiment = create()
@@ -102,7 +175,7 @@ class AdvancedAnalysisIntegrationTest {
         assertEquals(1, unavailable.finalizeDue(now)) // Backoff makes room for the 501st, healthy row.
         val failed = observations.findAll().single { it.userId == "broken-0" }
         assertNull(failed.finalizedAt)
-        assertNull(failed.converted)
+        assertNull(failed.goalCount)
         assertEquals(1, failed.finalizationAttempts)
         assertEquals(now.plusSeconds(30), failed.finalizationRetryAt)
         assertNotNull(observations.findAll().single { it.userId == "healthy-500" }.finalizedAt)
@@ -111,7 +184,7 @@ class AdvancedAnalysisIntegrationTest {
         assertEquals(0, finalizer.finalizeDue(now.plusSeconds(29)))
         assertEquals(500, finalizer.finalizeDue(now.plusSeconds(30)))
         val repaired = observations.findById(failed.id).orElseThrow()
-        assertEquals(false, repaired.converted)
+        assertEquals(0L, repaired.goalCount)
         assertNotNull(repaired.finalizedAt)
         assertNull(repaired.finalizationRetryAt)
         assertEquals(0, repaired.finalizationAttempts)
@@ -173,7 +246,7 @@ class AdvancedAnalysisIntegrationTest {
                 assertEquals(1, first.get(15, TimeUnit.SECONDS) + second.get(15, TimeUnit.SECONDS))
                 val row = observations.findAll().single { it.userId == exposure.userId }
                 assertNotNull(row.finalizedAt)
-                assertTrue(row.converted == true || row.invalidReason == "LATE_CONVERSION_AFTER_FINALIZATION")
+                assertTrue(row.goalCount == 1L || row.invalidReason == "LATE_CONVERSION_AFTER_FINALIZATION")
                 assertEquals(1, conversions.countWindowConversions("advanced", row.userId, "A", "purchase", row.exposedAt, row.outcomeEndsAt))
             }
         } finally { pool.shutdownNow() }
@@ -438,7 +511,7 @@ class AdvancedAnalysisIntegrationTest {
         send(multiple.copy(eventId = UUID.randomUUID().toString(), variant = "B"))
         assertEquals("MULTIPLE_VARIANTS", observations.findAll().single { it.userId == "multiple" }.invalidReason)
         assertEquals(2, finalizer.finalizeDue(LocalDateTime.ofInstant(start.plusSeconds(7200), ZoneOffset.UTC)))
-        assertFalse(observations.findAll().single { it.userId == "reordered" }.converted!!)
+        assertEquals(0L, observations.findAll().single { it.userId == "reordered" }.goalCount)
         send(first.copy(eventId = UUID.randomUUID().toString(), type = "conversion", timestamp = start.plusSeconds(3601).toString(),
             eventName = "purchase", exposureEventId = first.eventId, analysis = null))
         assertNull(observations.findAll().single { it.userId == "reordered" }.invalidReason)

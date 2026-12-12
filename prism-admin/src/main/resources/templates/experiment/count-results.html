@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<section th:fragment="results(report, goal)" class="prism-panel mb-3" id="count-results" aria-labelledby="count-heading">
+    <header class="prism-panel-head"><h3 id="count-heading">주 지표 · 노출 사용자당 목표 이벤트 횟수</h3></header>
+    <div class="prism-panel-body">
+        <p><code th:text="${goal}"></code> · 첫 노출 후 <span th:text="${report.plan.outcomeHours}"></span>시간 관측
+            · 수집 대기 <span th:text="${report.plan.latenessHours}"></span>시간 ·
+            대조군 <strong th:text="${report.plan.controlVariant}"></strong></p>
+        <p>관측을 마친 사용자의 평균입니다. 반복 행동은 각각 세고, 이벤트가 없는 사용자는 0회로 포함합니다.
+            관측 대기 <span th:text="${report.pendingUsers}"></span>명 · 무효 <span th:text="${report.invalidUsers}"></span>명</p>
+        <div class="table-responsive"><table class="table">
+            <thead><tr><th scope="col">변형</th><th scope="col">유효 관측 사용자</th><th scope="col">평균 (회/명)</th>
+                <th scope="col">대조군 대비 차이 (회/명)</th><th scope="col">차이의 95% 신뢰구간 (회/명)</th></tr></thead>
+            <tbody><tr th:each="row : ${report.countResults}">
+                <th scope="row" th:text="${row.variant}"></th><td th:text="${row.users}"></td>
+                <td th:text="${row.mean == null ? '—' : #numbers.formatDecimal(row.mean, 1, 3)}"></td>
+                <td th:text="${row.difference == null ? '—' : #numbers.formatDecimal(row.difference, 1, 3)}"></td>
+                <td th:text="${row.interval == null ? '—' : #numbers.formatDecimal(row.interval.lower, 1, 3) + ' ~ ' + #numbers.formatDecimal(row.interval.upper, 1, 3)}"></td>
+            </tr></tbody>
+        </table></div>
+        <p th:text="${report.message}"></p>
+        <p class="form-text mb-0">사전에 정한 종료 시점의 사용자별 횟수로 Welch 근사 구간을 계산합니다.
+            비교 변형이 여러 개면 Bonferroni 보정을 적용합니다. 표본이 작거나 소수 사용자가 이벤트를 집중 발생시키면 구간이 부정확할 수 있습니다.</p>
+    </div>
+</section>
+</html>

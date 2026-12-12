@@ -165,6 +165,103 @@ class LocalEvaluationIntegrationTest {
         }
     }
 
+    private fun featurePost(path: String, body: Any, authenticated: Boolean = true): HttpResponse<String> {
+        val builder = HttpRequest.newBuilder(URI.create("$baseUrl/v1/features/$path"))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+        if (authenticated) builder.header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef")
+        return http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+    }
+
+    @Test fun `HTTP feature evaluation matches LOCAL and keeps original exposure through a successor experiment`() {
+        val feature = "http.checkout"
+        val active = experiments.saveAndFlush(ExperimentEntity(key = "http-copy-v1", description = "", goalEventName = "purchase",
+            status = ExperimentStatus.ACTIVE, featureKey = feature).apply {
+            addTargetingRule(TargetingRuleEntity(expression = """prism:v1:{"attribute":"country","op":"eq","value":"KR"}"""))
+            addVariant(VariantEntity(name = "A", weight = 50, settingsJson = """{"items":2}"""))
+            addVariant(VariantEntity(name = "B", weight = 50, settingsJson = """{"items":3}"""))
+        })
+        val release = features.saveAndFlush(FeatureDefinitionEntity(feature, "", """{"items":{"default":1}}""").apply {
+            liveSettingsJson = """{"items":4}"""
+        })
+        try {
+            val defaults = mapOf("items" to 1)
+            val attributes = mapOf("country" to "KR")
+            val body = mapOf("featureKey" to feature, "userId" to "buyer", "defaults" to defaults, "attributes" to attributes)
+            fun evaluate(input: Map<String, Any>): com.fasterxml.jackson.databind.JsonNode {
+                val response = featurePost("evaluate", input)
+                assertEquals(200, response.statusCode(), response.body())
+                assertTrue(response.headers().firstValue("Cache-Control").orElse("").contains("no-store"))
+                return mapper.readTree(response.body())
+            }
+            fun submit(path: String, event: Any): EventStatus {
+                val response = featurePost(path, event)
+                assertEquals(200, response.statusCode(), response.body())
+                return mapper.readValue<EventResult>(response.body()).status
+            }
+
+            val assigned = evaluate(body)
+            val decision = assigned.required("decision")
+            PrismClient(baseUrl, "prism-test-api-key-0123456789abcdef").use { client ->
+                val local = client.evaluateFeature("buyer", feature, defaults, attributes)
+                assertEquals(local.variant, decision.required("variant").asText())
+                assertEquals(local.values, mapper.convertValue(assigned.required("values"), Map::class.java))
+            }
+            assertEquals("EXPERIMENT", assigned.required("source").asText())
+            assertEquals("ASSIGNED", assigned.required("reason").textValue())
+            val excluded = evaluate(body - "attributes")
+            assertEquals("LIVE", excluded.required("source").asText())
+            assertEquals("NOT_ELIGIBLE", excluded.required("reason").textValue())
+            assertEquals(4, excluded.required("values").required("items").intValue())
+            assertTrue(excluded.required("decision").isNull)
+            val mismatch = evaluate(body + ("defaults" to mapOf("items" to "one")))
+            assertEquals("DEFAULT", mismatch.required("source").asText())
+            assertEquals("SETTINGS_MISMATCH", mismatch.required("reason").textValue())
+            assertEquals("one", mismatch.required("values").required("items").textValue())
+            assertTrue(mismatch.required("decision").isNull)
+            assertEquals(0L, impressions.count())
+
+            val exposure = mapOf("decision" to decision, "timestamp" to Instant.now().toString())
+            val purchase = mapOf("decision" to decision, "timestamp" to Instant.now().toString(),
+                "eventName" to "purchase", "eventId" to UUID.randomUUID().toString())
+            assertEquals(EventStatus.RETRY, submit("conversions", purchase))
+            assertEquals(EventStatus.ACCEPTED, submit("exposures", exposure))
+            assertEquals(EventStatus.DUPLICATE, submit("exposures", exposure))
+            active.status = ExperimentStatus.ENDED
+            experiments.saveAndFlush(active)
+            experiments.saveAndFlush(ExperimentEntity(key = "http-copy-v2", description = "", goalEventName = "purchase",
+                status = ExperimentStatus.ACTIVE, featureKey = feature).apply {
+                addVariant(VariantEntity(name = "next", weight = 100, settingsJson = """{"items":5}"""))
+            })
+            assertEquals("http-copy-v2", evaluate(body).required("decision").required("experimentKey").textValue())
+            assertEquals(EventStatus.ACCEPTED, submit("conversions", purchase))
+            assertEquals(EventStatus.DUPLICATE, submit("conversions", purchase))
+            assertEquals(EventStatus.REJECTED, submit("conversions", purchase + ("eventName" to "different")))
+            val impression = impressions.findAll().single()
+            val conversion = conversions.findAll().single()
+            assertEquals(active.key, conversion.experimentKey)
+            assertEquals(impression.id, conversion.impressionId)
+            assertEquals(decision.required("variant").textValue(), conversion.variant)
+        } finally {
+            features.delete(release)
+        }
+    }
+
+    @Test fun `HTTP features require an SDK key and valid typed defaults`() {
+        val body = mapOf("userId" to "buyer", "featureKey" to "http.missing", "defaults" to mapOf("items" to 1))
+        for (path in listOf("evaluate", "exposures", "conversions"))
+            assertEquals(401, featurePost(path, body, authenticated = false).statusCode())
+        for (invalid in listOf(null, 1.5, 2147483648L, listOf(1), "x".repeat(501)))
+            assertEquals(400, featurePost("evaluate", body + ("defaults" to mapOf("items" to invalid))).statusCode())
+        assertEquals(400, featurePost("evaluate", body + ("userId" to " ")).statusCode())
+        assertEquals(400, featurePost("evaluate", body + ("featureKey" to "bad key")).statusCode())
+        val unknown = mapper.readTree(featurePost("evaluate", body).body())
+        assertEquals("DEFAULT", unknown.required("source").textValue())
+        assertEquals("NO_ACTIVE_EXPERIMENT", unknown.required("reason").textValue())
+        assertTrue(unknown.required("decision").isNull)
+        assertEquals(1, unknown.required("values").required("items").intValue())
+    }
+
     @Test fun `feature settings are included and SDK events retain the real experiment key`() {
         experiments.save(ExperimentEntity(key = "checkout-copy-v1", description = "", goalEventName = "purchase",
             status = ExperimentStatus.ACTIVE, featureKey = "checkout.summary").apply {

@@ -11,13 +11,16 @@ import io.github.silbaram.prism.admin.exception.requireValidInput as require
 
 data class AnalysisPlanInput(val controlVariant: String, val outcomeHours: Int = 24, val latenessHours: Int = 24,
     val segments: Map<String, List<String>> = emptyMap(), val cupedEnabled: Boolean = false, val baselineCutoff: LocalDateTime? = null, val baselineMetric: String? = null,
-    val sampleDesign: SampleDesignInput? = null)
+    val sampleDesign: SampleDesignInput? = null, val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE)
 
 @Service @Transactional
 class AnalysisPlanService(private val population: PopulationService, private val experiments: ExperimentRepository,
                           private val impressions: ImpressionLogRepository, private val plans: AnalysisPlanRepository,
                           private val changes: ExperimentChangeRepository) {
     private val mapper = jacksonObjectMapper()
+    @Transactional(readOnly = true)
+    fun primaryMetric(id: Long): PrimaryMetric = plans.findById(id).orElse(null)?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
+
     @Transactional(readOnly = true)
     fun previewSampleDesign(id: Long, input: SampleDesignInput, control: String, outcomeHours: Int, latenessHours: Int): SampleDesign {
         val experiment = experiments.findById(id).orElseThrow { io.github.silbaram.prism.admin.exception.ExperimentNotFoundException(id) }
@@ -30,6 +33,10 @@ class AnalysisPlanService(private val population: PopulationService, private val
         population.lock()
         val experiment = experiments.findForUpdate(id) ?: throw io.github.silbaram.prism.admin.exception.ExperimentNotFoundException(id)
         validateDraft(experiment, id)
+        require(input.primaryMetric != PrimaryMetric.EVENTS_PER_USER ||
+            (input.sampleDesign == null && !input.cupedEnabled && input.segments.isEmpty())) {
+            "횟수 지표는 전체 노출 사용자 기준으로 비교합니다. 전환율 전용 분석 옵션을 해제하세요."
+        }
         val groups = experiment.variants.filter { it.weight > 0 }
         require(groups.size in 2..8 && groups.any { it.name == input.controlVariant }) { "양수 가중치 변형 2–8개와 유효한 대조군이 필요합니다." }
         require(input.outcomeHours in 1..720 && input.latenessHours in 0..168) { "관측 기간은 1–720시간, 지연 허용은 0–168시간입니다." }
@@ -44,11 +51,11 @@ class AnalysisPlanService(private val population: PopulationService, private val
         val design = input.sampleDesign?.let { calculateSampleDesign(it, groups.map { group -> group.name to group.weight },
             input.controlVariant, input.outcomeHours, input.latenessHours) }
         val plan = plans.saveAndFlush(AnalysisPlanEntity(id, input.controlVariant, input.outcomeHours, input.latenessHours,
-            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString)))
+            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString), input.primaryMetric))
         // Lock the statistical design immediately; start/pause and traffic expansion remain available.
         experiment.configurationLocked = true
         changes.save(ExperimentChangeEntity(experimentId = id, experimentKey = experiment.key, action = "ANALYSIS_PLAN",
-            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("controlVariant" to input.controlVariant, "outcomeHours" to input.outcomeHours,
+            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("primaryMetric" to input.primaryMetric, "controlVariant" to input.controlVariant, "outcomeHours" to input.outcomeHours,
                 "latenessHours" to input.latenessHours, "segments" to input.segments, "cupedEnabled" to input.cupedEnabled,
                 "baselineCutoff" to input.baselineCutoff?.toString(), "baselineMetric" to input.baselineMetric, "sampleDesign" to design)),
             actor = SecurityContextHolder.getContext().authentication?.name ?: "system"))

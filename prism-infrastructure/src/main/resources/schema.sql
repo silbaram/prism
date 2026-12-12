@@ -304,6 +304,7 @@ CREATE TABLE IF NOT EXISTS analysis_plans (
     baseline_cutoff TIMESTAMP(6) NULL,
     baseline_metric VARCHAR(255) NULL,
     sample_design_json TEXT NULL,
+    primary_metric VARCHAR(32) NOT NULL DEFAULT 'CONVERSION_RATE',
     created_at TIMESTAMP(6) NOT NULL,
     CONSTRAINT fk_analysis_plan_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id)
 );
@@ -319,7 +320,7 @@ CREATE TABLE IF NOT EXISTS analysis_observations (
     segments_json TEXT NOT NULL,
     baseline_value DOUBLE NULL,
     invalid_reason VARCHAR(64) NULL,
-    converted BOOLEAN NULL,
+    goal_count BIGINT NULL,
     finalized_at TIMESTAMP(6) NULL,
     finalization_retry_at TIMESTAMP(6) NULL,
     finalization_attempts INT NOT NULL DEFAULT 0,

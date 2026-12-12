@@ -13,5 +13,11 @@ interface ExperimentChangeRepository : JpaRepository<ExperimentChangeEntity, Lon
              AND (c.beforeSnapshot IS NULL OR c.beforeSnapshot NOT LIKE '%"status":"ENDED"%')"""
     )
     fun firstEndAt(experimentId: Long): java.time.LocalDateTime?
+    @org.springframework.data.jpa.repository.Query(
+        """SELECT COUNT(c) > 0 FROM ExperimentChangeEntity c
+           WHERE c.experimentId = :experimentId AND c.action IN ('START', 'UPDATE', 'SCHEDULE')
+             AND c.afterSnapshot LIKE '%"status":"ACTIVE"%'"""
+    )
+    fun wasActive(experimentId: Long): Boolean
     fun findTop50ByExperimentIdOrderByIdDesc(experimentId: Long): List<ExperimentChangeEntity>
 }

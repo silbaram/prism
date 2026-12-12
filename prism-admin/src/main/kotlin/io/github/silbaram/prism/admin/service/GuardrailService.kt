@@ -110,21 +110,21 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
 
     private fun counts(key: String, names: List<String>) = GuardrailCounts(conversions.guardrailUsers(key, names))
 
-    private class GuardrailCounts(rows: List<GuardrailUsers>) {
-        private val counts = rows.associate { (it.eventName to it.variant) to it.users }
-        fun exposed(variant: String) = counts[null to variant] ?: 0L
-        fun users(event: String, variant: String) = counts[event to variant] ?: 0L
-    }
-
-    private fun GuardrailRuleEntity.breached(counts: GuardrailCounts, variant: String): Boolean {
-        val controlN = counts.exposed(controlVariant)
-        val variantN = counts.exposed(variant)
-        if (controlN < minimumUsers || variantN < minimumUsers) return false
-        // Cross multiplication preserves exact percentage-point boundaries, including equality.
-        val difference = counts.users(eventName, variant).toBigDecimal() * controlN.toBigDecimal() -
-            counts.users(eventName, controlVariant).toBigDecimal() * variantN.toBigDecimal()
-        return difference * BigDecimal(100) >= thresholdPoints * controlN.toBigDecimal() * variantN.toBigDecimal()
-    }
-
     private fun utcNow() = LocalDateTime.now(ZoneOffset.UTC)
+}
+
+internal class GuardrailCounts(rows: List<GuardrailUsers>) {
+    private val counts = rows.associate { (it.eventName to it.variant) to it.users }
+    fun exposed(variant: String) = counts[null to variant] ?: 0L
+    fun users(event: String, variant: String) = counts[event to variant] ?: 0L
+}
+
+internal fun GuardrailRuleEntity.breached(counts: GuardrailCounts, variant: String): Boolean {
+    val controlN = counts.exposed(controlVariant)
+    val variantN = counts.exposed(variant)
+    if (controlN < minimumUsers || variantN < minimumUsers) return false
+    // Cross multiplication preserves exact percentage-point boundaries, including equality.
+    val difference = counts.users(eventName, variant).toBigDecimal() * controlN.toBigDecimal() -
+        counts.users(eventName, controlVariant).toBigDecimal() * variantN.toBigDecimal()
+    return difference * BigDecimal(100) >= thresholdPoints * controlN.toBigDecimal() * variantN.toBigDecimal()
 }

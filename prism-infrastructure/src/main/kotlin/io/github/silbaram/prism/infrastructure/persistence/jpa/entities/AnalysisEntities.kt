@@ -4,6 +4,8 @@ import jakarta.persistence.*
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 
+enum class PrimaryMetric { CONVERSION_RATE, EVENTS_PER_USER }
+
 @Entity @Table(name = "analysis_plans")
 class AnalysisPlanEntity(
     @Id @Column(name = "experiment_id") val experimentId: Long,
@@ -16,7 +18,9 @@ class AnalysisPlanEntity(
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "created_at", nullable = false)
     val createdAt: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC),
     @Column(name = "baseline_metric", length = 255) val baselineMetric: String? = null,
-    @Column(name = "sample_design_json", columnDefinition = "TEXT") val sampleDesignJson: String? = null
+    @Column(name = "sample_design_json", columnDefinition = "TEXT") val sampleDesignJson: String? = null,
+    @Enumerated(EnumType.STRING) @Column(name = "primary_metric", nullable = false, length = 32)
+    val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE
 )
 
 @Entity @Table(name = "analysis_observations")
@@ -32,7 +36,7 @@ class AnalysisObservationEntity(
     @Column(name = "segments_json", nullable = false, columnDefinition = "TEXT") var segmentsJson: String = "{}",
     @Column(name = "baseline_value") var baselineValue: Double? = null,
     @Column(name = "invalid_reason", length = 64) var invalidReason: String? = null,
-    @Column var converted: Boolean? = null,
+    @Column(name = "goal_count") var goalCount: Long? = null,
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "finalized_at") var finalizedAt: LocalDateTime? = null,
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "finalization_retry_at") var finalizationRetryAt: LocalDateTime? = null,
     @Column(name = "finalization_attempts", nullable = false) var finalizationAttempts: Int = 0

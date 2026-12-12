@@ -20,6 +20,9 @@ interface GuardrailRuleRepository : JpaRepository<GuardrailRuleEntity, Long> {
 }
 
 interface GuardrailAlertRepository : JpaRepository<GuardrailAlertEntity, Long> {
+    @Query("SELECT DISTINCT a.rule.experiment.id FROM GuardrailAlertEntity a WHERE a.rule.experiment.id IN :ids AND a.closedAt IS NULL")
+    fun openExperimentIds(ids: Collection<Long>): Set<Long>
+
     fun findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id: Long): List<GuardrailAlertEntity>
     fun findTop30ByRuleExperimentIdAndClosedAtIsNotNullOrderByIdDesc(id: Long): List<GuardrailAlertEntity>
     fun findByRuleIdAndClosedAtIsNull(id: Long): List<GuardrailAlertEntity>

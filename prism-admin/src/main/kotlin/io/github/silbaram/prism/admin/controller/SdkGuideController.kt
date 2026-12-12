@@ -4,6 +4,7 @@ import io.github.silbaram.prism.admin.exception.requireValidInput as require
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.SdkGuideService
+import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import org.springframework.boot.info.BuildProperties
 import org.springframework.stereotype.Controller
@@ -25,7 +26,13 @@ class SdkGuideController(private val experiments: ExperimentService, private val
         val examples = selected.takeIf(String::isNotEmpty)?.let { event ->
             val feature = experiment.featureKey
             if (feature == null) guide.examples(experiment.key, event)
-            else guide.featureExamples(feature, event, features.fields(feature).mapValues { it.value.defaultValue })
+            else {
+                val defaults = features.fields(feature).mapValues { it.value.defaultValue }
+                model.addAttribute("httpEvaluation", FeatureSettings.write(mapOf(
+                    "userId" to "user-123", "featureKey" to feature, "defaults" to defaults
+                )))
+                guide.featureExamples(feature, event, defaults)
+            }
         }
         model.addAttribute("examples", examples)
         if (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) {

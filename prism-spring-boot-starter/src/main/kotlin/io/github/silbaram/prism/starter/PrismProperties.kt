@@ -22,6 +22,7 @@ data class PrismProperties(
     var exposureDedupCapacity: Int = 100_000,
     var apiKey: String = "",
     var configStreaming: Boolean = false,
+    var eventStoreDirectory: String? = null,
     var stickyAssignmentsDirectory: String? = null,
     var flushTimeout: Duration = Duration.ofSeconds(5),
     var maxConfigAge: Duration? = null,

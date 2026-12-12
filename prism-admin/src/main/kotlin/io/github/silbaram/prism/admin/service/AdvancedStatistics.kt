@@ -1,5 +1,7 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.CountOutcomeGroup
+import org.apache.commons.math3.distribution.TDistribution
 import org.apache.commons.math3.distribution.BetaDistribution
 import org.apache.commons.math3.random.Well19937c
 import kotlin.math.*
@@ -97,4 +99,20 @@ internal fun cupedEffect(control: AnalysisMoments, treatment: AnalysisMoments): 
     return CupedEffect(true, "CUPED 보정 효과와 근사 표준오차입니다. 순차 검정이나 자동 승자 판정에 사용하지 않습니다.",
         theta, raw, raw - theta * (treatment.meanX - control.meanX), sqrt(rawVariance), sqrt(adjustedVariance),
         if (rawVariance > 0) 1 - adjustedVariance / rawVariance else null)
+}
+
+/** Fixed-horizon Welch interval for the difference in mean event counts per exposed user.
+ * Bonferroni allocates the 5% error budget across the planned comparisons with the control.
+ */
+internal fun countDifferenceInterval(control: CountOutcomeGroup, treatment: CountOutcomeGroup,
+                                     comparisons: Int): AnalysisInterval? {
+    if (control.users < 2 || treatment.users < 2) return null
+    val a = (control.variance ?: return null) / control.users
+    val b = (treatment.variance ?: return null) / treatment.users
+    val variance = a + b
+    if (variance <= 0.0) return null
+    val df = variance * variance / (a * a / (control.users - 1) + b * b / (treatment.users - 1))
+    val margin = TDistribution(df).inverseCumulativeProbability(1.0 - 0.025 / comparisons) * sqrt(variance)
+    val difference = treatment.mean - control.mean
+    return AnalysisInterval(difference - margin, difference + margin)
 }

@@ -50,6 +50,7 @@ class ApiSecurityConfiguration {
         http.csrf { it.disable() }.sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .requestCache { it.disable() }
             .authorizeHttpRequests { it.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET, "/livez", "/readyz").permitAll()
                 .requestMatchers("/error").permitAll().requestMatchers("/api/internal/**").hasRole("MONITOR")
                 .anyRequest().hasRole("SDK") }
             .exceptionHandling { it.authenticationEntryPoint { _, response, _ -> response.sendError(401) } }

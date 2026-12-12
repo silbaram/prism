@@ -58,6 +58,10 @@ class PrismAutoConfiguration(
                 targetingEvaluator = targetingEvaluator,
                 maxConfigAge = properties.maxConfigAge,
                 staleConfigPolicy = properties.staleConfigPolicy,
+                eventStoreDirectory = properties.eventStoreDirectory?.let {
+                    require(it.isNotBlank()) { "Event store directory cannot be blank" }
+                    java.nio.file.Path.of(it)
+                },
                 stickyAssignmentStore = properties.stickyAssignmentsDirectory?.let {
                     io.github.silbaram.prism.sdk.FileStickyAssignmentStore(java.nio.file.Path.of(it))
                 } ?: io.github.silbaram.prism.sdk.InMemoryStickyAssignmentStore()

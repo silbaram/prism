@@ -35,15 +35,16 @@ class SdkGuideServiceTest {
             // Java calls the generated three-argument overload; let it delegate to the stubbed Kotlin method.
             val client = spyk(PrismExperimentClient(mockk()))
             val attributes = mapOf<String, Any>("country" to "KR")
-            val outcome = AssignmentOutcome("user", key, "A", true, "0000", "OK")
+            val outcome = AssignmentOutcome("user", key, "A", true, "0000", "OK", remoteImpressionId = 42)
             every { client.assign("user", key, attributes) } returns outcome
-            every { client.trackIfAssigned("user", key, event) } returns true
+            every { client.track(outcome, event) } returns true
             val type = loader.loadClass("ExperimentTracking")
             val tracker = type.getConstructor(PrismExperimentClient::class.java).newInstance(client)
-            assertEquals(outcome, type.getMethod("expose", String::class.java, Map::class.java).invoke(tracker, "user", attributes))
-            assertEquals(true, type.getMethod("recordEvent", String::class.java).invoke(tracker, "user"))
+            val exposure = type.getMethod("expose", String::class.java, Map::class.java).invoke(tracker, "user", attributes)
+            assertEquals(outcome, exposure)
+            assertEquals(true, type.getMethod("recordEvent", AssignmentOutcome::class.java).invoke(tracker, exposure))
             verify(exactly = 1) { client.assign("user", key, attributes) }
-            verify(exactly = 1) { client.trackIfAssigned("user", key, event) }
+            verify(exactly = 1) { client.track(outcome, event) }
         }
     }
 

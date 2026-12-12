@@ -50,7 +50,7 @@ if (exposed) {
 
 LOCAL은 client 인스턴스 수명 동안 사용자×실험의 동일 변형 노출을 한 번만 등록합니다. 반복 호출은 성공하며 원래 노출 ID·설정 버전을 재사용합니다. ACK·조회 캐시 TTL·퇴출·전체 설정 버전 갱신은 이 기록을 지우지 않습니다. 평가 자체는 최신 설정을 사용하며, 예외적으로 변형이 바뀌면 새 노출을 기록해 잘못된 귀속을 방지합니다. 별도 client나 재시작 사이에는 공유하지 않으므로 client를 애플리케이션에서 공유하세요.
 
-중복 제거 목록은 기본 100,000 사용자×실험이며 `exposureDedupCapacity`로 조정합니다. 자동 퇴출 없이 한도에 도달하면 `assign()`은 `SdkResponseCode.EXPOSURE_DEDUP_CAPACITY_REACHED` (`9998`)와 `Exposure deduplication capacity reached` 메시지, null 변형을 반환합니다. 일반 client 오류 (`9999`)와 구분해 모니터링하세요. `recordExposure()`는 기존대로 `false`를 반환합니다. 이미 기록한 조합과 전환은 계속 처리합니다. 전송 실패는 원래 이벤트로 재시도하고, 영구 거부되거나 큐에 등록하지 못한 노출은 다음 호출에서 다시 등록할 수 있습니다.
+메모리 모드에서 중복 제거 목록은 기본 100,000 사용자×실험이며 `exposureDedupCapacity`로 조정합니다. 자동 퇴출 없이 한도에 도달하면 `assign()`은 `SdkResponseCode.EXPOSURE_DEDUP_CAPACITY_REACHED` (`9998`)와 `Exposure deduplication capacity reached` 메시지, null 변형을 반환합니다. 일반 client 오류 (`9999`)와 구분해 모니터링하세요. `recordExposure()`는 기존대로 `false`를 반환합니다. 이미 기록한 조합과 전환은 계속 처리합니다. 전송 실패는 원래 이벤트로 재시도하고, 영구 거부되거나 큐에 등록하지 못한 노출은 다음 호출에서 다시 등록할 수 있습니다.
 
 `PrismClient`에서 중복 제거 사용량과 용량 거절 횟수를 조회할 수 있습니다. Java에서는 각각 `getExposureDedupCount()` 등의 getter를 사용합니다.
 
@@ -103,7 +103,23 @@ val client = PrismClient(
 
 `flush()`와 주기 전송은 `flushTimeout`(기본 5초)을 전체 시간 예산으로 사용합니다. 큐 잠금 대기와 모든 배치 전송이 이 예산에 포함되며, 실패한 이벤트는 같은 ID로 재시도합니다. 개별 요청에는 HTTP 타임아웃도 적용됩니다. `shutdownTimeout`을 줄여도 평상시 flush 예산은 줄어들지 않습니다.
 
-`close()`와 JVM 종료 훅은 `shutdownTimeout` 안에 남은 이벤트 전송을 시도합니다. 동시 종료 호출은 먼저 시작한 종료를 제한 시간 내에서 기다리며, HTTP 클라이언트는 마지막 전송 시도가 끝난 뒤 정리합니다. 비정상 종료나 네트워크 단절이 계속되면 메모리 이벤트가 유실될 수 있습니다. 디스크 기반 재전송은 제공하지 않습니다. LOCAL·REMOTE HTTP 타임아웃은 응답 본문 수신까지 포함합니다.
+`close()`와 JVM 종료 훅은 `shutdownTimeout` 안에 남은 이벤트 전송을 시도합니다. 동시 종료 호출은 먼저 시작한 종료를 제한 시간 내에서 기다리며, HTTP 클라이언트는 마지막 전송 시도가 끝난 뒤 정리합니다. 비정상 종료나 네트워크 단절이 계속되면 메모리 이벤트가 유실될 수 있습니다. LOCAL·REMOTE HTTP 타임아웃은 응답 본문 수신까지 포함합니다.
+
+## LOCAL 디스크 저장
+
+재시작 후에도 전송을 계속하려면 서비스에 `runtimeOnly("com.h2database:h2:2.4.240")`을 추가하고, 인스턴스마다 전용 영구 디렉터리를 설정하세요. Spring Boot 스타터에서는 `prism.client.event-store-directory=/var/lib/checkout/prism`으로 지정합니다. Java에서는 `options.withEventStore(Path.of("/var/lib/checkout/prism"))`이 반환한 옵션을 사용합니다.
+
+```kotlin
+val options = PrismClientOptions(
+    apiKey = requireNotNull(System.getenv("PRISM_CLIENT_API_KEY")),
+    eventStoreDirectory = java.nio.file.Path.of("/var/lib/checkout/prism")
+)
+val client = PrismClient("https://prism.example.org", java.time.Duration.ofSeconds(5), options)
+```
+
+- LOCAL 전용 선택 기능입니다. 명시한 경우 이벤트와 노출 참조를 H2 MVStore 파일에 동기 저장한 뒤 등록 결과를 반환합니다. 디스크 지연은 서비스 호출 시간에 포함됩니다. 전송이 끝나지 않은 이벤트는 같은 경로와 API 주소로 다시 시작하면 원래 ID, 발생 시각, 노출 참조를 유지해 재시도합니다. 영구 거부된 노출과 그에 의존한 대기 이벤트는 제거합니다.
+- `exposureDedupCapacity`는 이 모드에서 메모리에 유지할 참조 수입니다. 밀려난 참조는 파일에서 조회합니다. 전송 대기는 여전히 `eventQueueCapacity`로 제한됩니다. 큐가 가득 찬 경우 등록 실패를 확인하세요. 디스크 장애가 감지되면 신규 저장을 거절하고 `client.diagnostics.eventStoreFailed`가 참이 됩니다. 저장소를 점검하고 같은 디렉터리로 재시작하세요.
+- 단일 클라이언트가 독점하는 경로를 사용하세요. 저장된 파일에는 사용자 ID, 분석 속성, 이벤트 등이 포함될 수 있습니다. 볼륨 암호화, 접근 권한과 남은 공간을 관리하세요. 전송이 끝나도 사용자별 최신 노출 참조는 자동 만료되지 않습니다. 보존 기간에 따라 대기 이벤트 전송과 귀속 기간이 끝난 후 클라이언트를 중지하고 디렉터리를 교체할 수 있습니다. 디렉터리 교체 시 이전 중복 제거 기록은 이어지지 않습니다.
 
 ## 전환 귀속과 프로세스 경계
 

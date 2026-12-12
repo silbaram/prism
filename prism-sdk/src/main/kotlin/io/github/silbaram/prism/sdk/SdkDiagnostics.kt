@@ -10,7 +10,7 @@ enum class ConfigSyncResult { NOT_ATTEMPTED, SUCCESS, FAILED }
 enum class BatchDeliveryStatus { NOT_ATTEMPTED, IN_FLIGHT, ACKNOWLEDGED, FAILED }
 
 /** Stable categories only: no exception messages, credentials, rules or user attributes. */
-enum class SdkDiagnosticFailure { HTTP_ERROR, INVALID_RESPONSE, OUTDATED_REVISION, TIMEOUT, INTERRUPTED, TRANSPORT_ERROR }
+enum class SdkDiagnosticFailure { HTTP_ERROR, INVALID_RESPONSE, OUTDATED_REVISION, TIMEOUT, INTERRUPTED, TRANSPORT_ERROR, EVENT_STORE_ERROR }
 
 /** Immutable, in-process observation. LOCAL components are null in REMOTE mode, not healthy zeros. */
 data class SdkDiagnostics(
@@ -18,7 +18,8 @@ data class SdkDiagnostics(
     val closed: Boolean,
     val configuration: ConfigurationDiagnostics?,
     val events: EventDeliveryDiagnostics?,
-    val exposureDedup: ExposureDedupSnapshot?
+    val exposureDedup: ExposureDedupSnapshot?,
+    val eventStoreFailed: Boolean = false
 )
 
 data class ConfigurationDiagnostics(

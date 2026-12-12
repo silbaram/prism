@@ -21,7 +21,7 @@ spring:
   thymeleaf:
     encoding: UTF-8
     mode: HTML
-    cache: false
+    cache: true
 
 prism:
   guardrails:

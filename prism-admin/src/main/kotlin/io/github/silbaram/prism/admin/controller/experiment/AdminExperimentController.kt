@@ -5,6 +5,11 @@ import io.github.silbaram.prism.admin.controller.dto.ExperimentFormView
 import io.github.silbaram.prism.admin.controller.dto.ExperimentListContext
 import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
+import io.github.silbaram.prism.admin.service.AdvancedAnalysisService
+import io.github.silbaram.prism.admin.service.ExperimentOverviewService
+import io.github.silbaram.prism.admin.service.ReleaseReviewService
+import io.github.silbaram.prism.admin.service.AnalysisPlanService
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentAiClient
 import io.github.silbaram.prism.admin.service.ExperimentPreflightService
@@ -37,10 +42,14 @@ import org.springframework.web.bind.MethodArgumentNotValidException
 class AdminExperimentController(
     private val experimentService: ExperimentService,
     private val analyticsService: AnalyticsService,
+    private val plans: AnalysisPlanService,
+    private val analysis: AdvancedAnalysisService,
     private val sampleProgress: SampleProgressService,
     private val resultExplanation: ResultExplanationService,
     private val ai: ExperimentAiClient,
     private val features: FeatureDefinitionService,
+    private val reviews: ReleaseReviewService,
+    private val overview: ExperimentOverviewService,
     private val preflight: ExperimentPreflightService
 ) {
 
@@ -94,7 +103,7 @@ class AdminExperimentController(
         val input = request.parameterMap.mapValues { it.value.firstOrNull().orEmpty() }
         return ModelAndView("experiment/form", mapOf("experiment" to formView(entity, input), "formErrors" to messages,
             "listContext" to listContext(request), "aiStatus" to aiStatus(),
-            "featureDefinitions" to features.list(), "sampleDesignRequested" to (input["next"] == "sample-design")), status)
+            "featureDefinitions" to features.list()), status)
     }
 
     private fun formView(entity: ExperimentEntity? = null, input: Map<String, String>? = null) = ExperimentFormView.from(
@@ -132,6 +141,7 @@ class AdminExperimentController(
         }
 
         model.addAttribute("experiments", experiments)
+        model.addAttribute("overview", overview.forPage(experiments.content))
         model.addAttribute("keyword", keyword ?: "")
         model.addAttribute("status", status)
         model.addAttribute("listContext", context)
@@ -145,8 +155,15 @@ class AdminExperimentController(
 
     // 2. 실험 생성 폼 페이지
     @GetMapping("/new")
-    fun createForm(model: Model): String {
-        model.addAttribute("experiment", formView())
+    fun createForm(@RequestParam(required = false) copyFrom: Long?, model: Model): String {
+        val draft = copyFrom?.let {
+            val original = experimentService.getExperimentById(it)
+            model.addAttribute("copiedKey", original.key)
+            ExperimentFormView.from(original, false).copy(id = null, editVersion = "", key = "",
+                status = ExperimentStatus.DRAFT, selectedStatus = "DRAFT", minimumAllocation = 0,
+                startsAt = "", endsAt = "", layerKey = "", layerStart = "", layerEnd = "")
+        }
+        model.addAttribute("experiment", draft ?: formView())
         model.addAttribute("featureDefinitions", features.list())
         return "experiment/form"
     }
@@ -178,6 +195,8 @@ class AdminExperimentController(
             redirect.addFlashAttribute("draftHypothesis", form.description)
             return ModelAndView("redirect:/admin/experiments/${experiment.id}/analysis#sample-design-inputs")
         }
+        if (request.getParameter("next") == "preflight")
+            return ModelAndView("redirect:/admin/experiments/${experiment.id}/preflight")
         return ModelAndView("redirect:/admin/experiments")
     }
 
@@ -230,10 +249,10 @@ class AdminExperimentController(
     }
 
     @PostMapping("/{id}/end")
-    fun end(@PathVariable id: Long, @RequestParam(defaultValue = "false") confirmed: Boolean,
+    fun end(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam(defaultValue = "false") confirmed: Boolean,
             request: HttpServletRequest, redirect: RedirectAttributes): String {
         require(confirmed) { "실험 종료 확인 화면에서 다시 시도하세요." }
-        experimentService.endExperiment(id)
+        experimentService.endExperiment(id, editVersion)
         redirect.addFlashAttribute("experimentNotice", "실험을 종료했습니다.")
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}"
     }
@@ -241,6 +260,7 @@ class AdminExperimentController(
     @PostMapping("/{id}/release")
     fun release(@PathVariable id: Long, @RequestParam choice: String, @RequestParam editVersion: Long,
                 @RequestParam releaseVersion: Long, @RequestParam(defaultValue = "false") endNow: Boolean,
+                @RequestParam(required = false) exceptionReason: String?,
                 request: HttpServletRequest, redirect: RedirectAttributes): String {
         val variantId = choice.toLongOrNull()
         val decision = when (choice) {
@@ -252,7 +272,7 @@ class AdminExperimentController(
                 ReleaseDecision.ADOPT
             }
         }
-        experimentService.decideRelease(id, decision, variantId, editVersion, releaseVersion, endNow)
+        experimentService.decideRelease(id, decision, variantId, editVersion, releaseVersion, endNow, exceptionReason)
         redirect.addFlashAttribute("experimentNotice", "운영 결정을 저장했습니다. · ${decision.label}")
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#feature-release"
     }
@@ -276,10 +296,21 @@ class AdminExperimentController(
     @PostMapping("/{id}/explanation")
     fun explainResults(@PathVariable id: Long, request: HttpServletRequest, redirect: RedirectAttributes): String {
         val experiment = experimentService.getExperimentById(id)
+        if (plans.primaryMetric(id) == PrimaryMetric.EVENTS_PER_USER)
+            return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#count-results"
         val stats = analyticsService.getExperimentStats(experiment.key)
         redirect.addFlashAttribute("explanation", resultExplanation.explain(stats, sampleProgress.get(id),
             experiment.guardrailEventNames.isNotEmpty()))
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#experiment-explanation"
+    }
+
+    @PostMapping("/{id}/start")
+    fun start(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam(defaultValue = "false") reviewed: Boolean,
+              redirect: RedirectAttributes): String {
+        require(reviewed) { "점검 결과와 시작 후 잠기는 항목을 확인하세요." }
+        experimentService.startExperiment(id, editVersion)
+        redirect.addFlashAttribute("experimentNotice", "실험을 시작했습니다. 첫 노출과 목표 이벤트를 확인하세요.")
+        return "redirect:/admin/experiments/$id"
     }
 
     @GetMapping("/{id}/preflight")
@@ -298,10 +329,15 @@ class AdminExperimentController(
 
         model.addAttribute("experiment", experiment)
         model.addAttribute("stats", stats)
-        model.addAttribute("sampleProgress", sampleProgress.get(id))
+        if (plans.primaryMetric(id) == PrimaryMetric.EVENTS_PER_USER)
+            model.addAttribute("countReport", analysis.report(id))
+        else model.addAttribute("sampleProgress", sampleProgress.get(id))
         model.addAttribute("changes", experimentService.getChangeHistory(id))
         if (experiment.status == ExperimentStatus.ENDED) {
-            experiment.featureKey?.let { model.addAttribute("releaseFeature", features.definition(it)) }
+            experiment.featureKey?.let {
+                model.addAttribute("releaseFeature", features.definition(it))
+                model.addAttribute("review", reviews.review(experiment, stats))
+            }
         }
         return "experiment/detail"
     }
