@@ -3,15 +3,15 @@
 고객의 예상 피크나 복구 목표가 아직 없으면 같은 패키지와 조건으로 기준값을 측정합니다. 이 절차는 테스트용 실험과 사용자만 사용합니다. Linux, JDK 21, Python 3.11 이상, Docker Compose v2, Gradle 의존성 저장소와 Docker 이미지에 대한 접근이 필요합니다.
 
 ```bash
-./gradlew -PprismVersion=1.0.0-rc.4 prismDistribution
-python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.4.zip \
+./gradlew -PprismVersion=1.0.0-rc.5 prismDistribution
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.5.zip \
   --measure --rates 25 75 150 --seconds 30 \
   --report build/distributions/measurements.json
 ```
 
 원본 ZIP을 만든 소스 체크아웃에서 실행합니다. 명령은 임의 루프백 포트, 별도 Compose 프로젝트와 빈 볼륨을 사용합니다. 기존 고객의 DB나 알림 주소를 입력할 필요가 없습니다. GitHub Actions에서는 **Release verification → Run workflow → operational_drill**로 같은 검증을 실행하고 JSON 결과를 받을 수 있습니다.
 
-한 항목만 반복하려면 `--measure peak`, `--measure sdk`, `--measure recovery`, `--measure endurance` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
+한 항목만 반복하려면 `--measure peak`, `--measure sdk`, `--measure restart`, `--measure recovery`, `--measure endurance` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. `restart`는 SDK 검증에서 메모리 10만 명 한도 시험을 제외하고 정상 종료·강제 종료·디스크 복구·REMOTE를 실행합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
 
 ## 2026년 12월 12일 작업공간 재측정
 
@@ -25,7 +25,7 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.4.z
 
 ## 운영자 흐름 검증
 
-Python Playwright와 Chromium을 준비하고 위 명령에서 `--measure --rates 25 75 150 --seconds 30` 대신 `--product`를 지정하면 새 설치에서 기능 키 등록, 시작 전 점검, 배정, 노출·전환, 구매·환불과 순매출, 운영값 채택, 복구, 후속 가설 초안, 실험 복제, 지연 전환 귀속을 검증합니다. Playwright가 설치한 Chromium 또는 PATH의 `chromium`을 사용합니다. 설치 시간에는 ZIP 해제, DB와 두 프로세스의 준비, 관리자 로그인이 포함됩니다. 자동화 측정의 한계와 합격 조건은 [제품 목표](../plans/2026-12-12-prism-product-goals.md)를 참고하세요.
+Python Playwright와 Chromium을 준비하고 위 명령에서 `--measure --rates 25 75 150 --seconds 30` 대신 `--product`를 지정하면 새 설치에서 기능 키 등록, 시작 전 점검, 배정, 노출·전환, 구매·환불과 순매출, 운영값 채택, 복구, 후속 가설 초안, 실험 복제, 리텐션 관측 기간과 순매출 주 지표 고정, 지연 전환 귀속을 검증합니다. ZIP의 결제 예제를 별도로 띄워 노출과 구매 후 같은 주문을 재전송하고 DB에서 한 번만 집계됐는지도 확인합니다. Playwright가 설치한 Chromium 또는 PATH의 `chromium`을 사용합니다. 설치 시간에는 ZIP 해제, DB와 두 프로세스의 준비, 관리자 로그인이 포함됩니다. 자동화 측정의 한계와 합격 조건은 [제품 목표](../plans/2026-12-12-prism-product-goals.md)를 참고하세요.
 
 ## 1. 배정 요청과 전환 처리량
 
@@ -47,6 +47,8 @@ ZIP의 Maven 저장소를 참조하는 독립 Java 프로세스를 실행합니�
 | LOCAL 디스크 저장 | 같은 작업 직후 JVM을 강제 종료하고 새 프로세스에서 대기 이벤트와 첫 사용자의 노출 참조를 복구합니다. 전송 뒤 DB와 대조합니다. |
 | REMOTE 강제 종료 | 같은 작업을 동기 API로 수락한 직후 JVM을 강제 종료하고 DB에서 노출·구매를 재확인합니다. |
 | LOCAL 사용자 수 한도 | 한 클라이언트에서 기본 한도 100,000개보다 25명 더 배정합니다. 500명마다 큐를 비워 사용자 수 한도 거절과 전송 큐 포화를 구분합니다. 한도 도달 후 기존 사용자 재호출과 DB 고유 사용자 수도 검증합니다. |
+
+RC.5의 `--measure restart`에서는 메모리 모드의 강제 종료 직전 대기 80건이 모두 유실됐습니다. 디스크 모드에서는 새 JVM에서 80건을 복원하고 DB에 노출 40건과 구매 40건을 확인했습니다. LOCAL을 사용하는 Spring 서비스에서 디스크 저장이 필수라면 `prism.client.require-durable-events=true`와 인스턴스 전용 `prism.client.event-store-directory`를 함께 설정하고 [선택 의존성](../prism-spring-boot-starter/README.md)을 추가하세요. 저장 경로 설정을 생략하면 이 옵션이 기동을 차단합니다.
 
 정상 종료에 허용하는 시간과 프로세스 강제 종료 빈도는 고객의 배포 방식에 따라 달라집니다. 강제 종료 시 유실된 비율은 그 순간 메모리에 남아 있던 이벤트에 대한 측정값입니다.
 
