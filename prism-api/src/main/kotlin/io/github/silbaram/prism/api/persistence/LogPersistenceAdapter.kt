@@ -3,6 +3,7 @@ package io.github.silbaram.prism.api.persistence
 import io.github.silbaram.prism.api.conversion.application.port.out.Impression
 import io.github.silbaram.prism.api.conversion.application.port.out.LoadImpressionPort
 import io.github.silbaram.prism.api.conversion.application.port.out.RecordConversionPort
+import io.github.silbaram.prism.api.traffic.application.port.out.AssignmentDefinition
 import io.github.silbaram.prism.api.traffic.application.port.out.RecordImpressionPort
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ConversionLogEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ImpressionLogEntity
@@ -38,9 +39,11 @@ class LogPersistenceAdapter(
         eventId?.let { receipts.findById(it).orElse(null)?.configVersion }, timestamp.toInstant(java.time.ZoneOffset.UTC))
 
     // Synchronous persistence: an assignment response is sent only after its exposure commits.
-    override fun recordImpression(experimentKey: String, variantName: String, userId: String): Long {
-        val recorded = impressions.saveAndFlush(ImpressionLogEntity(experimentKey = experimentKey, variant = variantName, userId = userId))
-        analysis.exposure(recorded)
+    override fun recordImpression(definition: AssignmentDefinition, variantName: String, userId: String): Long {
+        val recorded = impressions.save(ImpressionLogEntity(experimentKey = definition.experiment.key,
+            variant = variantName, userId = userId))
+        // Plans are locked before a draft becomes active.
+        if (definition.hasAnalysisPlan) analysis.exposure(recorded)
         return requireNotNull(recorded.id)
     }
 

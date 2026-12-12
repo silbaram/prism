@@ -2,6 +2,7 @@ package io.github.silbaram.prism.infrastructure.persistence.jpa.repository
 
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PopulationPolicyEntity
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
@@ -13,6 +14,12 @@ import org.springframework.stereotype.Repository
 interface ExperimentStatusCount {
     val status: ExperimentStatus
     val total: Long
+}
+
+interface AssignmentRow {
+    val experiment: ExperimentEntity
+    val policy: PopulationPolicyEntity
+    val planId: Long?
 }
 
 @Repository
@@ -36,6 +43,15 @@ interface ExperimentRepository : JpaRepository<ExperimentEntity, Long> {
     @Query("SELECT e FROM ExperimentEntity e WHERE e.key = :key")
     fun findByKeyForUpdate(key: String): ExperimentEntity?
     fun findByKey(key: String): ExperimentEntity?
+
+    // Fetch one ordered collection here. Fetching the targeting rules as well would multiply the rows.
+    @Query("""SELECT e AS experiment, p AS policy, a.experimentId AS planId
+        FROM ExperimentEntity e LEFT JOIN FETCH e.variants
+        JOIN PopulationPolicyEntity p ON p.id = 1
+        LEFT JOIN AnalysisPlanEntity a ON a.experimentId = e.id
+        WHERE e.key = :key AND e.status = 'ACTIVE' AND e.featureKey IS NULL""")
+    fun assignmentRows(key: String): List<AssignmentRow>
+
     fun findAllByStatus(status: ExperimentStatus): List<ExperimentEntity>
 
     @Query("SELECT e.status AS status, COUNT(e) AS total FROM ExperimentEntity e GROUP BY e.status")

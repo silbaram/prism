@@ -51,12 +51,13 @@ class AssignVariantService(
     // request a second connection while an outer assignment transaction holds the first.
     override fun assignVariant(command: AssignVariantCommand): AssignVariantResult {
         // 1단계: 실험 조회
-        val experiment = loadExperimentPort.loadExperiment(command.experimentKey)
+        val definition = loadExperimentPort.loadExperiment(command.experimentKey)
             ?: return AssignVariantResult.experimentNotFound(
                 userId = command.userId,
                 experimentKey = command.experimentKey
             )
 
+        val experiment = definition.experiment
         // Reject the whole design before sticky writes or exposure registration. Keeping only
         // supported arms would collect a selected, non-random subset of the experiment.
         if (command.supportedVariants?.let { supported ->
@@ -72,7 +73,7 @@ class AssignVariantService(
             return AssignVariantResult.experimentNotFound(command.userId, command.experimentKey)
 
         // 3단계: 노출 이벤트 기록 (응답 전에 커밋)
-        val impressionId = recordImpressionPort.recordImpression(command.experimentKey, variantName, command.userId)
+        val impressionId = recordImpressionPort.recordImpression(definition, variantName, command.userId)
 
         // 4단계: 결과 반환
         return AssignVariantResult.success(
