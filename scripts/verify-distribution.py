@@ -8,9 +8,9 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -50,9 +50,17 @@ def stop(process):
 
 def verify(directory, stack, options, report, started):
     db_port, api_port, admin_port = ports(3)
-    db_env = dict(os.environ, PRISM_DB_ROOT_PASSWORD=secrets.token_hex(32),
-                  SPRING_DATASOURCE_PASSWORD=secrets.token_hex(32), PRISM_MYSQL_PORT=str(db_port))
-    project = "prism-smoke-" + secrets.token_hex(6)
+    config = directory / "settings"
+    subprocess.run([sys.executable, directory / "init-environment.py", "staging", config, "--mysql-port", str(db_port)],
+                   check=True)
+
+    def settings(name):
+        path = config / name
+        assert path.stat().st_mode & 0o077 == 0
+        return dict(line.split("=", 1) for line in path.read_text().splitlines())
+
+    db_env = dict(os.environ, **settings("compose.env"))
+    project = db_env["COMPOSE_PROJECT_NAME"]
 
     def compose(*args, instance=project, port=db_port, **streams):
         return subprocess.run(["docker", "compose", "-p", instance, "-f", "compose.yaml", *args],
@@ -61,11 +69,9 @@ def verify(directory, stack, options, report, started):
     stack.callback(compose, "down", "--volumes")
     compose("up", "-d", "--wait", "--wait-timeout", "180")
     process_env = {name: os.environ[name] for name in ("PATH", "HOME", "JAVA_HOME", "LANG") if name in os.environ}
-    env = dict(process_env, SPRING_DATASOURCE_PASSWORD=db_env["SPRING_DATASOURCE_PASSWORD"],
-               SPRING_DATASOURCE_URL=f"jdbc:mysql://127.0.0.1:{db_port}/prism?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=true",
-               SPRING_DATASOURCE_USERNAME="prism", SERVER_ADDRESS="127.0.0.1",
+    env = dict(process_env, **settings("database.env"), SERVER_ADDRESS="127.0.0.1",
                SPRING_DATASOURCE_HIKARI_CONNECTIONTIMEOUT="2000")
-    key = secrets.token_hex(32)
+    key = settings("client.env")["PRISM_CLIENT_API_KEY"]
     session = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                          urllib.request.HTTPCookieProcessor(CookieJar()))
     anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -99,7 +105,7 @@ def verify(directory, stack, options, report, started):
         wait_for(ready, f"{name} readiness")
         return base, process
 
-    api_settings = dict(PRISM_API_KEYS=key)
+    api_settings = settings("api.env")
     api, api_process = start("api", api_port, **api_settings)
     # BCrypt fixture for prism-test-password, used only on this disposable loopback installation.
     admin_settings = dict(PRISM_ADMIN_USERNAME="admin", SERVER_SERVLET_SESSION_COOKIE_SECURE="false",
@@ -119,7 +125,7 @@ def verify(directory, stack, options, report, started):
     status, stylesheet = http(admin + css)
     assert status == 200 and ".form-control{" in stylesheet
     _, home = submit("/login", "/login", {"username": "admin", "password": "prism-test-password"})
-    assert "prism-sidebar" in home
+    assert "prism-sidebar" in home and "스테이징" in home
     report["installation_seconds"] = round(time.monotonic() - started, 2)
     root_mysql = 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -u root "$@"'
 
@@ -127,6 +133,8 @@ def verify(directory, stack, options, report, started):
         return compose("exec", "-T", "mysql", "sh", "-ec", root_mysql, "mysql", "prism", "--batch",
                        "--skip-column-names", "-e", query, capture_output=True, text=True, **target).stdout
 
+    assert sql("SELECT stage,installation_id FROM prism_installation").strip() == "staging\t" + env["PRISM_INSTALLATION_ID"]
+    report["environment_verified"] = True
     if options.product:
         integration_started = time.monotonic()
         from product_journey import verify_journey

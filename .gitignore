@@ -36,3 +36,6 @@ bin/
 ### VS Code ###
 .vscode/
 .editorconfig
+
+# Self-hosted deployment credentials
+*.env

@@ -25,7 +25,7 @@ spring:
 
 prism:
   admin:
-    environment: ${PRISM_ADMIN_ENVIRONMENT:development}
+    environment: ${prism.environment:development}
     approver-username: ${PRISM_ADMIN_APPROVER_USERNAME:}
     approver-password-hash: ${PRISM_ADMIN_APPROVER_PASSWORD_HASH:}
   guardrails:

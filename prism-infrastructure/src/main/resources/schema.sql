@@ -1,3 +1,10 @@
+CREATE TABLE IF NOT EXISTS prism_installation (
+    id INT PRIMARY KEY,
+    stage VARCHAR(16) NOT NULL,
+    installation_id VARCHAR(64) NOT NULL,
+    CONSTRAINT ck_installation_singleton CHECK (id = 1)
+);
+
 CREATE TABLE IF NOT EXISTS experiment_layers (
     layer_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
     description VARCHAR(255) NOT NULL

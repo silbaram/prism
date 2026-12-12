@@ -16,6 +16,21 @@ JVM 서비스에서 LOCAL 모드의 미전송 이벤트와 노출 참조를 재�
 
 JVM 이외의 서비스는 서버에서 HTTP로 기능 키를 평가하고 실제 노출과 전환을 전송할 수 있습니다. ZIP의 `docs/feature-http.md`에 Node.js·Python 예제가, `docs/feature-http.openapi.yaml`에 요청과 응답 명세가 있습니다.
 
+## 설치별 설정 생성
+
+Linux에서 Python 3.11 이상으로 ZIP의 도구를 실행하면 한 설치에 필요한 DB 연결 정보, 독립 Compose 프로젝트 이름, 설치 ID, 서버·클라이언트 키를 생성합니다. 저장소 밖의 새 경로를 지정하세요. 기존 디렉터리에는 쓰지 않습니다. 환경마다 한 번만 실행하고 생성한 파일을 비밀 저장소에 보관하세요.
+
+```bash
+python3 init-environment.py production "$HOME/prism-production" --mysql-port 3306
+chmod a+r schema.sql app-grants.sql
+docker compose --env-file "$HOME/prism-production/compose.env" -f compose.yaml up -d --wait
+```
+
+- `compose.env`는 DB 초기화에만 씁니다. 기존 셸의 같은 이름 환경 변수가 파일 값보다 우선하므로 새 셸에서 실행하세요. 같은 호스트의 다른 환경에는 다른 포트를 지정하세요.
+- `database.env`를 API와 Admin 양쪽에, `api.env`를 API에, `client.env`의 키는 연동할 서버에만 전달합니다. systemd의 EnvironmentFile 형식입니다. 셸에서 파일을 직접 실행하지 마세요.
+- 관리자 계정과 BCrypt 해시는 아래 안내를 따라 `admin.env`에 별도로 준비합니다. 운영에서는 승인자 계정도 준비하세요. 서비스의 SDK 주소와 TLS 설정은 설치 위치에 맞게 지정하세요.
+- 첫 기동 시 DB에 환경과 설치 ID가 기록됩니다. 이후 다른 환경·설치 ID를 가진 API 또는 Admin은 시작되지 않습니다. 복원할 때 원래 `database.env`와 함께 사용하세요. 생성 도구가 만든 설정으로 DB를 시작했다면 아래 수동 생성 단계를 건너뛰세요.
+
 ## DB 초기화와 서비스 시작
 
 빈 DB로 시작합니다. 패키지의 Compose를 사용하면 `mysql-data` 볼륨에 데이터가 유지되고 MySQL 포트는 루프백에만 열립니다. 환경별로 다른 Compose 프로젝트 이름을 쓰세요. 이전 Compose로 실행하던 DB는 기존 볼륨을 확인하고 백업·복원을 검증한 뒤 전환하세요. 빈 이름 있는 볼륨에는 기존 데이터가 자동으로 복사되지 않습니다.
@@ -31,6 +46,9 @@ docker compose -p prism-prod -f compose.yaml up -d --wait
 관리형 MySQL에서는 DB 소유자가 빈 데이터베이스에 `schema.sql`을 적용하고 API·Admin에는 해당 DB의 데이터 읽기·쓰기 권한이 있는 계정을 지정하세요. 기존 DB는 적용하려는 버전의 스키마와 대조해야 합니다. 초기화 SQL은 비어 있지 않은 테이블의 구조를 업그레이드하지 않습니다.
 
 ```bash
+export PRISM_ENVIRONMENT=production
+# API와 Admin에 같은 설치 ID를 설정하고 재시작 때 재사용합니다.
+export PRISM_INSTALLATION_ID="$(openssl rand -hex 12)"
 export SPRING_DATASOURCE_USERNAME=prism
 export SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/prism?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&preserveInstants=true&connectionCollation=utf8mb4_0900_bin'
 ```
@@ -59,7 +77,7 @@ sudo install -d -m 0700 /etc/prism
 
 | 파일 | 내용 |
 |---|---|
-| `/etc/prism/database.env` | `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` |
+| `/etc/prism/database.env` | `PRISM_ENVIRONMENT`, `PRISM_INSTALLATION_ID`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` |
 | `/etc/prism/api.env` | `PRISM_API_KEYS` |
 | `/etc/prism/admin.env` | `PRISM_ADMIN_USERNAME`, `PRISM_ADMIN_PASSWORD_HASH`, `SERVER_SERVLET_SESSION_COOKIE_SECURE=true` |
 
@@ -107,11 +125,11 @@ Admin에서 실험과 변형을 만든 뒤 연동 화면의 실험별 예제로 
 
 ## 환경 분리와 운영 승인
 
-개발·스테이징·운영마다 API와 Admin을 별도 설치합니다. 각 설치에 서로 다른 DB, DB 계정과 API 키를 지정하고 해당 환경의 SDK만 연결하세요. Admin의 환경 선택은 상단 표시와 승인 정책을 정합니다. DB나 키를 자동으로 분리하지 않습니다.
+개발·스테이징·운영마다 API와 Admin을 별도 설치합니다. 각 설치에 서로 다른 DB, DB 계정과 API 키를 지정하고 해당 환경의 SDK만 연결하세요. 새 설치는 위 도구로 환경별 키와 볼륨을 분리할 수 있습니다. 관리형 DB는 직접 분리하세요. 수동 설치에서 설치 ID를 생략하면 기본값 `default`를 사용해 같은 환경 내 설치를 구별할 수 없습니다.
 
-| Admin 환경 변수 | 설정 |
+| 환경 변수 | 설정 |
 | --- | --- |
-| `PRISM_ADMIN_ENVIRONMENT` | `development`(기본값), `staging`, `production` 중 하나 |
+| `PRISM_ENVIRONMENT` (API·Admin 공통) | `development`(기본값), `staging`, `production` 중 하나 |
 | `PRISM_ADMIN_APPROVER_USERNAME` | 운영 필수. 작성자·조회자와 다른 검토 계정 |
 | `PRISM_ADMIN_APPROVER_PASSWORD_HASH` | 운영 필수. 별도 비밀번호의 BCrypt 해시 |
 | `PRISM_ADMIN_LINKS_STAGING`, `PRISM_ADMIN_LINKS_PRODUCTION`, `PRISM_ADMIN_LINKS_DEVELOPMENT` | 선택. 각 Admin의 HTTPS 주소. 예를 들어 `https://stage.example.org/admin/environments` |

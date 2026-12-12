@@ -86,7 +86,7 @@ SRM은 Pearson 카이제곱 검정으로 배정 비율을 확인하며 `p < 0.00
 
 ## 인증
 
-운영 설치는 `PRISM_ADMIN_ENVIRONMENT=production`과 별도 승인 계정을 설정하세요. [환경 분리와 운영 승인](docs/self-hosted.md#환경-분리와-운영-승인)에서 환경 간 초안 이관, 시작·예약·재개·트래픽 확대·운영값 채택 승인 방법을 확인할 수 있습니다.
+운영 설치에서는 API와 Admin에 같은 `PRISM_ENVIRONMENT=production`과 설치 ID를 지정하고 별도 승인 계정을 설정하세요. 배포 ZIP의 `init-environment.py`로 설치마다 DB 설정과 키를 생성할 수 있습니다. [환경 분리와 운영 승인](docs/self-hosted.md#환경-분리와-운영-승인)에서 환경 간 초안 이관, 시작·예약·재개·트래픽 확대·운영값 채택 승인 방법을 확인할 수 있습니다.
 
 `PRISM_API_KEYS`는 32–512자의 무작위 키이며 쉼표로 여러 키를 지정해 교체할 수 있습니다. 모든 `/v1/*` 요청에 `X-Prism-Api-Key` 헤더가 필요합니다. SDK 키는 서버 측 코드에서 사용하고, 키 변경 후 API를 재시작합니다.
 

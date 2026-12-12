@@ -17,7 +17,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
-    "prism.admin.environment=production", "prism.admin.username=writer", "prism.schedule.enabled=false",
+    "prism.environment=production", "prism.installation-id=shop-prod", "prism.admin.username=writer", "prism.schedule.enabled=false",
     "prism.admin.password-hash=\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS",
     "prism.admin.approver-username=reviewer",
     "prism.admin.approver-password-hash=\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS",
@@ -33,6 +33,16 @@ class ProductionApprovalIntegrationTest {
     @Autowired lateinit var impressions: ImpressionLogRepository
     @Autowired lateinit var conversions: ConversionLogRepository
     @Autowired lateinit var environment: Environment
+    @Autowired lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
+
+    @Test fun `wrong stage or installation cannot reuse production database`() {
+        fun bind(stage: String, id: String) =
+            io.github.silbaram.prism.infrastructure.persistence.jpa.config.DatabaseEnvironment(jdbc, stage, "", id)
+                .afterSingletonsInstantiated()
+        assertThrows(IllegalStateException::class.java) { bind("staging", "shop-prod") }
+        assertThrows(IllegalStateException::class.java) { bind("production", "other") }
+        bind("production", "shop-prod")
+    }
 
     private fun uri(path: String) = URI.create("http://localhost:${environment.getProperty("local.server.port")}$path")
     private fun get(client: HttpClient, path: String): String {
