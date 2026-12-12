@@ -115,10 +115,33 @@
     </section>
     <th:block th:if="${report.plan != null}">
         <div th:replace="~{experiment/sample-design :: progress(${sampleProgress})}"></div>
+        <section th:if="${report.pendingUsers > 0}" th:with="queue=${report.queue}" id="observation-queue"
+                 class="prism-panel mb-3" aria-labelledby="observation-heading">
+            <header class="prism-panel-head">
+                <h3 id="observation-heading">결과 확정 진행 상황</h3>
+                <span class="prism-result-count" th:text="${'미확정 ' + #numbers.formatInteger(queue.total, 1, 'COMMA') + '명'}"></span>
+            </header>
+            <div class="prism-panel-body">
+                <dl class="row row-cols-2 row-cols-md-4 gy-2 mb-3">
+                    <div><dt class="text-secondary small">관측 중</dt>
+                        <dd class="fs-5 fw-bold mb-0" th:text="${#numbers.formatInteger(queue.observing, 1, 'COMMA') + '명'}"></dd></div>
+                    <div><dt class="text-secondary small">수집 대기</dt>
+                        <dd class="fs-5 fw-bold mb-0" th:text="${#numbers.formatInteger(queue.collecting, 1, 'COMMA') + '명'}"></dd></div>
+                    <div><dt class="text-secondary small">집계 대기</dt>
+                        <dd class="fs-5 fw-bold mb-0" th:text="${#numbers.formatInteger(queue.ready, 1, 'COMMA') + '명'}"></dd></div>
+                    <div><dt class="text-secondary small">재시도 대기</dt>
+                        <dd class="fs-5 fw-bold mb-0" th:classappend="${queue.retrying > 0 ? 'text-danger' : ''}"
+                            th:text="${#numbers.formatInteger(queue.retrying, 1, 'COMMA') + '명'}"></dd></div>
+                </dl>
+                <p class="small mb-0" th:if="${queue.observing + queue.collecting > 0}">첫 노출부터 관측 기간이 지나면 늦게 도착하는 이벤트를 기다립니다. 수집 대기가 끝난 사용자는 자동으로 집계됩니다.</p>
+                <p class="small mb-0" th:if="${queue.ready > 0}">수집이 끝난 사용자부터 처리하고 있습니다. 집계 대기가 계속 쌓이면 Admin의 분석 확정 작업이 실행 중인지 확인하세요.</p>
+                <p class="alert alert-warning mt-2 mb-0" th:if="${queue.retrying > 0}">일부 사용자 집계에 실패해 자동 재시도를 기다리고 있습니다. 반복되면 Admin 로그와 DB 연결을 확인하세요.</p>
+            </div>
+        </section>
         <div th:if="${report.plan.primaryMetric.name() == 'CONVERSION_RATE'}" class="card p-3 mb-3">
             <p>대조군: <strong th:text="${report.plan.controlVariant}"></strong> · 목표: <strong th:text="${experiment.goalEventName}"></strong></p>
             <p class="mb-0">첫 노출 이후 <span th:text="${report.plan.outcomeHours}"></span>시간 관측 + <span th:text="${report.plan.latenessHours}"></span>시간 수집 대기.
-                미확정 <strong th:text="${report.pendingUsers}"></strong>명 · 무효 <strong th:text="${report.invalidUsers}"></strong>명</p>
+                무효 <strong th:text="${report.invalidUsers}"></strong>명</p>
         </div>
         <th:block th:if="${report.plan.primaryMetric.name() != 'CONVERSION_RATE'}">
             <section th:replace="~{experiment/metric-results :: results(${report}, ${experiment.goalEventName})}"></section>

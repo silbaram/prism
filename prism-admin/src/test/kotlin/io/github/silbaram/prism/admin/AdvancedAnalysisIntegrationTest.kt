@@ -229,6 +229,60 @@ class AdvancedAnalysisIntegrationTest {
         assertTrue(reviews.review(ended).eligible.isEmpty())
     }
 
+    @Test fun `progress separates waiting and ready rows at exact deadlines and invalidates cached retry status`() {
+        val id = create().id!!
+        planService.create(id, AnalysisPlanInput("A", 1, 1))
+        experimentService.startExperiment(id)
+        val start = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        val users = cohort(start).take(4)
+        ingest(users)
+        val now = LocalDateTime.ofInstant(start, ZoneOffset.UTC)
+        val rows = observations.findAll()
+        rows.forEachIndexed { i, row ->
+            row.outcomeEndsAt = if (i == 0) now.plusHours(1) else now
+            row.maturesAt = if (i < 2) row.outcomeEndsAt.plusHours(1) else now
+            if (i == 3) row.finalizationRetryAt = now.plusHours(1)
+        }
+        observations.saveAllAndFlush(rows)
+        val report = analytics.report(id)
+        assertEquals(PendingObservations(1, 1, 1, 1), report.queue)
+        assertEquals(4L, report.pendingUsers)
+        val progress = observations.progress(id, now.plusHours(1))
+        assertEquals(3L, progress.sumOf { it.ready })
+        assertEquals(1L, progress.sumOf { it.collecting })
+        assertEquals(0L, progress.sumOf { it.retrying })
+        rows.last().finalizationRetryAt = now
+        observations.saveAndFlush(rows.last())
+        assertEquals(PendingObservations(1, 1, 2, 0), analytics.report(id).queue)
+    }
+
+    @Test fun `plain report uses unique converted users and a rolled back chunk isolates a failed experiment`() {
+        val healthy = create().id!!
+        val broken = experimentService.createExperiment(ExperimentCreateDto("unavailable", "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50)))).id!!
+        for (id in listOf(healthy, broken)) {
+            planService.create(id, AnalysisPlanInput("A", 1, 0))
+            experimentService.startExperiment(id)
+        }
+        val start = Instant.now().plusSeconds(1)
+        val users = cohort(start)
+        // The same user and variant in a second experiment must not inherit the first one's purchases.
+        val other = users.first().copy(eventId = UUID.randomUUID().toString(), experimentKey = "unavailable")
+        ingest(users + other + goal(users.first(), 1) + goal(users.first(), 2) + goal(users.last(), 60))
+        val due = LocalDateTime.ofInstant(start.plusSeconds(3601), ZoneOffset.UTC)
+            .truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+        assertEquals(20, finalizerWithFailedLookup(broken).finalizeDue(due))
+        val snapshot = analytics.report(healthy)
+        assertEquals(listOf(10L, 10L), snapshot.groups.map { it.users })
+        assertEquals(listOf(1L, 1L), snapshot.groups.map { it.conversions })
+        assertEquals(2L, observations.findAll().single { it.experimentId == healthy && it.userId == other.userId }.outcomeValue)
+        val retry = requireNotNull(observations.findAll().single { it.experimentId == broken }.finalizationRetryAt)
+        assertEquals(due.plusSeconds(30), retry)
+        assertEquals(0, finalizer.finalizeDue(retry.minusNanos(1_000)))
+        assertEquals(1, finalizer.finalizeDue(retry))
+        assertEquals(0L, observations.findAll().single { it.experimentId == broken }.outcomeValue)
+    }
+
     @Test fun `a stale batch cutoff never schedules failed rows for retry in the past`() {
         val experiment = create()
         planService.create(experiment.id!!, AnalysisPlanInput("A", 1, 1))

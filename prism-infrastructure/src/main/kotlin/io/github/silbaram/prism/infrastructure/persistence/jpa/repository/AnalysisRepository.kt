@@ -6,7 +6,11 @@ import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.*
 import java.time.LocalDateTime
 
-interface AnalysisPlanRepository : JpaRepository<AnalysisPlanEntity, Long>
+interface AnalysisPlanRepository : JpaRepository<AnalysisPlanEntity, Long> {
+    @Query("""SELECT a FROM AnalysisPlanEntity a JOIN ExperimentEntity e ON e.id = a.experimentId
+        WHERE e.key = :key AND e.goalEventName = :goal""")
+    fun forGoal(key: String, goal: String): AnalysisPlanEntity?
+}
 
 interface AnalysisSample {
     val id: String
@@ -30,14 +34,42 @@ interface SampleCohort {
     val lastExposure: LocalDateTime
 }
 
+interface ObservationProgress {
+    val variant: String
+    val enrolled: Long
+    val finalized: Long
+    val converted: Long
+    val observing: Long
+    val collecting: Long
+    val ready: Long
+    val retrying: Long
+    val invalid: Long
+}
+
 interface AnalysisObservationRepository : JpaRepository<AnalysisObservationEntity, String> {
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("SELECT o FROM AnalysisObservationEntity o WHERE o.id = :id")
     fun lock(id: String): AnalysisObservationEntity?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM AnalysisObservationEntity o WHERE o.id IN :ids ORDER BY o.id")
+    fun lockBatch(ids: List<String>): List<AnalysisObservationEntity>
+
     @Query("SELECT o.id FROM AnalysisObservationEntity o WHERE o.finalizedAt IS NULL AND o.maturesAt <= :now " +
         "AND (o.finalizationRetryAt IS NULL OR o.finalizationRetryAt <= :now) ORDER BY o.maturesAt, o.id")
     fun due(now: LocalDateTime, pageable: Pageable): List<String>
-    @Query("SELECT o.variant, COUNT(o) FROM AnalysisObservationEntity o WHERE o.experimentId = :id GROUP BY o.variant")
-    fun enrollment(id: Long): List<Array<Any>>
+    @Query("""SELECT o.variant AS variant, COUNT(o) AS enrolled,
+        COUNT(o.finalizedAt) AS finalized,
+        SUM(CASE WHEN o.finalizedAt IS NOT NULL AND o.outcomeValue > 0 THEN 1 ELSE 0 END) AS converted,
+        SUM(CASE WHEN o.finalizedAt IS NULL AND o.outcomeEndsAt > :now THEN 1 ELSE 0 END) AS observing,
+        SUM(CASE WHEN o.finalizedAt IS NULL AND o.outcomeEndsAt <= :now AND o.maturesAt > :now
+            THEN 1 ELSE 0 END) AS collecting,
+        SUM(CASE WHEN o.finalizedAt IS NULL AND o.maturesAt <= :now
+            AND (o.finalizationRetryAt IS NULL OR o.finalizationRetryAt <= :now) THEN 1 ELSE 0 END) AS ready,
+        SUM(CASE WHEN o.finalizedAt IS NULL AND o.maturesAt <= :now AND o.finalizationRetryAt > :now
+            THEN 1 ELSE 0 END) AS retrying,
+        SUM(CASE WHEN o.invalidReason IS NOT NULL THEN 1 ELSE 0 END) AS invalid
+        FROM AnalysisObservationEntity o WHERE o.experimentId = :id GROUP BY o.variant""")
+    fun progress(id: Long, now: LocalDateTime): List<ObservationProgress>
     @Query("""
         SELECT o.variant AS variant, COUNT(o) AS enrolled, MIN(o.exposedAt) AS firstExposure,
                MAX(o.exposedAt) AS lastExposure,
@@ -62,9 +94,6 @@ interface AnalysisObservationRepository : JpaRepository<AnalysisObservationEntit
         FROM AnalysisObservationEntity o WHERE o.experimentId = :id AND o.finalizedAt IS NOT NULL
             AND o.outcomeValue IS NOT NULL AND o.invalidReason IS NULL GROUP BY o.variant""")
     fun metricOutcomes(id: Long): List<MetricOutcomeGroup>
-    fun countByExperimentIdAndFinalizedAtIsNull(experimentId: Long): Long
-    fun countByExperimentIdAndFinalizedAtIsNotNull(experimentId: Long): Long
-    fun countByExperimentIdAndInvalidReasonIsNotNull(experimentId: Long): Long
     @Query("SELECT o.id AS id, o.variant AS variant, (o.outcomeValue > 0) AS converted, o.baselineValue AS baselineValue, o.segmentsJson AS segmentsJson " +
         "FROM AnalysisObservationEntity o WHERE o.experimentId = :experimentId AND o.finalizedAt IS NOT NULL AND o.id > :after ORDER BY o.id")
     fun samples(experimentId: Long, after: String, pageable: Pageable): List<AnalysisSample>

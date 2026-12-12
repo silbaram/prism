@@ -10,10 +10,12 @@ data class AdvancedComparison(val variant: String, val difference: Double?, val 
 data class SegmentEffect(val key: String, val value: String?, val group: AdvancedGroup, val difference: Double?)
 data class MetricResult(val variant: String, val users: Long, val mean: Double?, val difference: Double?,
                        val interval: AnalysisInterval?)
-data class AdvancedReport(val plan: AnalysisPlanEntity?, val pendingUsers: Long = 0, val invalidUsers: Long = 0,
+data class AdvancedReport(val plan: AnalysisPlanEntity?, val queue: PendingObservations = PendingObservations(), val invalidUsers: Long = 0,
     val srm: SrmResult? = null, val message: String = "시작 전 분석 계획을 설정하세요.", val available: Boolean = false,
     val groups: List<AdvancedGroup> = emptyList(), val comparisons: List<AdvancedComparison> = emptyList(),
-    val segments: List<SegmentEffect> = emptyList(), val metricResults: List<MetricResult> = emptyList())
+    val segments: List<SegmentEffect> = emptyList(), val metricResults: List<MetricResult> = emptyList()) {
+    val pendingUsers get() = queue.total
+}
 
 @Service
 class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
@@ -42,7 +44,6 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
         if (plan.primaryMetric != PrimaryMetric.CONVERSION_RATE)
             return metricReport(plan, revision, srm, variants, snapshot.counts)
         val invalid = revision.invalid
-        val pending = revision.pending
         val available = srm.status == SrmStatus.PASS && invalid == 0L && plan.controlVariant in variants
         fun group(name: String, values: AnalysisMoments) = AdvancedGroup(name, values.n, values.successes, values.rate, values.baselineCount)
         val control = overall[plan.controlVariant]
@@ -58,7 +59,7 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
             groups.map { (variant, stats) -> SegmentEffect(segment.first, segment.second, group(variant, stats),
                 if (reference != null && stats.rate != null) stats.rate!! - reference else null) }
         }
-        return AdvancedReport(plan, pending, invalid, srm,
+        return AdvancedReport(plan, revision.queue, invalid, srm,
             if (invalid > 0) "늦은 이벤트 또는 변형 중복 등 무효 데이터가 있어 추론을 차단했습니다."
             else if (srm.status != SrmStatus.PASS) srm.message
             else "고정된 관측 기간을 마친 사용자만 분석합니다. 기존 전체 기간 CVR과 분모가 다릅니다.",
@@ -89,7 +90,7 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
                     else -> countDifferenceInterval(control, arm, variants.size - 1)
                 })
         }
-        return AdvancedReport(plan, revision.pending, revision.invalid, srm,
+        return AdvancedReport(plan, revision.queue, revision.invalid, srm,
             blocked ?: if (plan.primaryMetric.retentionDay != null) "정해진 24시간 안에 목표 행동을 한 사용자 비율입니다."
             else "관측이 완료된 사용자 기준입니다. 변형별 표본이 2명 미만이거나 양쪽 분산이 모두 0이면 구간을 표시하지 않습니다.",
             available = rows.any { it.interval != null }, metricResults = rows)

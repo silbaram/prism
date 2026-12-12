@@ -16,7 +16,7 @@ class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val ob
                        private val experiments: ExperimentRepository, private val entityManager: EntityManager) {
     private val mapper = jacksonObjectMapper()
     private fun identity(experimentId: Long, userId: String) = MessageDigest.getInstance("SHA-256")
-        .digest("$experimentId:$userId".toByteArray()).joinToString("") { "%02x".format(it) }
+        .digest("$experimentId:$userId".toByteArray()).let(java.util.HexFormat.of()::formatHex)
 
     fun exposure(exposure: ImpressionLogEntity, segments: Map<String, String> = emptyMap(), baseline: Double? = null,
                  baselineMeasuredAt: LocalDateTime? = null,
@@ -51,12 +51,11 @@ class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val ob
     }
 
     fun conversion(conversion: ConversionLogEntity, refundTime: LocalDateTime? = null) {
-        val experiment = experiments.findByKey(conversion.experimentKey) ?: return
-        if (conversion.eventName != experiment.goalEventName) return
-        val observation = observations.lock(identity(experiment.id!!, conversion.userId)) ?: return
+        val plan = plans.forGoal(conversion.experimentKey, conversion.eventName) ?: return
+        val observation = observations.lock(identity(plan.experimentId, conversion.userId)) ?: return
         if (observation.finalizedAt != null && conversion.variant == observation.variant) {
             entityManager.refresh(conversion)
-            val metric = plans.findById(experiment.id!!).orElseThrow().primaryMetric
+            val metric = plan.primaryMetric
             if (conversion.timestamp < metric.windowStart(observation.exposedAt) ||
                 conversion.timestamp >= observation.outcomeEndsAt) return
             if (refundTime != null) {

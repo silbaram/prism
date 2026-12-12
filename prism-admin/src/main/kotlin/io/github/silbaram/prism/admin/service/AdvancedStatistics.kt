@@ -17,6 +17,14 @@ class AnalysisMoments {
     var m2X = 0.0; private set
     var m2Y = 0.0; private set
     var cross = 0.0; private set
+    companion object {
+        fun binary(users: Long, converted: Long) = AnalysisMoments().apply {
+            require(converted in 0..users)
+            n = users
+            successes = converted
+        }
+    }
+
     fun add(converted: Boolean, baseline: Double?) {
         n++
         if (converted) successes++

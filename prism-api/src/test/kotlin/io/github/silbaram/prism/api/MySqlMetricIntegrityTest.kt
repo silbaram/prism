@@ -164,16 +164,6 @@ class MySqlMetricIntegrityTest {
                     assertEquals(0L, qaExposures.count())
                     val pages = context.getBean(PageViewRepository::class.java)
                     val pageExposure = impressions.save(ImpressionLogEntity(experimentKey = "native-pages", variant = "A", userId = "Visitor"))
-                    val purchase = conversions.save(ConversionLogEntity(experimentKey = "native-pages", variant = "A",
-                        userId = "Visitor", eventName = "checkout-paid", impressionId = pageExposure.id!!,
-                        amountMinor = 3210, currency = "USD", timestamp = pageExposure.timestamp.plusMinutes(1)))
-                    val sales = conversions.windowSales("native-pages", "Visitor", "A", "checkout-paid",
-                        pageExposure.timestamp, pageExposure.timestamp.plusHours(1), "USD")
-                    assertEquals(3210L, sales.gross!!.longValueExact())
-                    assertEquals(1L, sales.priced)
-                    assertNull(conversions.windowRefunds("native-pages", "Visitor", "A", "checkout-paid",
-                        pageExposure.timestamp, pageExposure.timestamp.plusHours(1), pageExposure.timestamp.plusHours(2)))
-                    conversions.delete(purchase)
                     val pageTime = LocalDateTime.parse("2026-10-02T03:04:05.123456")
                     pages.saveAndFlush(PageViewEntity(impressionId = requireNotNull(pageExposure.id), experimentKey = "native-pages",
                         variant = "A", userId = "Visitor", sessionId = UUID.randomUUID().toString(), occurredAt = pageTime, path = "/cart"))
@@ -504,10 +494,15 @@ class MySqlMetricIntegrityTest {
             row.outcomeValue = 0; row.finalizedAt = row.maturesAt
             observations.saveAndFlush(row)
             val late = exposure.copy(eventId = UUID.randomUUID().toString(), type = "conversion", analysis = null,
-                timestamp = "2026-09-13T00:00:01.123456Z", eventName = "purchase", exposureEventId = exposure.eventId)
+                timestamp = "2026-09-13T00:00:01.123456Z", eventName = "purchase", exposureEventId = exposure.eventId,
+                extensions = mapOf(Revenue.FIELD to Revenue(3210, "USD").metadata()))
             assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(late)).results.single().status)
             assertEquals("LATE_CONVERSION_AFTER_FINALIZATION", observations.findById(row.id).orElseThrow().invalidReason)
             val outcomes = context.getBean(ConversionLogRepository::class.java)
+            val sales = outcomes.windowTotals(listOf(row.id), "native-analysis", "purchase", 0, "USD").single()
+            assertEquals(3210L, sales.gross!!.longValueExact())
+            assertEquals(1L, sales.priced)
+            assertTrue(outcomes.windowRefunds(listOf(row.id), "native-analysis", "purchase").isEmpty())
             assertEquals(1, outcomes.countWindowConversions("native-analysis", user, "A", "purchase", row.exposedAt, row.outcomeEndsAt))
             assertEquals(0, outcomes.countWindowConversions("native-analysis", user, "A", "purchase", row.exposedAt, row.exposedAt.plusSeconds(1)))
         }

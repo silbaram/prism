@@ -18,26 +18,76 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
                         @param:Value("\${prism.analysis.finalization-enabled:true}") private val enabled: Boolean) {
     private val transaction = TransactionTemplate(manager)
     private val logger = org.slf4j.LoggerFactory.getLogger(javaClass)
-    @Scheduled(fixedDelayString = "\${prism.analysis.finalization-interval-ms:30000}")
-    fun tick() { if (enabled) finalizeDue() }
-
-    private fun outcome(experiment: ExperimentEntity, row: AnalysisObservationEntity, plan: AnalysisPlanEntity): Long? {
-        val metric = plan.primaryMetric
-        if (metric != PrimaryMetric.NET_REVENUE_PER_USER) {
-            val count = conversions.countWindowConversions(experiment.key, row.userId, row.variant,
-                experiment.goalEventName, metric.windowStart(row.exposedAt), row.outcomeEndsAt)
-            return if (metric.retentionDay == null) count else minOf(1L, count)
+    @Scheduled(fixedDelayString = "\${prism.analysis.finalization-interval-ms:5000}")
+    fun tick() {
+        if (!enabled) return
+        val cutoff = LocalDateTime.now(ZoneOffset.UTC)
+        val started = System.nanoTime()
+        repeat(10) {
+            if (Thread.currentThread().isInterrupted || finalizeDue(cutoff) < PAGE_SIZE) return
+            if (System.nanoTime() - started >= Duration.ofSeconds(2).toNanos()) return
         }
-        val sales = conversions.windowSales(experiment.key, row.userId, row.variant, experiment.goalEventName,
-            row.exposedAt, row.outcomeEndsAt, requireNotNull(plan.revenueCurrency))
+    }
+
+    fun finalizeDue(now: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC)): Int =
+        observations.due(now, PageRequest.of(0, PAGE_SIZE)).chunked(LOCK_BATCH).sumOf { ids ->
+            try {
+                finalizeBatch(ids, now)
+            } catch (error: RuntimeException) {
+                if (Thread.currentThread().isInterrupted) throw error
+                // The entire transaction rolled back. Isolate faulty rows without delaying healthy ones.
+                logger.warn("Retrying analysis batch individually, cause={}", error.javaClass.simpleName)
+                ids.sumOf { id ->
+                    try {
+                        finalizeBatch(listOf(id), now)
+                    } catch (failure: RuntimeException) {
+                        if (Thread.currentThread().isInterrupted) throw failure
+                        defer(id, now, failure)
+                        0
+                    }
+                }
+            }
+        }
+
+    private fun AnalysisObservationEntity.isDue(now: LocalDateTime) =
+        finalizedAt == null && maturesAt <= now && finalizationRetryAt?.let { it > now } != true
+
+    private fun finalizeBatch(ids: List<String>, now: LocalDateTime): Int = checkNotNull(transaction.execute {
+        // Lock before the first snapshot read. Concurrent event writers use the same observation locks.
+        val rows = observations.lockBatch(ids).filter { it.isDue(now) }
+        rows.groupBy { it.experimentId }.forEach { (id, group) ->
+            val experiment = experiments.findById(id).orElseThrow()
+            val plan = plans.findById(id).orElseThrow()
+            val keys = group.map { it.id }
+            val totals = conversions.windowTotals(keys, experiment.key, experiment.goalEventName,
+                (plan.primaryMetric.retentionDay ?: 0) * 24, plan.revenueCurrency).associateBy { it.observationId }
+            val refunds = if (plan.primaryMetric == PrimaryMetric.NET_REVENUE_PER_USER && totals.isNotEmpty())
+                conversions.windowRefunds(keys, experiment.key, experiment.goalEventName)
+                    .associate { it.observationId to it.refunded }
+            else emptyMap()
+
+            for (row in group) {
+                val events = totals[row.id]
+                row.outcomeValue = when {
+                    events == null -> 0L
+                    plan.primaryMetric.retentionDay != null -> 1L
+                    plan.primaryMetric == PrimaryMetric.NET_REVENUE_PER_USER ->
+                        netRevenue(row, events, refunds[row.id] ?: BigDecimal.ZERO)
+                    else -> events.orders
+                }
+                row.finalizedAt = now
+                row.finalizationRetryAt = null
+                row.finalizationAttempts = 0
+            }
+        }
+        rows.size
+    })
+
+    private fun netRevenue(row: AnalysisObservationEntity, sales: WindowTotals, refunds: BigDecimal): Long? {
         if (sales.orders != sales.priced) {
             row.invalidReason = "MISSING_OR_MIXED_CURRENCY"
             return null
         }
-        if (sales.orders == 0L) return 0
-        // Freeze only reversals that occurred before the predeclared collection deadline.
-        val refunds = conversions.windowRefunds(experiment.key, row.userId, row.variant, experiment.goalEventName,
-            row.exposedAt, row.outcomeEndsAt, row.maturesAt) ?: BigDecimal.ZERO
         return try {
             (requireNotNull(sales.gross) - refunds).longValueExact()
         } catch (_: ArithmeticException) {
@@ -46,40 +96,24 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
         }
     }
 
-    fun finalizeDue(now: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC)): Int {
-        var count = 0
-        observations.due(now, PageRequest.of(0, 500)).forEach { id ->
-            try {
-                val finalized = transaction.execute {
-                    val row = observations.lock(id) ?: return@execute false
-                    if (row.finalizedAt != null || row.maturesAt > now || row.finalizationRetryAt?.let { it > now } == true) return@execute false
-                    val experiment = experiments.findById(row.experimentId).orElseThrow()
-                    row.outcomeValue = outcome(experiment, row, plans.findById(row.experimentId).orElseThrow())
-                    row.finalizedAt = now
-                    row.finalizationRetryAt = null
-                    row.finalizationAttempts = 0
-                    true
-                }
-                if (finalized == true) count++ // Count only committed results.
-            } catch (error: RuntimeException) {
-                if (Thread.currentThread().isInterrupted) throw error
-                logger.warn("Analysis finalization failed: observation={}, cause={}", id, error.javaClass.simpleName)
-                // Back off durably so 500 broken rows cannot permanently starve later healthy rows.
-                try {
-                    transaction.executeWithoutResult {
-                        val row = observations.lock(id) ?: return@executeWithoutResult
-                        if (row.finalizedAt != null || row.finalizationRetryAt?.let { it > now } == true) return@executeWithoutResult
-                        row.finalizationAttempts = (row.finalizationAttempts + 1).coerceAtMost(8)
-                        // Earlier rows may have taken longer than the retry delay since the batch cutoff.
-                        val retryFrom = maxOf(now, LocalDateTime.now(ZoneOffset.UTC))
-                        row.finalizationRetryAt = retryFrom.plusSeconds(minOf(3600L, 30L shl (row.finalizationAttempts - 1)))
-                    }
-                } catch (retryError: RuntimeException) {
-                    if (Thread.currentThread().isInterrupted) throw retryError
-                    logger.warn("Unable to persist analysis retry: observation={}, cause={}", id, retryError.javaClass.simpleName)
-                }
+    private fun defer(id: String, now: LocalDateTime, error: RuntimeException) {
+        logger.warn("Analysis finalization failed: observation={}, cause={}", id, error.javaClass.simpleName)
+        try {
+            transaction.executeWithoutResult {
+                val row = observations.lock(id) ?: return@executeWithoutResult
+                if (!row.isDue(now)) return@executeWithoutResult
+                row.finalizationAttempts = (row.finalizationAttempts + 1).coerceAtMost(8)
+                val retryFrom = maxOf(now, LocalDateTime.now(ZoneOffset.UTC))
+                row.finalizationRetryAt = retryFrom.plusSeconds(minOf(3600L, 30L shl (row.finalizationAttempts - 1)))
             }
+        } catch (retryError: RuntimeException) {
+            if (Thread.currentThread().isInterrupted) throw retryError
+            logger.warn("Unable to persist analysis retry: observation={}, cause={}", id, retryError.javaClass.simpleName)
         }
-        return count
+    }
+
+    private companion object {
+        const val PAGE_SIZE = 500
+        const val LOCK_BATCH = 64
     }
 }

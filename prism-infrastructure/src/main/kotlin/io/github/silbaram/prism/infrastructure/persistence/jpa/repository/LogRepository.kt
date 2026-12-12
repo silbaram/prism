@@ -38,10 +38,21 @@ internal const val ATTRIBUTED_CONVERSION = """
 """
 private const val ELIGIBLE_CONVERSION = "c.experimentKey = :experimentKey AND " + ATTRIBUTED_CONVERSION
 
-interface WindowSales {
+private const val OBSERVATION_CONVERSIONS = """
+    FROM AnalysisObservationEntity o JOIN ConversionLogEntity c ON c.userId = o.userId AND c.variant = o.variant
+    WHERE o.id IN :ids AND c.eventName = :eventName AND c.timestamp >= o.exposedAt
+      AND c.timestamp < o.outcomeEndsAt AND """ + ELIGIBLE_CONVERSION
+
+interface WindowTotals {
+    val observationId: String
     val gross: java.math.BigDecimal?
     val orders: Long
     val priced: Long
+}
+
+interface WindowRefunds {
+    val observationId: String
+    val refunded: java.math.BigDecimal
 }
 
 @Repository
@@ -104,19 +115,22 @@ interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
         afterUserId: String, afterVariant: String, afterTimestamp: LocalDateTime, afterId: Long,
         pageable: Pageable, afterUser: String? = null): List<JourneyPatternEventRow>
 
-    @Query("""SELECT SUM(CAST(c.amountMinor AS bigdecimal)) AS gross, COUNT(c) AS orders,
-                COUNT(CASE WHEN c.currency = :currency AND c.amountMinor IS NOT NULL THEN 1 END) AS priced
-            FROM ConversionLogEntity c WHERE """ + ELIGIBLE_CONVERSION +
-        " AND c.userId = :userId AND c.variant = :variant AND c.eventName = :eventName AND c.timestamp >= :start AND c.timestamp < :end")
-    fun windowSales(experimentKey: String, userId: String, variant: String, eventName: String,
-        start: LocalDateTime, end: LocalDateTime, currency: String): WindowSales
+    @Query("""SELECT o.id AS observationId, COUNT(c) AS orders,
+              SUM(CAST(c.amountMinor AS bigdecimal)) AS gross,
+              COUNT(CASE WHEN c.currency = :currency AND c.amountMinor IS NOT NULL THEN 1 END) AS priced
+            """ + OBSERVATION_CONVERSIONS + """
+            AND c.timestamp >= timestampadd(hour, :startHours, o.exposedAt) GROUP BY o.id""")
+    fun windowTotals(ids: List<String>, experimentKey: String, eventName: String,
+                     startHours: Int, currency: String?): List<WindowTotals>
 
-    @Query("""SELECT SUM(CAST(r.amountMinor AS bigdecimal)) FROM RevenueRefundEntity r
-        JOIN ConversionLogEntity c ON c.id = r.purchaseId WHERE """ + ELIGIBLE_CONVERSION +
-        " AND c.userId = :userId AND c.variant = :variant AND c.eventName = :eventName " +
-        " AND c.timestamp >= :start AND c.timestamp < :end AND r.occurredAt < :deadline")
-    fun windowRefunds(experimentKey: String, userId: String, variant: String, eventName: String,
-        start: LocalDateTime, end: LocalDateTime, deadline: LocalDateTime): java.math.BigDecimal?
+    // Aggregate refunds separately. Joining multiple refunds into the purchase sum would inflate gross sales.
+    @Query("""SELECT o.id AS observationId, SUM(CAST(r.amountMinor AS bigdecimal)) AS refunded
+        FROM AnalysisObservationEntity o JOIN ConversionLogEntity c ON c.userId = o.userId AND c.variant = o.variant
+        JOIN RevenueRefundEntity r ON r.purchaseId = c.id
+        WHERE o.id IN :ids AND c.eventName = :eventName AND c.timestamp >= o.exposedAt
+          AND c.timestamp < o.outcomeEndsAt AND r.occurredAt < o.maturesAt AND """ + ELIGIBLE_CONVERSION +
+        " GROUP BY o.id")
+    fun windowRefunds(ids: List<String>, experimentKey: String, eventName: String): List<WindowRefunds>
 
     @Query("SELECT COUNT(c) FROM ConversionLogEntity c WHERE " + ELIGIBLE_CONVERSION +
         " AND c.userId = :userId AND c.variant = :variant AND c.eventName = :eventName AND c.timestamp >= :start AND c.timestamp < :end")
