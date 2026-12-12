@@ -76,6 +76,7 @@ public class ReleaseSdkProbe {
         long maxAgeMs = 0;
         int peakPending = 0, assigned = 0, purchases = 0;
         var admitted = MessageDigest.getInstance("SHA-256");
+        String firstId = null;
         long start = System.nanoTime();
         for (int i = 0; i < total; i++) {
             long due = start + (long) i * 1_000_000_000L / rate;
@@ -83,6 +84,7 @@ public class ReleaseSdkProbe {
             String user = "sdk-" + mode + "-" + i;
             var result = sdk.assign(user, "release-check");
             if ("0000".equals(result.getResultCode())) {
+                if (i == 0) firstId = result.getExposureEventId();
                 assignmentNanos[assigned++] = System.nanoTime() - due;
                 boolean purchased = i % 5 == 0 && sdk.trackConversion(result, "purchase");
                 if (purchased) purchases++;
@@ -101,6 +103,11 @@ public class ReleaseSdkProbe {
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (sdk.getPendingEventCount() > 0 && System.nanoTime() < deadline) sdk.flush();
         long flushMs = Duration.ofNanos(System.nanoTime() - end).toMillis();
+        if (mode.equals("durable") && total > 100000 && assigned == total) {
+            var repeated = sdk.assign("sdk-durable-0", "release-check");
+            if (firstId == null || !firstId.equals(repeated.getExposureEventId()) || sdk.getPendingEventCount() != 0)
+                throw new AssertionError("Exposure reference changed after in-memory index eviction");
+        }
         var events = sdk.getDiagnostics().getEvents();
         Arrays.sort(assignmentNanos, 0, assigned);
         if (assigned == 0) throw new AssertionError("No local assignments succeeded");

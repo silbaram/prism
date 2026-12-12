@@ -210,6 +210,15 @@ def verify(directory, stack, options, report, started):
 
     from release_measurements import attribution_digest, local_peak, peak_traffic, prepare_sdk, readiness_alerts, sdk_redeploy
 
+    if options.measure == "endurance":
+        # Cross the default 100,000 identity limit with a persistent LOCAL client.
+        lib = prepare_sdk(directory)
+        result = local_peak(lib, api, key, sql, 120, 834, persistent=True)
+        report["endurance"] = result
+        assert result["db_matches_admitted"] and result["attempted"] == result["assigned"] == 100080
+        assert result["purchases"] == 20016 and result["accepted"] + result["duplicate_acks"] == 120096
+        assert not any(result[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
+        return
     if options.measure in ("all", "peak", "sdk"):
         lib = prepare_sdk(directory)
         if options.measure in ("all", "peak"):
@@ -273,7 +282,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
     parser.add_argument("--product", action="store_true", help="Check the operator journey using Playwright and Chromium")
-    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "peak", "sdk", "recovery"),
+    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "peak", "sdk", "recovery", "endurance"),
                         help="Run all operational drills or repeat one independently")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
     parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")

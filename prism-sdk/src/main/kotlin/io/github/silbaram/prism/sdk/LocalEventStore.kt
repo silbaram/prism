@@ -83,9 +83,9 @@ internal class LocalEventStore private constructor(private val store: MVStore, p
         true
     } ?: false
 
-    fun acknowledge(results: List<EventResult>, queue: Map<String, ClientEvent>): Boolean = access {
+    fun acknowledge(results: List<EventResult>, queue: Map<String, ClientEvent>, dependents: List<String>): Boolean = access {
         val remove = mutableSetOf<String>()
-        val rejected = mutableSetOf<String>()
+        remove.addAll(dependents)
         for (result in results) {
             if (result.status == EventStatus.RETRY) continue
             remove.add(result.eventId)
@@ -96,11 +96,7 @@ internal class LocalEventStore private constructor(private val store: MVStore, p
                     "population_exposure" -> forget(population, event.userId, event.eventId)
                     else -> continue
                 }
-                rejected.add(event.eventId)
             }
-        }
-        if (rejected.isNotEmpty()) {
-            for (event in queue.values) if (event.exposureEventId in rejected) remove.add(event.eventId)
         }
         if (remove.isEmpty()) return@access true
         for (id in remove) positions[id]?.let { pending.remove(it) }

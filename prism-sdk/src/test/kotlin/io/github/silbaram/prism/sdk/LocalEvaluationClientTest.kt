@@ -24,6 +24,7 @@ class LocalEvaluationClientTest {
     private val loseEventResponse = AtomicBoolean()
     private val malformedAck = AtomicBoolean()
     private val rejectExposure = AtomicBoolean()
+    private val rejectOrder = AtomicReference<String?>()
     private val queueEvents = AtomicBoolean()
     private val retryUser = AtomicReference<String?>()
     private val delayEventBody = AtomicBoolean()
@@ -63,6 +64,7 @@ class LocalEvaluationClientTest {
                     val result = events.events.map { event ->
                         val status = when {
                             queueEvents.get() -> EventStatus.QUEUED
+                            event.eventId == rejectOrder.get() -> EventStatus.REJECTED
                             event.userId == retryUser.get() -> EventStatus.RETRY
                             rejectExposure.get() -> if (event.type == "exposure") EventStatus.REJECTED else EventStatus.RETRY
                             committedIds.add(event.eventId) -> EventStatus.ACCEPTED
@@ -400,6 +402,32 @@ class LocalEvaluationClientTest {
         assertEquals(5300L, Revenue.parse(events[1])!!.amountMinor)
         assertEquals(order.toString(), Revenue.parse(events[2])!!.purchaseEventId)
         assertEquals(exposure.exposureEventId, events[2].exposureEventId)
+    }
+
+    @Test fun `durable retries retain order identity and clear refunds on terminal order failure`(
+        @org.junit.jupiter.api.io.TempDir directory: java.nio.file.Path
+    ) {
+        val options = PrismClientOptions(apiKey = SDK_TEST_KEY, eventStoreDirectory = directory,
+            eventFlushInterval = Duration.ofHours(1))
+        create(options)
+        val assignment = client.assign("buyer", "checkout", mapOf("age" to 25, "country" to "KR"))
+        assertTrue(client.flush())
+        val order = java.util.UUID.randomUUID()
+        val now = java.time.Instant.now()
+        retryUser.set("buyer")
+        assertTrue(client.trackRevenue(assignment, "purchase", order, Revenue(3250, "USD"), now))
+        assertTrue(client.trackRevenue(assignment, "purchase", java.util.UUID.randomUUID(), Revenue(500, "USD", order.toString()), now))
+        client.close()
+        create(options)
+        assertTrue(client.trackRevenue(assignment, "purchase", order, Revenue(3250, "USD"), now))
+        assertEquals(2, client.pendingEventCount)
+        rejectOrder.set(order.toString())
+        assertFalse(client.flush())
+        assertEquals(1, client.diagnostics.events!!.discardedDependentCount)
+        assertEquals(0, client.pendingEventCount)
+        client.close()
+        create(options)
+        assertEquals(0, client.pendingEventCount)
     }
 
     @Test

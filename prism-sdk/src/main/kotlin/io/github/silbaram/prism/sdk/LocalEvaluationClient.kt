@@ -488,7 +488,10 @@ internal class LocalEvaluationClient(
             extensions = mapOf(Revenue.FIELD to revenue.metadata()))
         val queued = synchronized(queue) {
             if (closed.get() || rejectedExposures.getIfPresent(exposure.eventId) == true) return false
-            queue[id]?.let { return it == event }
+            queue[id]?.let { pending ->
+                // JSON restoration may narrow an amount from Long to Int.
+                return pending.copy(extensions = event.extensions) == event && Revenue.parse(pending) == revenue
+            }
             enqueue(event)
         }
         if (queued) scheduleFlush()
@@ -615,7 +618,12 @@ internal class LocalEvaluationClient(
                 if (results.size != batch.size || results.map { it.eventId }.toSet() != batch.map { it.eventId }.toSet())
                     throw DiagnosticException(SdkDiagnosticFailure.INVALID_RESPONSE)
                 synchronized(queue) {
-                    if (eventStore?.acknowledge(results, queue) == false)
+                    val refused = results.filter { it.status == EventStatus.REJECTED }.mapTo(hashSetOf()) { it.eventId }
+                    val dependents = if (refused.isEmpty()) emptyList() else queue.values.filter { event ->
+                        event.exposureEventId in refused ||
+                            (event.extensions[Revenue.FIELD] as? Map<*, *>)?.get("purchaseEventId") in refused
+                    }.map { it.eventId }
+                    if (eventStore?.acknowledge(results, queue, dependents) == false)
                         throw DiagnosticException(SdkDiagnosticFailure.EVENT_STORE_ERROR)
                     delivery.acknowledgedBatch()
                     batchInFlight = false
@@ -632,11 +640,9 @@ internal class LocalEvaluationClient(
                                 if (removed?.type == "population_exposure") {
                                     rejectedExposures.put(removed.eventId, true)
                                     populationExposures.remove(removed.userId, removed)
-                                    discardDependentConversions(removed.eventId)
                                 }
                                 if (removed?.type == "exposure") {
                                     rejectedExposures.put(removed.eventId, true)
-                                    discardDependentConversions(removed.eventId)
                                     val key = Key(removed.userId, removed.experimentKey)
                                     recordedExposures.remove(key, removed)
                                     exposures.getIfPresent(key)?.takeIf { it.event.eventId == removed.eventId }
@@ -644,6 +650,9 @@ internal class LocalEvaluationClient(
                                 }
                             }
                         }
+                    }
+                    for (id in dependents) {
+                        if (queue.remove(id) != null) delivery.discarded(id)
                     }
                 }
                 // RETRY applies to these IDs only; later independent batches can still commit.
@@ -655,12 +664,6 @@ internal class LocalEvaluationClient(
             logger.warn("Event delivery failed; retaining queued events: {}", diagnosticFailure(e))
             return false
         } finally { flushLock.unlock() }
-    }
-
-    private fun discardDependentConversions(exposureId: String) {
-        queue.values.removeIf { event ->
-            (event.exposureEventId == exposureId).also { if (it) delivery.discarded(event.eventId) }
-        }
     }
 
     override fun close() {
