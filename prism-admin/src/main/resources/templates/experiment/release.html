@@ -92,7 +92,7 @@
             <div class="prism-action-group">
                 <a th:if="${ending}" class="btn btn-outline-secondary" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">취소</a>
                 <button type="submit" class="btn" th:classappend="${ownsRelease ? 'btn-outline-danger' : 'btn-primary'}"
-                        th:text="${ending ? '실험 종료 및 결정 저장' : (ownsRelease ? '이전 운영값으로 복구' : '운영 결정 저장')}"></button>
+                        th:text="${ending ? '실험 종료 및 결정 저장' : (ownsRelease ? '이전 운영값으로 복구' : (production ? '결정 저장 · 채택 시 승인 요청' : '운영 결정 저장'))}"></button>
             </div>
         </form>
     </div>

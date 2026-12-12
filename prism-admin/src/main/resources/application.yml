@@ -24,6 +24,10 @@ spring:
     cache: true
 
 prism:
+  admin:
+    environment: ${PRISM_ADMIN_ENVIRONMENT:development}
+    approver-username: ${PRISM_ADMIN_APPROVER_USERNAME:}
+    approver-password-hash: ${PRISM_ADMIN_APPROVER_PASSWORD_HASH:}
   guardrails:
     webhook-url: ${PRISM_GUARDRAIL_WEBHOOK_URL:}
     webhook-token: ${PRISM_GUARDRAIL_WEBHOOK_TOKEN:}

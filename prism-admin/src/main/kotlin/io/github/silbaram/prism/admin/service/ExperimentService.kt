@@ -38,7 +38,8 @@ class ExperimentService(
     private val features: FeatureDefinitionService,
     private val guardrailRules: GuardrailRuleRepository,
     private val guardrailAlerts: GuardrailAlertRepository,
-    private val reviews: ReleaseReviewService
+    private val reviews: ReleaseReviewService,
+    private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment
 ) {
     private val mapper = jacksonObjectMapper()
 
@@ -76,6 +77,10 @@ class ExperimentService(
         population.lock()
         val experiment = findForUpdate(id)
         if (experiment.editVersion != expectedVersion) throw OptimisticLockingFailureException("Experiment changed")
+        if ((dto.status in reservingStatuses && dto.status != experiment.status) ||
+            (experiment.status != ExperimentStatus.DRAFT && dto.trafficAllocation > experiment.trafficAllocation)) {
+            deployment.requireApproval()
+        }
         require(dto.status != ExperimentStatus.ENDED || experiment.status == ExperimentStatus.ENDED) {
             "실험 상세의 ‘실험 종료’에서 종료를 확인하세요."
         }
@@ -179,6 +184,7 @@ class ExperimentService(
                     "이미 채택한 실험입니다. 운영값을 변경하려면 현재 채택을 복구하세요."
                 }
                 if (decision == ReleaseDecision.ADOPT) {
+                    deployment.requireApproval()
                     val variant = requireNotNull(experiment.variants.singleOrNull { it.id == variantId }) { "이 실험에서 채택할 변형을 선택하세요." }
                     evidence = reviews.review(experiment).approve(variant.name, exceptionReason)
                     val json = requireNotNull(variant.settingsJson) { "채택할 변형의 설정값이 없습니다." }
@@ -238,6 +244,7 @@ class ExperimentService(
     }
 
     fun startExperiment(id: Long, draftVersion: Long? = null): ExperimentEntity {
+        deployment.requireApproval()
         population.lock() // Audit IDs must follow commit order for SSE revisions.
         val experiment = findForUpdate(id)
         if (draftVersion != null && (experiment.editVersion != draftVersion || experiment.status != ExperimentStatus.DRAFT))

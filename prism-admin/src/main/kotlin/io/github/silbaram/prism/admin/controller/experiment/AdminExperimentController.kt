@@ -7,6 +7,9 @@ import io.github.silbaram.prism.admin.exception.DuplicateExperimentKeyException
 import io.github.silbaram.prism.admin.exception.InvalidVariantWeightException
 import io.github.silbaram.prism.admin.service.AdvancedAnalysisService
 import io.github.silbaram.prism.admin.service.ExperimentOverviewService
+import io.github.silbaram.prism.admin.security.AdminDeployment
+import io.github.silbaram.prism.admin.service.ExperimentApprovalService
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ApprovalAction
 import io.github.silbaram.prism.admin.service.ReleaseReviewService
 import io.github.silbaram.prism.admin.service.AnalysisPlanService
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
@@ -50,6 +53,8 @@ class AdminExperimentController(
     private val features: FeatureDefinitionService,
     private val reviews: ReleaseReviewService,
     private val overview: ExperimentOverviewService,
+    private val deployment: AdminDeployment,
+    private val approvals: ExperimentApprovalService,
     private val preflight: ExperimentPreflightService
 ) {
 
@@ -103,6 +108,8 @@ class AdminExperimentController(
         val input = request.parameterMap.mapValues { it.value.firstOrNull().orEmpty() }
         return ModelAndView("experiment/form", mapOf("experiment" to formView(entity, input), "formErrors" to messages,
             "listContext" to listContext(request), "aiStatus" to aiStatus(),
+            "stage" to deployment.environment, "production" to deployment.production,
+            "canApprove" to deployment.approver,
             "featureDefinitions" to features.list()), status)
     }
 
@@ -272,6 +279,12 @@ class AdminExperimentController(
                 ReleaseDecision.ADOPT
             }
         }
+        if (deployment.production && decision == ReleaseDecision.ADOPT) {
+            require(!endNow) { "실험을 먼저 종료하세요." }
+            approvals.request(id, editVersion, ApprovalAction.ADOPT, variantId = variantId,
+                releaseVersion = releaseVersion, reason = exceptionReason)
+            return "redirect:/admin/approvals"
+        }
         experimentService.decideRelease(id, decision, variantId, editVersion, releaseVersion, endNow, exceptionReason)
         redirect.addFlashAttribute("experimentNotice", "운영 결정을 저장했습니다. · ${decision.label}")
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#feature-release"
@@ -308,6 +321,10 @@ class AdminExperimentController(
     fun start(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam(defaultValue = "false") reviewed: Boolean,
               redirect: RedirectAttributes): String {
         require(reviewed) { "점검 결과와 시작 후 잠기는 항목을 확인하세요." }
+        if (deployment.production) {
+            approvals.request(id, editVersion, ApprovalAction.START)
+            return "redirect:/admin/approvals"
+        }
         experimentService.startExperiment(id, editVersion)
         redirect.addFlashAttribute("experimentNotice", "실험을 시작했습니다. 첫 노출과 목표 이벤트를 확인하세요.")
         return "redirect:/admin/experiments/$id"

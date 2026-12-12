@@ -149,7 +149,7 @@
                     <label class="form-label" for="experiment-traffic">실험 참여 비율 (%)</label>
                     <input id="experiment-traffic" type="number" name="trafficAllocation" class="form-control" th:value="${experiment.trafficAllocation}"
                            th:min="${experiment.minimumAllocation}" max="100" required
-                           th:readonly="${experiment.status.name() == 'ENDED'}">
+                           th:readonly="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'DRAFT')}">
                     <div class="form-text">전체 사용자 중 참여 비율입니다. 변형 간 가중치와 별개이며 시작 후에는 확대만 가능합니다.</div>
                 </div>
                 <input th:if="${experiment.id == null}" type="hidden" name="status" value="DRAFT">
@@ -159,13 +159,14 @@
                         <option th:if="${!#lists.contains({'DRAFT', 'SCHEDULED', 'ACTIVE', 'PAUSED', 'ENDED'}, experiment.selectedStatus)}"
                                 th:value="${experiment.selectedStatus}" th:text="${experiment.selectedStatus + ' (잘못된 상태)'}" selected></option>
                         <option value="DRAFT" th:disabled="${locked and experiment.status.name() != 'DRAFT'}" th:selected="${experiment.selectedStatus == 'DRAFT'}">DRAFT (작성중)</option>
-                        <option value="SCHEDULED" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'SCHEDULED'}">SCHEDULED (예약)</option>
-                        <option value="ACTIVE" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'ACTIVE'}">ACTIVE (진행중)</option>
+                        <option value="SCHEDULED" th:disabled="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'SCHEDULED')}" th:selected="${experiment.selectedStatus == 'SCHEDULED'}">SCHEDULED (예약)</option>
+                        <option value="ACTIVE" th:disabled="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'ACTIVE')}" th:selected="${experiment.selectedStatus == 'ACTIVE'}">ACTIVE (진행중)</option>
                         <option value="PAUSED" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'PAUSED'}">PAUSED (일시중지)</option>
                         <option th:if="${experiment.status.name() == 'ENDED'}" value="ENDED" selected>ENDED (종료)</option>
                     </select>
                     <div th:if="${experiment.status.name() != 'ENDED'}" class="form-text">
                         <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id)}}">실험 상세</a>에서 종료할 수 있습니다.
+                        <span th:if="${production}">운영 시작·예약과 참여 비율 확대는 실험 상세에서 승인을 요청하세요.</span>
                     </div>
                     <div th:if="${experiment.status.name() == 'DRAFT' or experiment.status.name() == 'SCHEDULED'}" class="form-text">
                         <a th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/preflight')}}">실험 시작 전 점검</a>에서 연동과 QA를 확인하세요. 시작·예약한 뒤에는 분석 계획을 추가하거나 변경할 수 없습니다.

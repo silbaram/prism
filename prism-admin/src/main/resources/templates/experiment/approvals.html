@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#approvals})}">
+<section id="approvals" class="prism-form-page">
+    <header class="prism-page-head">
+        <div><h2>운영 승인</h2><p>검토 대기 중인 요청과 최근 처리한 요청 50건입니다. 실험 설정이 바뀌면 새 승인을 요청하세요.</p></div>
+    </header>
+    <div th:if="${requests.empty}" class="prism-empty">등록된 요청이 없습니다.</div>
+    <article class="prism-panel mb-3" th:each="item : ${requests}" th:with="pending=${item.state.name() == 'PENDING'}">
+        <header class="prism-panel-head">
+            <h3><a th:href="@{/admin/experiments/{id}(id=${item.experimentId})}" th:text="${item.experimentKey}"></a>
+                · <span th:text="${item.action.label}"></span></h3>
+            <span class="badge" th:classappend="${pending ? 'text-bg-warning' : 'text-bg-secondary'}" th:text="${item.state.label}"></span>
+        </header>
+        <div class="prism-panel-body">
+            <p th:text="${item.summary}" class="text-break"></p>
+            <p class="small" th:text="${item.requestedBy + ' 요청 · ' + #temporals.format(item.requestedAt, 'yyyy-MM-dd HH:mm') + ' UTC'}"></p>
+            <p th:if="${item.reason != null}" th:text="${'변경 사유 · ' + item.reason}"></p>
+            <p th:unless="${pending}" th:text="${item.decidedBy + ' 처리 · ' + #temporals.format(item.decidedAt, 'yyyy-MM-dd HH:mm') + ' UTC'}"></p>
+            <p th:if="${item.comment != null}" th:text="${item.comment}"></p>
+            <form method="post" th:if="${pending and canApprove}" th:action="@{/admin/approvals/{id}/decision(id=${item.id})}">
+                <label class="form-label w-100">검토 의견 (반려 시 필수)
+                    <textarea class="form-control" name="comment" rows="2" maxlength="500"></textarea>
+                </label>
+                <button class="btn btn-primary" name="outcome" value="APPROVED">승인하고 반영</button>
+                <button class="btn btn-outline-danger" name="outcome" value="REJECTED">반려</button>
+            </form>
+            <form method="post" th:if="${pending and canManageExperiments and currentUser == item.requestedBy}"
+                  th:action="@{/admin/approvals/{id}/cancel(id=${item.id})}">
+                <button class="btn btn-outline-secondary">요청 취소</button>
+            </form>
+        </div>
+    </article>
+</section>
+</html>

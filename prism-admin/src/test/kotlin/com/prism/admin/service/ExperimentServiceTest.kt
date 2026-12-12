@@ -39,7 +39,7 @@ class ExperimentServiceTest : FunSpec({
     val changes = mockk<ExperimentChangeRepository>(relaxed = true)
     val impressions = mockk<ImpressionLogRepository>(relaxed = true)
     val experimentService = ExperimentService(experimentRepository, changes, impressions, mockk<io.github.silbaram.prism.admin.service.PopulationService>(relaxed = true),
-        mockk<io.github.silbaram.prism.admin.service.FeatureDefinitionService>(), mockk(relaxed = true), mockk(relaxed = true), mockk())
+        mockk<io.github.silbaram.prism.admin.service.FeatureDefinitionService>(), mockk(relaxed = true), mockk(relaxed = true), mockk(), io.github.silbaram.prism.admin.security.AdminDeployment())
 
     beforeTest {
         clearMocks(experimentRepository, changes, impressions)

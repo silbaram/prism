@@ -104,3 +104,18 @@ Admin에서 실험과 변형을 만든 뒤 연동 화면의 실험별 예제로 
 - `GET /livez`는 프로세스의 생존 상태를 반환합니다. `GET /readyz`는 요청 수락 상태와 DB 연결을 확인합니다. 로드밸런서는 준비 상태가 200인 인스턴스에 요청을 전달하고, 프로세스 재시작 판단에는 생존 상태를 사용하세요. 두 경로는 인증 없이 요약 상태만 반환합니다.
 - MySQL은 정기 백업하고 새 DB에 복원해 검증하세요. InnoDB 논리 백업은 전용 백업 계정으로 `mysqldump --single-transaction --no-tablespaces --set-gtid-purged=OFF prism > prism.sql`을 실행합니다. 복구 연습에서는 별도 빈 DB에 덤프를 넣고 같은 버전의 API·Admin으로 준비 상태, 실험 목록, 노출·전환 건수를 확인합니다. 백업 파일과 SDK 키는 접근을 분리해 보관하세요.
 - 배포 전 DB 백업과 이전 패키지를 보관하세요. 이전 JAR로 되돌릴 때에는 해당 DB 스키마가 이전 버전과 호환되는지 확인합니다. 복원이 필요하면 별도 DB에서 검증하고 전환 시점 이후 기록의 처리 방법을 결정하세요.
+
+## 환경 분리와 운영 승인
+
+개발·스테이징·운영마다 API와 Admin을 별도 설치합니다. 각 설치에 서로 다른 DB, DB 계정과 API 키를 지정하고 해당 환경의 SDK만 연결하세요. Admin의 환경 선택은 상단 표시와 승인 정책을 정합니다. DB나 키를 자동으로 분리하지 않습니다.
+
+| Admin 환경 변수 | 설정 |
+| --- | --- |
+| `PRISM_ADMIN_ENVIRONMENT` | `development`(기본값), `staging`, `production` 중 하나 |
+| `PRISM_ADMIN_APPROVER_USERNAME` | 운영 필수. 작성자·조회자와 다른 검토 계정 |
+| `PRISM_ADMIN_APPROVER_PASSWORD_HASH` | 운영 필수. 별도 비밀번호의 BCrypt 해시 |
+| `PRISM_ADMIN_LINKS_STAGING`, `PRISM_ADMIN_LINKS_PRODUCTION`, `PRISM_ADMIN_LINKS_DEVELOPMENT` | 선택. 각 Admin의 HTTPS 주소. 예를 들어 `https://stage.example.org/admin/environments` |
+
+운영 Admin에 승인 계정이 없으면 기동에 실패합니다. 작성자는 실험 상세에서 시작·재개, 예약, 진행 중 참여 비율 확대, 종료 후 운영값 채택을 요청합니다. 검토자는 **운영 승인**에서 실험 설정과 근거를 확인하고 승인하거나 사유를 남겨 반려합니다. 승인 전 설정 버전이나 채택 근거가 달라졌다면 작성자가 취소 후 다시 요청합니다. 일시 중지, 종료, 직전 운영값 복구는 작성자가 즉시 실행할 수 있습니다. 같은 운영 DB를 쓰는 모든 Admin에 동일한 정책을 적용하고 DB 직접 접근을 제한하세요.
+
+환경 간 이동은 실험 상세의 **다른 환경으로 이관**에서 설정 JSON을 복사하고 대상 Admin에서 새 키로 가져옵니다. 대상에 동일한 기능 키와 설정 항목을 먼저 등록하세요. 설명·대상 규칙·설정값에 민감한 정보가 없는지 검토하세요. 대상에는 초안만 생성됩니다. 일정·레이어·표본 계획·경보 기준·QA 배정·결과는 복사되지 않습니다.

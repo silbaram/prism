@@ -342,3 +342,26 @@ CREATE TABLE IF NOT EXISTS analysis_observations (
     INDEX idx_analysis_maturity (finalized_at, matures_at, id),
     INDEX idx_analysis_samples (experiment_id, id)
 );
+
+CREATE TABLE IF NOT EXISTS experiment_approval (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    experiment_id BIGINT NOT NULL,
+    experiment_key VARCHAR(255) NOT NULL,
+    edit_version BIGINT NOT NULL,
+    action VARCHAR(20) NOT NULL,
+    allocation INT NULL,
+    variant_id BIGINT NULL,
+    release_version BIGINT NULL,
+    reason VARCHAR(500) NULL,
+    evidence LONGTEXT NULL,
+    summary TEXT NOT NULL,
+    requested_by VARCHAR(100) NOT NULL,
+    requested_at DATETIME(6) NOT NULL,
+    state VARCHAR(20) NOT NULL,
+    decided_by VARCHAR(100) NULL,
+    comment VARCHAR(500) NULL,
+    decided_at DATETIME(6) NULL,
+    version BIGINT NOT NULL,
+    INDEX idx_approval_queue (state, id),
+    INDEX idx_experiment_approval (experiment_id, state)
+);

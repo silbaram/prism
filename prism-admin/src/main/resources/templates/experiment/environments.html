@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#environments})}">
+<section id="environments" class="prism-form-page">
+    <header class="prism-page-head">
+        <div><h2>환경과 실험 이관</h2>
+            <p th:text="${'현재 환경 · ' + stage.label + ' / 각 환경은 별도 데이터베이스와 API 키를 사용합니다.'}"></p>
+        </div>
+        <nav class="prism-action-group"><a th:each="target : ${destinations}" class="btn btn-outline-primary"
+            th:href="${target.value}" target="_blank" rel="noopener noreferrer" th:text="${target.key.label + ' 열기'}"></a></nav>
+    </header>
+    <section class="prism-panel mb-4">
+        <header class="prism-panel-head"><h3>설정 내보내기</h3></header>
+        <div class="prism-panel-body">
+            <p th:if="${blueprint == null}">실험 상세에서 ‘다른 환경으로 이관’을 선택하세요.</p>
+            <th:block th:if="${blueprint != null}">
+                <p>대상 규칙과 변형 값에 민감한 정보가 없는지 확인하고 아래 설정을 복사하세요.</p>
+                <textarea class="form-control font-monospace" rows="9" readonly aria-label="이관할 실험 설정" th:text="${blueprint}"></textarea>
+            </th:block>
+        </div>
+    </section>
+    <section class="prism-panel">
+        <header class="prism-panel-head"><h3>현재 환경으로 가져오기</h3></header>
+        <form class="prism-panel-body" method="post" th:action="@{/admin/environments/import}">
+            <p>기능 키와 항목은 이 환경에 먼저 등록하세요. 새 초안으로만 저장합니다. 일정·레이어·분석 계획·감시 기준·QA 배정과 이전 결과는 가져오지 않습니다.</p>
+            <label class="form-label w-100">새 실험 키<input class="form-control" name="key" required maxlength="255"></label>
+            <label class="form-label w-100">복사한 실험 설정 JSON<textarea class="form-control font-monospace" name="blueprint" required rows="8" maxlength="262144"></textarea></label>
+            <button class="btn btn-primary" type="submit">초안 저장 후 점검</button>
+        </form>
+    </section>
+</section>
+</html>

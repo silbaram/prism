@@ -1,0 +1,139 @@
+package io.github.silbaram.prism.admin
+
+import io.github.silbaram.prism.admin.service.*
+import io.github.silbaram.prism.admin.service.dto.*
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.core.env.Environment
+import java.net.CookieManager
+import java.net.URI
+import java.net.URLEncoder
+import java.net.http.*
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
+    "prism.admin.environment=production", "prism.admin.username=writer", "prism.schedule.enabled=false",
+    "prism.admin.password-hash=\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS",
+    "prism.admin.approver-username=reviewer",
+    "prism.admin.approver-password-hash=\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS",
+    "spring.datasource.url=jdbc:h2:mem:approval;MODE=MySQL;DB_CLOSE_DELAY=-1",
+    "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
+    "spring.jpa.hibernate.ddl-auto=create-drop", "spring.sql.init.mode=never"
+])
+class ProductionApprovalIntegrationTest {
+    @Autowired lateinit var service: ExperimentService
+    @Autowired lateinit var features: FeatureDefinitionService
+    @Autowired lateinit var experiments: ExperimentRepository
+    @Autowired lateinit var requests: ExperimentApprovalRepository
+    @Autowired lateinit var impressions: ImpressionLogRepository
+    @Autowired lateinit var conversions: ConversionLogRepository
+    @Autowired lateinit var environment: Environment
+
+    private fun uri(path: String) = URI.create("http://localhost:${environment.getProperty("local.server.port")}$path")
+    private fun get(client: HttpClient, path: String): String {
+        val response = client.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, response.statusCode(), response.body().take(300))
+        return response.body()
+    }
+
+    private fun submit(client: HttpClient, path: String, fields: Map<String, String>, status: Int = 302) {
+        val page = get(client, if (path == "/login") path else "/admin/approvals")
+        val token = Regex("""name="_csrf"[^>]*value="([^"]+)"""").find(page)!!.groupValues[1]
+        val data = (fields + ("_csrf" to token)).entries.joinToString("&") { (k, v) ->
+            URLEncoder.encode(k, Charsets.UTF_8) + "=" + URLEncoder.encode(v, Charsets.UTF_8)
+        }
+        val response = client.send(HttpRequest.newBuilder(uri(path)).header("Content-Type", "application/x-www-form-urlencoded")
+            .POST(HttpRequest.BodyPublishers.ofString(data)).build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(status, response.statusCode(), "$path ${response.body().take(300)}")
+    }
+
+    @Test fun `production separates authors reviewers and stale decisions across the experiment lifecycle`() {
+        val api = "/admin/experiments"
+        HttpClient.newBuilder().cookieHandler(CookieManager()).build().use { writer ->
+            HttpClient.newBuilder().cookieHandler(CookieManager()).build().use { reviewer ->
+                for ((client, user) in listOf(writer to "writer", reviewer to "reviewer")) {
+                    submit(client, "/login", mapOf("username" to user, "password" to "prism-test-password"))
+                }
+                features.register("checkout.price", "price", """{"mode":{"default":"simple"}}""")
+                val exp = service.createExperiment(ExperimentCreateDto("review", "", "purchase",
+                    listOf(VariantDto("A", 50), VariantDto("B", 50, """{"mode":"detail"}""")),
+                    trafficAllocation = 30, featureKey = "checkout.price"))
+                val id = exp.id!!
+                val path = "$api/$id"
+                fun current() = service.getExperimentById(id)
+                fun version() = mapOf("editVersion" to current().editVersion.toString())
+                fun pending() = requests.findByStateOrderByIdAsc(ApprovalState.PENDING).single()
+                fun decide() = "/admin/approvals/${pending().id}/decision"
+                val approve = mapOf("outcome" to "APPROVED")
+                val start = version() + ("reviewed" to "true")
+                assertTrue(get(writer, "$path/preflight").contains("시작 승인 요청"))
+                submit(writer, path, version() + mapOf("key" to exp.key, "status" to "ACTIVE", "goalEventName" to "purchase",
+                    "variants[0].name" to "A", "variants[0].weight" to "50",
+                    "variants[1].name" to "B", "variants[1].weight" to "50"), 400)
+                submit(writer, "$path/start", start)
+                submit(writer, "$path/start", start, 400)
+                assertEquals(ExperimentStatus.DRAFT, current().status)
+                submit(writer, decide(), approve, 403)
+                submit(reviewer, "$path/start", start, 403)
+                submit(reviewer, decide(), mapOf("outcome" to "REJECTED"), 400)
+                submit(reviewer, decide(), mapOf("outcome" to "REJECTED", "comment" to "검토 필요"))
+                assertEquals(ExperimentStatus.DRAFT, current().status)
+                submit(writer, "$path/start", start)
+                val first = decide()
+                submit(reviewer, first, approve)
+                submit(reviewer, first, approve, 409)
+                assertEquals(ExperimentStatus.ACTIVE, current().status)
+                submit(writer, "$path/approval", version() + mapOf("action" to "INCREASE", "allocation" to "60"))
+                submit(reviewer, decide(), approve)
+                assertEquals(60, current().trafficAllocation)
+                submit(writer, "$path/approval", version() + mapOf("action" to "INCREASE", "allocation" to "80"))
+                service.pauseExperiment(id)
+                submit(reviewer, decide(), approve, 409)
+                submit(writer, "/admin/approvals/${pending().id}/cancel", emptyMap())
+                submit(writer, "$path/approval", version() + ("action" to "START"))
+                submit(reviewer, decide(), approve)
+                val now = LocalDateTime.now(ZoneOffset.UTC)
+                for (v in listOf("A", "B")) repeat(20) { i ->
+                    val user = "$v-$i"
+                    val imp = impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = user, variant = v, timestamp = now))
+                    if (i < 10) conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = v, userId = user,
+                        impressionId = imp.id!!, eventName = "purchase", timestamp = now))
+                }
+                service.endExperiment(id, current().editVersion)
+                val choose = version() + mapOf("choice" to exp.variants.last().id.toString(), "releaseVersion" to "0")
+                submit(writer, "$path/release", choose)
+                assertNull(features.definition("checkout.price").liveExperimentId)
+                impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = "late", variant = "B", timestamp = now))
+                submit(reviewer, decide(), approve, 409)
+                assertNull(features.definition("checkout.price").liveExperimentId)
+                submit(writer, "/admin/approvals/${pending().id}/cancel", emptyMap())
+                submit(writer, "$path/release", choose)
+                submit(reviewer, decide(), approve)
+                assertEquals(id, features.definition("checkout.price").liveExperimentId)
+                val page = get(writer, "/admin/environments?experimentId=$id")
+                val json = org.springframework.web.util.HtmlUtils.htmlUnescape(
+                    Regex("""<textarea[^>]* readonly[^>]*>([\s\S]*?)</textarea>""").find(page)!!.groupValues[1])
+                val transfer = mapOf("key" to "transferred", "blueprint" to json)
+                submit(reviewer, "/admin/environments/import", transfer, 403)
+                submit(writer, "/admin/environments/import", transfer + ("blueprint" to json.replaceFirst("{", """{"status":"ACTIVE",""")), 400)
+                submit(writer, "/admin/environments/import", transfer)
+                val draft = experiments.findByKey("transferred")!!
+                assertEquals(ExperimentStatus.DRAFT, draft.status)
+                assertEquals(60, draft.trafficAllocation)
+                assertEquals(exp.featureKey, draft.featureKey)
+                assertNull(draft.startsAt)
+                val next = service.createExperiment(ExperimentCreateDto("later", "", "purchase",
+                    listOf(VariantDto("A", 50), VariantDto("B", 50)), startsAt = now.plusDays(1).withNano(0)))
+                submit(writer, "$api/${next.id}/approval", mapOf("editVersion" to next.editVersion.toString(), "action" to "SCHEDULE"))
+                submit(reviewer, decide(), approve)
+                assertEquals(ExperimentStatus.SCHEDULED, service.getExperimentById(next.id!!).status)
+                assertTrue(requests.findAll().all { it.requestedBy == "writer" && (it.state == ApprovalState.CANCELLED || it.decidedBy == "reviewer") })
+            }
+        }
+    }
+}

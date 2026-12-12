@@ -14,7 +14,7 @@
         <div class="prism-sidebar-head">
             <a class="prism-brand" th:href="@{/admin/experiments}">
                 <span class="prism-mark" aria-hidden="true"></span>
-                <span>Prism <small>Admin</small></span>
+                <span>Prism <small>Admin</small> <small th:classappend="${production == true ? 'text-warning' : ''}" th:text="${stage?.label}"></small></span>
             </a>
             <button type="button" class="prism-menu-toggle" aria-controls="prism-navigation" aria-expanded="false"
                     data-admin-menu><span aria-hidden="true">☰</span> 메뉴</button>
@@ -22,6 +22,8 @@
         <nav id="prism-navigation" class="prism-nav" aria-label="관리 메뉴">
             <div class="prism-nav-group">
                 <p>실험</p>
+                <a th:if="${canManageExperiments}" th:href="@{/admin/environments}">환경과 실험 이관</a>
+                <a th:if="${production == true and (canApprove == true or canManageExperiments == true)}" th:href="@{/admin/approvals}">운영 승인</a>
                 <a th:href="@{/admin/experiments}" th:attr="aria-current=${section == 'experiments' ? 'location' : null}">
                     <span class="prism-nav-icon" aria-hidden="true">⊞</span> 실험 목록</a>
                 <a th:href="@{/admin/features}" th:attr="aria-current=${section == 'features' ? 'location' : null}">

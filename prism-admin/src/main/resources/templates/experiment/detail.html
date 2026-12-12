@@ -16,6 +16,8 @@
                class="btn btn-outline-primary">실험 시작 전 점검</a>
             <a th:if="${canManageExperiments}" class="btn btn-outline-secondary"
                th:href="@{/admin/experiments/new(copyFrom=${experiment.id})}">복제하여 새 실험</a>
+            <a th:if="${canManageExperiments}" class="btn btn-outline-secondary"
+               th:href="@{/admin/environments(experimentId=${experiment.id})}">다른 환경으로 이관</a>
             <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}"
                class="btn btn-outline-secondary">QA 배정</a>
             <a th:if="${canManageExperiments}" th:href="@{${listContext.keepList('/admin/experiments/' + experiment.id + '/edit')}}"
@@ -26,6 +28,23 @@
         </div>
     </header>
     <p th:if="${experimentNotice != null}" class="alert alert-success" role="status" th:text="${experimentNotice}"></p>
+    <section th:if="${production and canManageExperiments and experiment.status.name() != 'ENDED'}" class="prism-panel prism-panel-body mb-3">
+        <h3 class="h5">운영 변경 승인</h3>
+        <p>시작, 예약, 재개와 트래픽 확대는 다른 담당자의 승인 후 반영됩니다. 일시중지와 종료는 즉시 실행됩니다.</p>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <a th:href="@{/admin/approvals}" class="btn btn-outline-secondary">요청 현황</a>
+            <form method="post" th:action="@{/admin/experiments/{id}/approval(id=${experiment.id})}" class="d-flex align-items-center gap-2">
+                <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
+                <button th:if="${experiment.status.name() == 'DRAFT' and experiment.startsAt != null}" name="action" value="SCHEDULE" class="btn btn-primary">예약 승인 요청</button>
+                <button th:if="${experiment.status.name() == 'PAUSED'}" name="action" value="START" class="btn btn-primary">재개 승인 요청</button>
+                <th:block th:if="${experiment.status.name() == 'ACTIVE' and experiment.trafficAllocation < 100}">
+                    <label for="increase">새 참여 비율 (%)</label>
+                    <input id="increase" type="number" class="form-control w-auto" name="allocation" th:min="${experiment.trafficAllocation + 1}" max="100" required>
+                    <button name="action" value="INCREASE" class="btn btn-primary">확대 승인 요청</button>
+                </th:block>
+            </form>
+        </div>
+    </section>
     <th:block th:if="${releaseFeature != null}">
         <section th:replace="~{experiment/release :: decision(false)}"></section>
     </th:block>
