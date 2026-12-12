@@ -4,7 +4,23 @@ import jakarta.persistence.*
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 
-enum class PrimaryMetric { CONVERSION_RATE, EVENTS_PER_USER }
+enum class PrimaryMetric(val label: String, val retentionDay: Int? = null) {
+    CONVERSION_RATE("전환율"),
+    EVENTS_PER_USER("사용자당 횟수"),
+    NET_REVENUE_PER_USER("7일 사용자당 순매출"),
+    RETENTION_D1("D1 리텐션", 1),
+    RETENTION_D7("D7 리텐션", 7),
+    RETENTION_D30("D30 리텐션", 30);
+
+    val fixedHours: Int? get() = if (this == NET_REVENUE_PER_USER) 168 else retentionDay?.let { (it + 1) * 24 }
+    val continuous: Boolean get() = this == EVENTS_PER_USER || this == NET_REVENUE_PER_USER
+    fun windowStart(first: LocalDateTime): LocalDateTime = retentionDay?.let { first.plusDays(it.toLong()) } ?: first
+    fun unit(currency: String?): String = when (this) {
+        EVENTS_PER_USER -> "회"
+        NET_REVENUE_PER_USER -> requireNotNull(currency)
+        else -> "%"
+    }
+}
 
 @Entity @Table(name = "analysis_plans")
 class AnalysisPlanEntity(
@@ -20,8 +36,12 @@ class AnalysisPlanEntity(
     @Column(name = "baseline_metric", length = 255) val baselineMetric: String? = null,
     @Column(name = "sample_design_json", columnDefinition = "TEXT") val sampleDesignJson: String? = null,
     @Enumerated(EnumType.STRING) @Column(name = "primary_metric", nullable = false, length = 32)
-    val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE
-)
+    val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
+    @Column(name = "revenue_currency", length = 3) val revenueCurrency: String? = null
+) {
+    val displayUnit: String get() = if (primaryMetric.continuous) primaryMetric.unit(revenueCurrency) + "/명" else "%"
+    val differenceUnit: String get() = if (primaryMetric.continuous) displayUnit else "%p"
+}
 
 @Entity @Table(name = "analysis_observations")
 class AnalysisObservationEntity(
@@ -36,7 +56,7 @@ class AnalysisObservationEntity(
     @Column(name = "segments_json", nullable = false, columnDefinition = "TEXT") var segmentsJson: String = "{}",
     @Column(name = "baseline_value") var baselineValue: Double? = null,
     @Column(name = "invalid_reason", length = 64) var invalidReason: String? = null,
-    @Column(name = "goal_count") var goalCount: Long? = null,
+    @Column(name = "outcome_value") var outcomeValue: Long? = null,
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "finalized_at") var finalizedAt: LocalDateTime? = null,
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "finalization_retry_at") var finalizationRetryAt: LocalDateTime? = null,
     @Column(name = "finalization_attempts", nullable = false) var finalizationAttempts: Int = 0

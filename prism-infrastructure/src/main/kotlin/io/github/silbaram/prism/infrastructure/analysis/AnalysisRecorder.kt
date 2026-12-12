@@ -50,14 +50,19 @@ class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val ob
         if (existing == null) entityManager.persist(row)
     }
 
-    fun conversion(conversion: ConversionLogEntity) {
+    fun conversion(conversion: ConversionLogEntity, refundTime: LocalDateTime? = null) {
         val experiment = experiments.findByKey(conversion.experimentKey) ?: return
         if (conversion.eventName != experiment.goalEventName) return
         val observation = observations.lock(identity(experiment.id!!, conversion.userId)) ?: return
         if (observation.finalizedAt != null && conversion.variant == observation.variant) {
             entityManager.refresh(conversion)
-            if (conversion.timestamp >= observation.exposedAt && conversion.timestamp < observation.outcomeEndsAt &&
-                (observation.goalCount == 0L || plans.findById(experiment.id!!).orElseThrow().primaryMetric == PrimaryMetric.EVENTS_PER_USER)) {
+            val metric = plans.findById(experiment.id!!).orElseThrow().primaryMetric
+            if (conversion.timestamp < metric.windowStart(observation.exposedAt) ||
+                conversion.timestamp >= observation.outcomeEndsAt) return
+            if (refundTime != null) {
+                if (metric == PrimaryMetric.NET_REVENUE_PER_USER && refundTime < observation.maturesAt)
+                    observation.invalidReason = "LATE_REFUND_AFTER_FINALIZATION"
+            } else if (observation.outcomeValue == 0L || metric.continuous) {
                 observation.invalidReason = "LATE_CONVERSION_AFTER_FINALIZATION"
             }
         }

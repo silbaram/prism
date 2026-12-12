@@ -139,7 +139,12 @@ class EventIngestionService(
             purchase.currency == money.currency && time >= purchase.timestamp) { "Refund does not match the original order" }
         require(money.amountMinor <= total - purchase.refundedMinor) { "Refund exceeds remaining order value" }
         purchase.refundedMinor += money.amountMinor
-        entityManager.persist(RevenueRefundEntity(event.eventId, requireNotNull(purchase.id), money.amountMinor, time))
+        val refund = RevenueRefundEntity(event.eventId, requireNotNull(purchase.id), money.amountMinor, time)
+        entityManager.persist(refund)
+        // Serialize reversals with finalization. Compare using the database timestamp precision.
+        entityManager.flush()
+        entityManager.refresh(refund)
+        analysis.conversion(purchase, refund.occurredAt)
     }
 
     private fun isStorageFailure(error: RuntimeException) =

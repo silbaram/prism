@@ -1,6 +1,6 @@
 package io.github.silbaram.prism.admin.service
 
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.CountOutcomeGroup
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.MetricOutcomeGroup
 import java.time.LocalDateTime
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -8,7 +8,7 @@ import kotlin.math.*
 
 class AdvancedStatisticsTest {
     @Test fun `count intervals account for all planned comparisons and require estimable variance`() {
-        val control = CountOutcomeGroup("A", 10, 0.0, 0.0, LocalDateTime.of(2026, 1, 1, 0, 0))
+        val control = MetricOutcomeGroup("A", 10, 0.0, 0.0, LocalDateTime.of(2026, 1, 1, 0, 0))
         val treatment = control.copy(variant = "B", mean = 2.0, variance = 4.0)
         val single = countDifferenceInterval(control, treatment, 1)!!
         val multiple = countDifferenceInterval(control, treatment, 2)!!

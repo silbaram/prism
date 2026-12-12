@@ -164,6 +164,16 @@ class MySqlMetricIntegrityTest {
                     assertEquals(0L, qaExposures.count())
                     val pages = context.getBean(PageViewRepository::class.java)
                     val pageExposure = impressions.save(ImpressionLogEntity(experimentKey = "native-pages", variant = "A", userId = "Visitor"))
+                    val purchase = conversions.save(ConversionLogEntity(experimentKey = "native-pages", variant = "A",
+                        userId = "Visitor", eventName = "checkout-paid", impressionId = pageExposure.id!!,
+                        amountMinor = 3210, currency = "USD", timestamp = pageExposure.timestamp.plusMinutes(1)))
+                    val sales = conversions.windowSales("native-pages", "Visitor", "A", "checkout-paid",
+                        pageExposure.timestamp, pageExposure.timestamp.plusHours(1), "USD")
+                    assertEquals(3210L, sales.gross!!.longValueExact())
+                    assertEquals(1L, sales.priced)
+                    assertNull(conversions.windowRefunds("native-pages", "Visitor", "A", "checkout-paid",
+                        pageExposure.timestamp, pageExposure.timestamp.plusHours(1), pageExposure.timestamp.plusHours(2)))
+                    conversions.delete(purchase)
                     val pageTime = LocalDateTime.parse("2026-10-02T03:04:05.123456")
                     pages.saveAndFlush(PageViewEntity(impressionId = requireNotNull(pageExposure.id), experimentKey = "native-pages",
                         variant = "A", userId = "Visitor", sessionId = UUID.randomUUID().toString(), occurredAt = pageTime, path = "/cart"))
@@ -491,7 +501,7 @@ class MySqlMetricIntegrityTest {
             assertEquals(1, retried.finalizationAttempts)
             row.finalizationRetryAt = null
             row.finalizationAttempts = 0
-            row.goalCount = 0; row.finalizedAt = row.maturesAt
+            row.outcomeValue = 0; row.finalizedAt = row.maturesAt
             observations.saveAndFlush(row)
             val late = exposure.copy(eventId = UUID.randomUUID().toString(), type = "conversion", analysis = null,
                 timestamp = "2026-09-13T00:00:01.123456Z", eventName = "purchase", exposureEventId = exposure.eventId)
@@ -518,7 +528,7 @@ class MySqlMetricIntegrityTest {
         val precisionRow = observations.findAll().single { it.userId == "precision" }
         val persisted = context.getBean(ImpressionLogRepository::class.java).findByEventId(precise.eventId)!!
         assertEquals(persisted.timestamp, precisionRow.exposedAt)
-        precisionRow.goalCount = 0; precisionRow.finalizedAt = precisionRow.maturesAt
+        precisionRow.outcomeValue = 0; precisionRow.finalizedAt = precisionRow.maturesAt
         observations.saveAndFlush(precisionRow)
         assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(precise.copy(eventId = UUID.randomUUID().toString()))).results.single().status)
         assertNull(observations.findById(precisionRow.id).orElseThrow().invalidReason)
@@ -534,11 +544,11 @@ class MySqlMetricIntegrityTest {
             val event = precise.copy(eventId = UUID.randomUUID().toString(), userId = "count-$index", variant = "B")
             assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(event)).results.single().status)
             val sample = observations.findAll().single { it.userId == event.userId }
-            sample.goalCount = count
+            sample.outcomeValue = count
             sample.finalizedAt = sample.maturesAt
             observations.saveAndFlush(sample)
         }
-        val countGroup = observations.countOutcomes(experiment.id!!).single { it.variant == "B" }
+        val countGroup = observations.metricOutcomes(experiment.id!!).single { it.variant == "B" }
         assertEquals(3L, countGroup.users)
         assertEquals(2.0 / 3, countGroup.mean, 1e-10)
         assertEquals(4.0 / 3, countGroup.variance!!, 1e-10)

@@ -326,8 +326,8 @@ class AdminExperimentController(
     @PostMapping("/{id}/explanation")
     fun explainResults(@PathVariable id: Long, request: HttpServletRequest, redirect: RedirectAttributes): String {
         val experiment = experimentService.getExperimentById(id)
-        if (plans.primaryMetric(id) == PrimaryMetric.EVENTS_PER_USER)
-            return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#count-results"
+        if (plans.primaryMetric(id) != PrimaryMetric.CONVERSION_RATE)
+            return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#metric-results"
         val stats = analyticsService.getExperimentStats(experiment.key)
         redirect.addFlashAttribute("explanation", resultExplanation.explain(stats, sampleProgress.get(id),
             experiment.guardrailEventNames.isNotEmpty()))
@@ -363,8 +363,8 @@ class AdminExperimentController(
 
         model.addAttribute("experiment", experiment)
         model.addAttribute("stats", stats)
-        if (plans.primaryMetric(id) == PrimaryMetric.EVENTS_PER_USER)
-            model.addAttribute("countReport", analysis.report(id))
+        if (plans.primaryMetric(id) != PrimaryMetric.CONVERSION_RATE)
+            model.addAttribute("metricReport", analysis.report(id))
         else model.addAttribute("sampleProgress", sampleProgress.get(id))
         model.addAttribute("changes", experimentService.getChangeHistory(id))
         if (experiment.status == ExperimentStatus.ENDED) {

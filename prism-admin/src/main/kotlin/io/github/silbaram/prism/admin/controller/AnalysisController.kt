@@ -25,7 +25,8 @@ data class AnalysisPlanForm(
     val powerPercent: Int = 80,
     val dailyUsers: Long? = null,
     val minimumDays: Int = 7,
-    val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE
+    val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
+    val revenueCurrency: String = ""
 ) {
     fun sampleInput() = SampleDesignInput(hypothesis, baselinePercent, effectPoints, powerPercent, dailyUsers, minimumDays)
 }
@@ -74,7 +75,8 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
         require(entries.map { it.first }.distinct().size == entries.size) { "세그먼트 키는 중복할 수 없습니다." }
         plans.create(id, AnalysisPlanInput(form.controlVariant, form.outcomeHours, form.latenessHours, entries.toMap(),
             form.cupedEnabled, parseCutoff(form.baselineCutoff), form.baselineMetric.takeIf(String::isNotBlank),
-            form.sampleInput().takeIf { form.sampleDesignEnabled }, form.primaryMetric))
+            form.sampleInput().takeIf { form.sampleDesignEnabled }, form.primaryMetric,
+            form.revenueCurrency.trim().uppercase().takeIf { it.isNotEmpty() }))
         return "redirect:/admin/experiments/$id/analysis"
     }
 }

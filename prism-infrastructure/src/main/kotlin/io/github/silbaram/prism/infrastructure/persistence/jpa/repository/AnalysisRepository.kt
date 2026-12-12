@@ -16,8 +16,8 @@ interface AnalysisSample {
     val segmentsJson: String
 }
 
-data class CountOutcomeGroup(val variant: String, val users: Long, val mean: Double, val variance: Double?,
-                             val lastExposure: LocalDateTime)
+data class MetricOutcomeGroup(val variant: String, val users: Long, val mean: Double, val variance: Double?,
+                             val lastExposure: LocalDateTime, val positiveUsers: Long = 0L)
 
 interface SampleCohort {
     val variant: String
@@ -41,30 +41,31 @@ interface AnalysisObservationRepository : JpaRepository<AnalysisObservationEntit
     @Query("""
         SELECT o.variant AS variant, COUNT(o) AS enrolled, MIN(o.exposedAt) AS firstExposure,
                MAX(o.exposedAt) AS lastExposure,
-               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.goalCount IS NOT NULL THEN 1 ELSE 0 END) AS completed,
-               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.goalCount > 0 THEN 1 ELSE 0 END) AS conversions,
+               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.outcomeValue IS NOT NULL THEN 1 ELSE 0 END) AS completed,
+               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.outcomeValue > 0 THEN 1 ELSE 0 END) AS conversions,
                SUM(CASE WHEN o.finalizedAt IS NULL THEN 1 ELSE 0 END) AS pending,
-               SUM(CASE WHEN o.invalidReason IS NOT NULL OR (o.finalizedAt IS NOT NULL AND o.goalCount IS NULL) THEN 1 ELSE 0 END) AS invalid
+               SUM(CASE WHEN o.invalidReason IS NOT NULL OR (o.finalizedAt IS NOT NULL AND o.outcomeValue IS NULL) THEN 1 ELSE 0 END) AS invalid
         FROM AnalysisObservationEntity o WHERE o.experimentId = :experimentId GROUP BY o.variant
     """)
     fun sampleCohorts(experimentId: Long): List<SampleCohort>
 
     @Query("""SELECT o.experimentId, o.variant,
-               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.goalCount IS NOT NULL THEN 1 ELSE 0 END),
+               SUM(CASE WHEN o.invalidReason IS NULL AND o.finalizedAt IS NOT NULL AND o.outcomeValue IS NOT NULL THEN 1 ELSE 0 END),
                SUM(CASE WHEN o.finalizedAt IS NULL THEN 1 ELSE 0 END),
                SUM(CASE WHEN o.invalidReason IS NOT NULL THEN 1 ELSE 0 END)
         FROM AnalysisObservationEntity o WHERE o.experimentId IN :ids GROUP BY o.experimentId, o.variant""")
     fun progressFor(ids: Collection<Long>): List<Array<Any>>
 
-    @Query("""SELECT new io.github.silbaram.prism.infrastructure.persistence.jpa.repository.CountOutcomeGroup(
-            o.variant, COUNT(o), AVG(cast(o.goalCount as double)), VAR_SAMP(o.goalCount), MAX(o.exposedAt))
+    @Query("""SELECT new io.github.silbaram.prism.infrastructure.persistence.jpa.repository.MetricOutcomeGroup(
+            o.variant, COUNT(o), AVG(cast(o.outcomeValue as double)), VAR_SAMP(o.outcomeValue), MAX(o.exposedAt),
+            SUM(CASE WHEN o.outcomeValue > 0 THEN 1L ELSE 0L END))
         FROM AnalysisObservationEntity o WHERE o.experimentId = :id AND o.finalizedAt IS NOT NULL
-            AND o.goalCount IS NOT NULL AND o.invalidReason IS NULL GROUP BY o.variant""")
-    fun countOutcomes(id: Long): List<CountOutcomeGroup>
+            AND o.outcomeValue IS NOT NULL AND o.invalidReason IS NULL GROUP BY o.variant""")
+    fun metricOutcomes(id: Long): List<MetricOutcomeGroup>
     fun countByExperimentIdAndFinalizedAtIsNull(experimentId: Long): Long
     fun countByExperimentIdAndFinalizedAtIsNotNull(experimentId: Long): Long
     fun countByExperimentIdAndInvalidReasonIsNotNull(experimentId: Long): Long
-    @Query("SELECT o.id AS id, o.variant AS variant, (o.goalCount > 0) AS converted, o.baselineValue AS baselineValue, o.segmentsJson AS segmentsJson " +
+    @Query("SELECT o.id AS id, o.variant AS variant, (o.outcomeValue > 0) AS converted, o.baselineValue AS baselineValue, o.segmentsJson AS segmentsJson " +
         "FROM AnalysisObservationEntity o WHERE o.experimentId = :experimentId AND o.finalizedAt IS NOT NULL AND o.id > :after ORDER BY o.id")
     fun samples(experimentId: Long, after: String, pageable: Pageable): List<AnalysisSample>
 }

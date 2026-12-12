@@ -11,7 +11,8 @@ import io.github.silbaram.prism.admin.exception.requireValidInput as require
 
 data class AnalysisPlanInput(val controlVariant: String, val outcomeHours: Int = 24, val latenessHours: Int = 24,
     val segments: Map<String, List<String>> = emptyMap(), val cupedEnabled: Boolean = false, val baselineCutoff: LocalDateTime? = null, val baselineMetric: String? = null,
-    val sampleDesign: SampleDesignInput? = null, val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE)
+    val sampleDesign: SampleDesignInput? = null, val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
+    val revenueCurrency: String? = null)
 
 @Service @Transactional
 class AnalysisPlanService(private val population: PopulationService, private val experiments: ExperimentRepository,
@@ -33,13 +34,19 @@ class AnalysisPlanService(private val population: PopulationService, private val
         population.lock()
         val experiment = experiments.findForUpdate(id) ?: throw io.github.silbaram.prism.admin.exception.ExperimentNotFoundException(id)
         validateDraft(experiment, id)
-        require(input.primaryMetric != PrimaryMetric.EVENTS_PER_USER ||
+        val metric = input.primaryMetric
+        val hours = metric.fixedHours ?: input.outcomeHours
+        if (metric == PrimaryMetric.NET_REVENUE_PER_USER) {
+            val currency = input.revenueCurrency?.let { runCatching { java.util.Currency.getInstance(it) }.getOrNull() }
+            require(currency != null && currency.defaultFractionDigits >= 0) { "주문에 기록할 통화 코드를 확인하세요." }
+        } else require(input.revenueCurrency == null) { "통화는 순매출 지표에만 사용합니다." }
+        require(metric == PrimaryMetric.CONVERSION_RATE ||
             (input.sampleDesign == null && !input.cupedEnabled && input.segments.isEmpty())) {
-            "횟수 지표는 전체 노출 사용자 기준으로 비교합니다. 전환율 전용 분석 옵션을 해제하세요."
+            "전환율 전용 분석 옵션은 전환율 주 지표에서만 사용할 수 있습니다."
         }
         val groups = experiment.variants.filter { it.weight > 0 }
         require(groups.size in 2..8 && groups.any { it.name == input.controlVariant }) { "양수 가중치 변형 2–8개와 유효한 대조군이 필요합니다." }
-        require(input.outcomeHours in 1..720 && input.latenessHours in 0..168) { "관측 기간은 1–720시간, 지연 허용은 0–168시간입니다." }
+        require((metric.fixedHours != null || hours in 1..720) && input.latenessHours in 0..168) { "관측 기간은 1–720시간, 지연 허용은 0–168시간입니다." }
         require(input.segments.size <= 5 && input.segments.all { (key, values) ->
             key.matches(Regex("[A-Za-z][A-Za-z0-9_]{0,63}")) && values.size in 1..20 && values.distinct().size == values.size &&
                 values.all { it.isNotBlank() && it.length <= 64 && it == it.trim() }
@@ -50,12 +57,12 @@ class AnalysisPlanService(private val population: PopulationService, private val
         input.baselineCutoff?.let { require(it <= now && it.toInstant(ZoneOffset.UTC).epochSecond >= 1 && it.nano % 1000 == 0) { "사전 데이터 마감 시각은 1970-01-01T00:00:01 UTC 이후부터 현재까지이며 소수점은 최대 6자리입니다." } }
         val design = input.sampleDesign?.let { calculateSampleDesign(it, groups.map { group -> group.name to group.weight },
             input.controlVariant, input.outcomeHours, input.latenessHours) }
-        val plan = plans.saveAndFlush(AnalysisPlanEntity(id, input.controlVariant, input.outcomeHours, input.latenessHours,
-            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString), input.primaryMetric))
+        val plan = plans.saveAndFlush(AnalysisPlanEntity(id, input.controlVariant, hours, input.latenessHours,
+            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString), metric, input.revenueCurrency))
         // Lock the statistical design immediately; start/pause and traffic expansion remain available.
         experiment.configurationLocked = true
         changes.save(ExperimentChangeEntity(experimentId = id, experimentKey = experiment.key, action = "ANALYSIS_PLAN",
-            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("primaryMetric" to input.primaryMetric, "controlVariant" to input.controlVariant, "outcomeHours" to input.outcomeHours,
+            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("primaryMetric" to input.primaryMetric, "controlVariant" to input.controlVariant, "outcomeHours" to hours, "revenueCurrency" to input.revenueCurrency,
                 "latenessHours" to input.latenessHours, "segments" to input.segments, "cupedEnabled" to input.cupedEnabled,
                 "baselineCutoff" to input.baselineCutoff?.toString(), "baselineMetric" to input.baselineMetric, "sampleDesign" to design)),
             actor = SecurityContextHolder.getContext().authentication?.name ?: "system"))

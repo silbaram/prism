@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.admin.service
 
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.CountOutcomeGroup
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.MetricOutcomeGroup
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.AnalysisPlanEntity
 import org.apache.commons.math3.distribution.TDistribution
 import org.apache.commons.math3.distribution.BetaDistribution
 import org.apache.commons.math3.random.Well19937c
@@ -101,10 +102,23 @@ internal fun cupedEffect(control: AnalysisMoments, treatment: AnalysisMoments): 
         if (rawVariance > 0) 1 - adjustedVariance / rawVariance else null)
 }
 
-/** Fixed-horizon Welch interval for the difference in mean event counts per exposed user.
+internal fun MetricOutcomeGroup.displayValues(plan: AnalysisPlanEntity): MetricOutcomeGroup {
+    if (plan.primaryMetric.retentionDay != null) return copy(mean = positiveUsers * 100.0 / users)
+    val currency = plan.revenueCurrency ?: return this
+    val divisor = 10.0.pow(java.util.Currency.getInstance(currency).defaultFractionDigits)
+    return copy(mean = mean / divisor, variance = variance?.div(divisor * divisor))
+}
+
+internal fun retentionDifference(control: MetricOutcomeGroup, treatment: MetricOutcomeGroup, arms: Int): AnalysisInterval {
+    val a = sequentialInterval(control.positiveUsers, control.users, arms)
+    val b = sequentialInterval(treatment.positiveUsers, treatment.users, arms)
+    return AnalysisInterval(100 * (b.lower - a.upper), 100 * (b.upper - a.lower))
+}
+
+/** Fixed-horizon Welch interval for the difference in mean outcomes per exposed user.
  * Bonferroni allocates the 5% error budget across the planned comparisons with the control.
  */
-internal fun countDifferenceInterval(control: CountOutcomeGroup, treatment: CountOutcomeGroup,
+internal fun countDifferenceInterval(control: MetricOutcomeGroup, treatment: MetricOutcomeGroup,
                                      comparisons: Int): AnalysisInterval? {
     return welchDifference(control.users, control.mean, control.variance, treatment.users, treatment.mean,
         treatment.variance, comparisons)

@@ -85,8 +85,8 @@ internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?):
     val arm = requireNotNull(candidate)
     val reference = review.rows.single { it.variant == review.control }
     val difference = requireNotNull(arm.difference)
-    val metric = if (review.countMetric) "사용자당 목표 이벤트 횟수" else "목표 전환율"
-    val unit = if (review.countMetric) "회" else "%p"
+    val metric = review.metric.label
+    val unit = review.differenceUnit
     val observations = buildList {
         add("대조군 ${reference.variant} ${reference.users}명 · 비교군 ${arm.variant} ${arm.users}명 · " +
             "$metric 차이(비교군 − 대조군) ${String.format(Locale.ROOT, "%+.2f", difference)}$unit")

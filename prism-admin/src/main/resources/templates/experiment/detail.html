@@ -64,7 +64,7 @@
         <a th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">고급 분석</a>
         <a th:href="@{/admin/experiments/{id}/business(id=${experiment.id})}">매출과 리텐션</a>
         <a th:if="${canManageExperiments and experiment.status.name() == 'ENDED'}" href="#next-experiment">후속 실험</a>
-        <a th:if="${canManageExperiments and countReport == null}" href="#experiment-explanation">결과 해설</a>
+        <a th:if="${canManageExperiments and metricReport == null}" href="#experiment-explanation">결과 해설</a>
         <a th:if="${!experiment.guardrailEventNames.empty}" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 감시</a>
         <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계 보기</a>
         <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">SDK 적용 가이드</a>
@@ -82,8 +82,8 @@
 
     <div class="prism-detail-grid">
         <div>
-            <th:block th:if="${countReport != null}">
-                <section th:replace="~{experiment/count-results :: results(${countReport}, ${experiment.goalEventName})}"></section>
+            <th:block th:if="${metricReport != null}">
+                <section th:replace="~{experiment/metric-results :: results(${metricReport}, ${experiment.goalEventName})}"></section>
             </th:block>
             <section class="prism-panel">
                 <header class="prism-panel-head"><h3>변형별 전환 성과</h3></header>
@@ -129,7 +129,7 @@
                     </table>
                 </div>
             </section>
-            <section th:if="${canManageExperiments and countReport == null}" th:insert="~{experiment/result-explanation :: panel}"
+            <section th:if="${canManageExperiments and metricReport == null}" th:insert="~{experiment/result-explanation :: panel}"
                      class="prism-panel prism-explanation" id="experiment-explanation" aria-labelledby="result-explanation-title" tabindex="-1"></section>
             <section th:if="${canManageExperiments and experiment.status.name() == 'ENDED'}" class="prism-panel"
                      id="next-experiment" aria-labelledby="follow-up-title" tabindex="-1">
@@ -157,7 +157,7 @@
                     </th:block>
                 </div>
             </section>
-            <section th:if="${countReport == null}" class="prism-panel" aria-labelledby="experiment-test">
+            <section th:if="${metricReport == null}" class="prism-panel" aria-labelledby="experiment-test">
                 <header class="prism-panel-head"><h3 id="experiment-test" tabindex="-1">실험 검정</h3></header>
                 <div class="prism-panel-body">
                     <div class="alert alert-success" th:if="${stats.srm.status.name() == 'PASS'}">
@@ -236,6 +236,6 @@
             </details>
         </div>
     </section>
-    <script th:if="${canManageExperiments and countReport == null}" th:src="@{/js/result-explanation.js}" defer></script>
+    <script th:if="${canManageExperiments and metricReport == null}" th:src="@{/js/result-explanation.js}" defer></script>
 </div>
 </html>

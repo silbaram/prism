@@ -54,7 +54,7 @@ class AdvancedAnalysisIntegrationTest {
         val repository = io.mockk.mockk<ExperimentRepository>()
         io.mockk.every { repository.findById(any()) } answers { experiments.findById(firstArg()) }
         io.mockk.every { repository.findById(id) } throws IllegalStateException("Experiment lookup unavailable")
-        return AnalysisFinalizer(observations, repository, conversions, transactionManager, true)
+        return AnalysisFinalizer(observations, repository, conversions, plans, transactionManager, true)
     }
 
     @BeforeEach fun reset() {
@@ -100,15 +100,15 @@ class AdvancedAnalysisIntegrationTest {
             assertEquals(20L, waiting.pending)
             assertTrue(waiting.eligible.isEmpty())
         }
-        assertNull(analytics.report(id).countResults.last().interval)
+        assertNull(analytics.report(id).metricResults.last().interval)
         assertEquals(20, finalizer.finalizeDue(LocalDateTime.ofInstant(start.plusSeconds(7200), ZoneOffset.UTC)))
-        if (!endBeforeMaturity) assertNull(analytics.report(id).countResults.last().interval)
+        if (!endBeforeMaturity) assertNull(analytics.report(id).metricResults.last().interval)
         val reviewed = reviews.review(ended ?: end())
         assertTrue("B" in reviewed.eligible, reviewed.toString())
         assertEquals(1.0, reviewed.rows.single { it.variant == "B" }.difference)
         val report = analytics.report(id)
-        val control = report.countResults.single { it.variant == "A" }
-        val treatment = report.countResults.single { it.variant == "B" }
+        val control = report.metricResults.single { it.variant == "A" }
+        val treatment = report.metricResults.single { it.variant == "B" }
         assertEquals(10L, control.users)
         assertEquals(0.0, control.mean)
         assertEquals(10L, treatment.users)
@@ -131,7 +131,102 @@ class AdvancedAnalysisIntegrationTest {
         val late = analytics.report(id)
         assertEquals(1L, late.invalidUsers)
         assertFalse(late.available)
-        assertNull(late.countResults.last().interval)
+        assertNull(late.metricResults.last().interval)
+    }
+
+    private fun cohort(start: Instant) = List(20) { i ->
+        ClientEvent(UUID.randomUUID().toString(), "exposure", "cohort-$i", "advanced",
+            if (i < 10) "A" else "B", start.toString(), "a".repeat(64))
+    }
+
+    private fun goal(user: ClientEvent, seconds: Long, money: Revenue? = null) =
+        user.copy(eventId = UUID.randomUUID().toString(), type = "conversion", exposureEventId = user.eventId,
+            eventName = "purchase", timestamp = Instant.parse(user.timestamp).plusSeconds(seconds).toString(),
+            extensions = if (money == null) emptyMap() else mapOf(Revenue.FIELD to money.metadata()))
+
+    private fun ingest(events: List<ClientEvent>) {
+        val results = ingestion.ingest(events).results
+        assertTrue(results.all { it.status == EventStatus.ACCEPTED }, results.toString())
+    }
+
+    @ParameterizedTest @ValueSource(ints = [1, 7, 30])
+    fun `retention uses a single day after first exposure and ignores repeats and out of window events`(day: Int) {
+        val id = create().id!!
+        val metric = PrimaryMetric.valueOf("RETENTION_D$day")
+        val plan = planService.create(id, AnalysisPlanInput("A", 1, 0, primaryMetric = metric))
+        assertEquals((day + 1) * 24, plan.outcomeHours)
+        experimentService.startExperiment(id)
+        val start = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+        val users = cohort(start)
+        val from = day * 86400L
+        val until = from + 86400L
+        val returned = users.take(3) + users.takeLast(7)
+        ingest(users + returned.flatMap { listOf(goal(it, from), goal(it, until - 1)) } +
+            goal(users[5], from - 1) + goal(users[5], until))
+        val ended = experimentService.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        val close = LocalDateTime.ofInstant(start.plusSeconds(until), ZoneOffset.UTC)
+        assertEquals(0, finalizer.finalizeDue(close.minusSeconds(1)))
+        assertEquals(20, finalizer.finalizeDue(close))
+        val reviewed = reviews.review(ended)
+        assertEquals(40.0, reviewed.rows.last().difference)
+        assertTrue("B" in reviewed.eligible, reviewed.toString())
+        val report = analytics.report(id)
+        assertEquals(70.0, report.metricResults.last().mean)
+        assertNotNull(report.metricResults.last().interval)
+        ingest(listOf(goal(users[5], from - 10), goal(users.last(), from + 10)))
+        assertEquals(0, analytics.report(id).invalidUsers)
+        ingest(listOf(goal(users[5], from + 10)))
+        assertEquals(1, analytics.report(id).invalidUsers)
+        assertTrue(reviews.review(ended).eligible.isEmpty())
+    }
+
+    @Test fun `revenue compares net amounts per exposed user and freezes refund cutoff`() {
+        val id = create().id!!
+        val input = AnalysisPlanInput("A", 1, 1, primaryMetric = PrimaryMetric.NET_REVENUE_PER_USER)
+        assertThrows(IllegalArgumentException::class.java) { planService.create(id, input) }
+        assertThrows(IllegalArgumentException::class.java) { planService.create(id, input.copy(revenueCurrency = "BAD")) }
+        val plan = planService.create(id, input.copy(revenueCurrency = "USD"))
+        assertEquals(168, plan.outcomeHours)
+        experimentService.startExperiment(id)
+        val start = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+        val users = cohort(start)
+        val order = goal(users.last(), 1, Revenue(3200, "USD"))
+        val deadline = 169L * 3600
+        fun refund(at: Long) = goal(users.last(), at, Revenue(500, "USD", order.eventId))
+        ingest(users + order + refund(deadline - 1) + refund(deadline) + goal(users.first(), 168L * 3600, Revenue(1000, "USD")))
+        val ended = experimentService.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        assertEquals(20, finalizer.finalizeDue(LocalDateTime.ofInstant(start.plusSeconds(deadline), ZoneOffset.UTC)))
+        val review = reviews.review(ended)
+        assertEquals(2.70, review.rows.last().difference!!, 1e-8)
+        assertEquals("USD", review.differenceUnit)
+        assertTrue("B" in review.eligible, review.toString())
+        assertEquals(2.70, analytics.report(id).metricResults.last().mean!!, 1e-8)
+        assertNotNull(analytics.report(id).metricResults.last().interval)
+        withAdmin { http, url ->
+            for (suffix in listOf("", "/analysis")) {
+                val response = http.send(HttpRequest.newBuilder(URI.create("$url/admin/experiments/$id$suffix")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString())
+                assertEquals(200, response.statusCode(), response.body())
+                assertTrue("USD/명" in response.body() && "2.700" in response.body())
+            }
+        }
+        ingest(listOf(refund(deadline + 1)))
+        assertEquals(0, analytics.report(id).invalidUsers)
+        ingest(listOf(refund(deadline - 100)))
+        assertEquals(1, analytics.report(id).invalidUsers)
+        assertTrue(reviews.review(ended).eligible.isEmpty())
+    }
+
+    @Test fun `missing and mixed order amounts block revenue decisions`() {
+        val id = create().id!!
+        planService.create(id, AnalysisPlanInput("A", primaryMetric = PrimaryMetric.NET_REVENUE_PER_USER, revenueCurrency = "KRW"))
+        experimentService.startExperiment(id)
+        val users = cohort(Instant.now())
+        ingest(users + goal(users[0], 1) + goal(users.last(), 2, Revenue(500, "USD")))
+        val ended = experimentService.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        assertEquals(20, finalizer.finalizeDue(LocalDateTime.now(ZoneOffset.UTC).plusDays(9)))
+        assertEquals(2, analytics.report(id).invalidUsers)
+        assertTrue(reviews.review(ended).eligible.isEmpty())
     }
 
     @Test fun `a stale batch cutoff never schedules failed rows for retry in the past`() {
@@ -175,7 +270,7 @@ class AdvancedAnalysisIntegrationTest {
         assertEquals(1, unavailable.finalizeDue(now)) // Backoff makes room for the 501st, healthy row.
         val failed = observations.findAll().single { it.userId == "broken-0" }
         assertNull(failed.finalizedAt)
-        assertNull(failed.goalCount)
+        assertNull(failed.outcomeValue)
         assertEquals(1, failed.finalizationAttempts)
         assertEquals(now.plusSeconds(30), failed.finalizationRetryAt)
         assertNotNull(observations.findAll().single { it.userId == "healthy-500" }.finalizedAt)
@@ -184,7 +279,7 @@ class AdvancedAnalysisIntegrationTest {
         assertEquals(0, finalizer.finalizeDue(now.plusSeconds(29)))
         assertEquals(500, finalizer.finalizeDue(now.plusSeconds(30)))
         val repaired = observations.findById(failed.id).orElseThrow()
-        assertEquals(0L, repaired.goalCount)
+        assertEquals(0L, repaired.outcomeValue)
         assertNotNull(repaired.finalizedAt)
         assertNull(repaired.finalizationRetryAt)
         assertEquals(0, repaired.finalizationAttempts)
@@ -246,7 +341,7 @@ class AdvancedAnalysisIntegrationTest {
                 assertEquals(1, first.get(15, TimeUnit.SECONDS) + second.get(15, TimeUnit.SECONDS))
                 val row = observations.findAll().single { it.userId == exposure.userId }
                 assertNotNull(row.finalizedAt)
-                assertTrue(row.goalCount == 1L || row.invalidReason == "LATE_CONVERSION_AFTER_FINALIZATION")
+                assertTrue(row.outcomeValue == 1L || row.invalidReason == "LATE_CONVERSION_AFTER_FINALIZATION")
                 assertEquals(1, conversions.countWindowConversions("advanced", row.userId, "A", "purchase", row.exposedAt, row.outcomeEndsAt))
             }
         } finally { pool.shutdownNow() }
@@ -511,7 +606,7 @@ class AdvancedAnalysisIntegrationTest {
         send(multiple.copy(eventId = UUID.randomUUID().toString(), variant = "B"))
         assertEquals("MULTIPLE_VARIANTS", observations.findAll().single { it.userId == "multiple" }.invalidReason)
         assertEquals(2, finalizer.finalizeDue(LocalDateTime.ofInstant(start.plusSeconds(7200), ZoneOffset.UTC)))
-        assertEquals(0L, observations.findAll().single { it.userId == "reordered" }.goalCount)
+        assertEquals(0L, observations.findAll().single { it.userId == "reordered" }.outcomeValue)
         send(first.copy(eventId = UUID.randomUUID().toString(), type = "conversion", timestamp = start.plusSeconds(3601).toString(),
             eventName = "purchase", exposureEventId = first.eventId, analysis = null))
         assertNull(observations.findAll().single { it.userId == "reordered" }.invalidReason)

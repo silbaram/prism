@@ -24,9 +24,10 @@ data class GuardrailObservation(val variant: String, val users: Long, val expose
 data class ReleaseReview(
     val metric: PrimaryMetric, val control: String, val planned: Boolean, val rows: List<ReleaseArm>,
     val srm: SrmStatus, val pending: Long, val issues: List<String>, val guardrails: List<ReleaseGuardrail>,
-    val comparison: GroupComparison?, val manualOnly: Boolean
+    val comparison: GroupComparison?, val manualOnly: Boolean, val revenueCurrency: String? = null
 ) {
-    val countMetric get() = metric == PrimaryMetric.EVENTS_PER_USER
+    val valueUnit get() = metric.unit(revenueCurrency)
+    val differenceUnit get() = if (metric.continuous) valueUnit else "%p"
     val eligible get() = if (issues.isEmpty()) rows.filter { it.blocked.isEmpty() }.map { it.variant } else emptyList()
 
     fun approve(variant: String, exceptionReason: String?): ReleaseEvidence {
@@ -59,9 +60,11 @@ class ReleaseReviewService(
         val variants = experiment.variants.filter { it.weight > 0 }.map { it.name }
         val control = plan?.controlVariant ?: variants.firstOrNull().orEmpty()
         val metric = plan?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
-        val counts = metric == PrimaryMetric.EVENTS_PER_USER
+        val continuous = metric.continuous
         val cohorts = if (plan == null) emptyMap() else observations.sampleCohorts(id).associateBy { it.variant }
-        val means = if (counts) observations.countOutcomes(id).associateBy { it.variant } else emptyMap()
+        val means = if (continuous) observations.metricOutcomes(id).associate {
+            it.variant to it.displayValues(requireNotNull(plan))
+        } else emptyMap()
         val pending = cohorts.values.sumOf { it.pending }
         val end = changes.firstEndAt(id)?.let { minOf(it, experiment.endsAt ?: it) }
         val issues = mutableListOf<String>()
@@ -85,7 +88,7 @@ class ReleaseReviewService(
         }
         if (rates.any { it.impressions == 0L }) issues.add("모든 참여 변형에 관측을 마친 사용자가 필요합니다.")
         val comparison = when {
-            counts -> null
+            continuous -> null
             plan == null -> stats.comparison
             plan.sampleDesignJson != null -> requireNotNull(progress.get(id)).comparison
             else -> compareConversionRates(rates, stats.srm, ended = true)
@@ -98,19 +101,19 @@ class ReleaseReviewService(
         val monitored = rules.findByExperimentIdOrderByEventName(id).filter { it.enabled }
         val events = monitored.map { it.eventName }
         val guards = GuardrailCounts(if (events.isEmpty()) emptyList() else conversions.guardrailUsers(experiment.key, events))
-        val baseline = if (counts) means[control]?.mean else rates.find { it.variant == control }?.cvr
+        val baseline = if (continuous) means[control]?.mean else rates.find { it.variant == control }?.cvr
         if (baseline == null) issues.add("비교 기준의 측정값이 없습니다.")
         val rows = rates.map { rate ->
             val name = rate.variant
-            val value = if (counts) means[name]?.mean else rate.cvr
+            val value = if (continuous) means[name]?.mean else rate.cvr
             val difference = if (baseline != null && value != null) value - baseline else null
             val lift = if (baseline != null && baseline > 0 && difference != null) difference * 100 / baseline else null
             val blocked = buildList {
-                if (counts && name != control) {
+                if (continuous && name != control) {
                     val reference = means[control]
                     val arm = means[name]
                     if (reference == null || arm == null || countDifferenceInterval(reference, arm, variants.size - 1) == null)
-                        add("횟수 차이의 신뢰구간을 계산할 수 없습니다.")
+                        add("${metric.label} 차이의 신뢰구간을 계산할 수 없습니다.")
                 }
                 for (rule in monitored) {
                     if (rule.controlVariant == name) continue
@@ -126,6 +129,6 @@ class ReleaseReviewService(
                 GuardrailObservation(name, guards.users(rule.eventName, name), guards.exposed(name))
             })
         }
-        return ReleaseReview(metric, control, plan != null, rows, stats.srm.status, pending, issues, guardrails, comparison, manualOnly)
+        return ReleaseReview(metric, control, plan != null, rows, stats.srm.status, pending, issues, guardrails, comparison, manualOnly, plan?.revenueCurrency)
     }
 }

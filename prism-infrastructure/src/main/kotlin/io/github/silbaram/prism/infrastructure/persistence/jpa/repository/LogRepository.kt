@@ -38,6 +38,12 @@ internal const val ATTRIBUTED_CONVERSION = """
 """
 private const val ELIGIBLE_CONVERSION = "c.experimentKey = :experimentKey AND " + ATTRIBUTED_CONVERSION
 
+interface WindowSales {
+    val gross: java.math.BigDecimal?
+    val orders: Long
+    val priced: Long
+}
+
 @Repository
 interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
@@ -97,6 +103,20 @@ interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
     fun findJourneyPatternEvents(experimentKey: String, from: LocalDateTime, until: LocalDateTime, variant: String?,
         afterUserId: String, afterVariant: String, afterTimestamp: LocalDateTime, afterId: Long,
         pageable: Pageable, afterUser: String? = null): List<JourneyPatternEventRow>
+
+    @Query("""SELECT SUM(CAST(c.amountMinor AS bigdecimal)) AS gross, COUNT(c) AS orders,
+                COUNT(CASE WHEN c.currency = :currency AND c.amountMinor IS NOT NULL THEN 1 END) AS priced
+            FROM ConversionLogEntity c WHERE """ + ELIGIBLE_CONVERSION +
+        " AND c.userId = :userId AND c.variant = :variant AND c.eventName = :eventName AND c.timestamp >= :start AND c.timestamp < :end")
+    fun windowSales(experimentKey: String, userId: String, variant: String, eventName: String,
+        start: LocalDateTime, end: LocalDateTime, currency: String): WindowSales
+
+    @Query("""SELECT SUM(CAST(r.amountMinor AS bigdecimal)) FROM RevenueRefundEntity r
+        JOIN ConversionLogEntity c ON c.id = r.purchaseId WHERE """ + ELIGIBLE_CONVERSION +
+        " AND c.userId = :userId AND c.variant = :variant AND c.eventName = :eventName " +
+        " AND c.timestamp >= :start AND c.timestamp < :end AND r.occurredAt < :deadline")
+    fun windowRefunds(experimentKey: String, userId: String, variant: String, eventName: String,
+        start: LocalDateTime, end: LocalDateTime, deadline: LocalDateTime): java.math.BigDecimal?
 
     @Query("SELECT COUNT(c) FROM ConversionLogEntity c WHERE " + ELIGIBLE_CONVERSION +
         " AND c.userId = :userId AND c.variant = :variant AND c.eventName = :eventName AND c.timestamp >= :start AND c.timestamp < :end")
