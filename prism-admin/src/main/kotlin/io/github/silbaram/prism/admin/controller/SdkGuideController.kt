@@ -3,10 +3,12 @@ package io.github.silbaram.prism.admin.controller
 import io.github.silbaram.prism.admin.exception.requireValidInput as require
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
+import io.github.silbaram.prism.admin.service.FrontendSuggestionService
 import io.github.silbaram.prism.admin.service.SdkGuideService
 import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import org.springframework.boot.info.BuildProperties
+import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.*
@@ -14,7 +16,8 @@ import org.springframework.web.bind.annotation.*
 @Controller
 @RequestMapping("/admin/experiments/{id}/integration")
 class SdkGuideController(private val experiments: ExperimentService, private val guide: SdkGuideService,
-                         private val build: BuildProperties, private val features: FeatureDefinitionService) {
+                         private val build: BuildProperties, private val features: FeatureDefinitionService,
+                         private val suggestions: FrontendSuggestionService) {
     @GetMapping
     fun index(@PathVariable id: Long, @RequestParam(required = false) eventName: String?, model: Model): String {
         val experiment = experiments.getExperimentById(id)
@@ -23,11 +26,14 @@ class SdkGuideController(private val experiments: ExperimentService, private val
         model.addAttribute("experiment", experiment)
         model.addAttribute("eventName", selected)
         model.addAttribute("sdkVersion", build.version)
+        model.addAttribute("aiStatus", suggestions.status)
+        model.addAttribute("supportsSuggestions", suggestions.status.ready && suggestions.supports(experiment))
+        val feature = experiment.featureKey
+        val defaults = feature?.let { features.fields(it).mapValues { field -> field.value.defaultValue } }
+        model.addAttribute("briefDefaults", defaults?.let { FeatureSettings.write(it) })
         val examples = selected.takeIf(String::isNotEmpty)?.let { event ->
-            val feature = experiment.featureKey
-            if (feature == null) guide.examples(experiment.key, event)
+            if (feature == null || defaults == null) guide.examples(experiment.key, event)
             else {
-                val defaults = features.fields(feature).mapValues { it.value.defaultValue }
                 model.addAttribute("httpEvaluation", FeatureSettings.write(mapOf(
                     "userId" to "user-123", "featureKey" to feature, "defaults" to defaults
                 )))
@@ -39,5 +45,15 @@ class SdkGuideController(private val experiments: ExperimentService, private val
             model.addAttribute("qaExample", guide.qaExample(experiment.key, experiment.goalEventName))
         }
         return "experiment/integration"
+    }
+
+    @PostMapping("/ui-suggestions")
+    @ResponseBody
+    fun suggest(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam screen: String,
+                @RequestParam(defaultValue = "") intent: String): ResponseEntity<List<String>> {
+        val experiment = experiments.getExperimentById(id)
+        if (experiment.editVersion != editVersion) return ResponseEntity.status(409).build()
+        val result = suggestions.suggest(experiment, screen, intent) ?: return ResponseEntity.status(503).build()
+        return ResponseEntity.ok(result)
     }
 }

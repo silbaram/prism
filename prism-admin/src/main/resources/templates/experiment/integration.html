@@ -1,11 +1,15 @@
 <!DOCTYPE html>
 <html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-<div>
+<th:block th:replace="~{layout/default :: layout(~{::#sdk-guide})}">
+<div id="sdk-guide">
     <div class="d-flex justify-content-between mb-3">
         <h2 th:text="${experiment.key + ' · SDK 적용 가이드'}"></h2>
         <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}(id=${experiment.id})}">실험 상세</a>
     </div>
+    <th:block th:if="${canManageExperiments}">
+        <th:block th:replace="~{experiment/frontend-brief :: brief}"></th:block>
+        <script th:src="@{/js/frontend-brief.js}" defer></script>
+    </th:block>
     <p>Spring Boot 4 · JDK 21 기준입니다. SDK는 애플리케이션에서 공유하고 사용자 ID는 모든 단계에서 동일하게 전달합니다.</p>
     <p th:if="${qaExample != null}" class="alert alert-info">현재 상태에서 <a href="#qa-preview">실험 시작 전 QA</a>를 실행할 수 있습니다.</p>
     <p th:if="${qaExample == null and experiment.status.name() != 'ACTIVE'}" class="alert alert-info">현재 실험은 ACTIVE 상태가 아닙니다. 새로운 노출을 확인하려면 개발 환경에서 실험을 활성화하고 설정이 동기화될 때까지 기다리세요.</p>

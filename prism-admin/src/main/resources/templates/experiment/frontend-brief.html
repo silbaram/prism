@@ -1,0 +1,86 @@
+<details xmlns:th="http://www.thymeleaf.org" th:fragment="brief" id="frontend-brief" class="prism-panel prism-brief mb-3"
+         th:attr="data-experiment=${experiment.key},data-feature=${experiment.featureKey},data-goal=${experiment.goalEventName},data-defaults=${briefDefaults}">
+    <summary>
+        <span class="prism-brief-icon" aria-hidden="true">&lt;/&gt;</span>
+        <span>프론트엔드 AI 구현 요청서
+            <small>공유할 내용을 확인한 후 대상 프로젝트를 연 Codex, Claude Code, Cursor 등에 붙여 넣으세요.</small>
+        </span>
+    </summary>
+    <div class="prism-brief-body">
+        <div class="prism-brief-fields">
+            <div class="prism-brief-context">
+                <div>
+                    <label class="form-label" for="brief-target">대상 화면 또는 컴포넌트</label>
+                    <input id="brief-target" type="text" class="form-control" required maxlength="200" autocomplete="off"
+                           placeholder="예) 주문서 결제 요약">
+                </div>
+                <div>
+                    <label class="form-label" for="brief-framework">프레임워크</label>
+                    <select id="brief-framework" class="form-select">
+                        <option value="">프로젝트에서 확인</option>
+                        <option>React</option>
+                        <option>Next.js</option>
+                        <option>Vue</option>
+                        <option>Nuxt</option>
+                        <option>Angular</option>
+                        <option>Svelte</option>
+                        <option>HTML / JavaScript</option>
+                    </select>
+                </div>
+            </div>
+            <div class="d-flex align-items-center justify-content-between flex-wrap mt-3 mb-2">
+                <label class="form-label mb-0" for="brief-intent">변경 의도 (선택)</label>
+                <button th:if="${!#strings.isEmpty(experiment.description)}" type="button" id="brief-hypothesis"
+                        class="btn btn-link btn-sm p-0" th:attr="data-text=${experiment.description}">실험 가설 가져오기</button>
+            </div>
+            <textarea id="brief-intent" class="form-control" rows="2" maxlength="255" autocomplete="off"
+                      placeholder="예) 결제 금액을 먼저 보여 주면 결제 완료율이 높아질 것이다."></textarea>
+            <div th:if="${supportsSuggestions}" class="prism-brief-assist">
+                <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                    <span class="prism-assist-tag prism-assist-tag-ai" th:text="${aiStatus.providerLabel + ' API'}"></span>
+                    <button type="button" id="brief-suggest" class="btn btn-outline-primary btn-sm" disabled
+                            aria-describedby="brief-sharing"
+                            th:attr="data-url=@{/admin/experiments/{id}/integration/ui-suggestions(id=${experiment.id})},data-version=${experiment.editVersion},data-csrf=${_csrf.token}">변형별 UI 제안받기</button>
+                </div>
+                <p class="form-text mb-0" id="brief-sharing">버튼을 누르면 대상 화면, 변경 의도, 변형별 설정값이 AI 제공자에게 전송되며 비용이 발생할 수 있습니다. 민감한 정보는 제외하세요.</p>
+                <p class="form-text mb-0" th:if="${experiment.featureKey == null}">변경 의도를 입력하면 첫 번째 변형은 기존 화면으로 두고 나머지 변형을 제안합니다.</p>
+                <p class="form-text mb-0" id="brief-suggestion-status" role="status"></p>
+            </div>
+            <p class="form-text mt-3 mb-2" th:if="${experiment.featureKey != null}">
+                기능 키 <code th:text="${experiment.featureKey}"></code>의 설정을 어떻게 표시할지 보충할 수 있습니다.
+            </p>
+            <p class="form-text mt-3 mb-2" th:if="${experiment.featureKey == null}">
+                각 변형에서 보여 줄 화면을 모두 입력하세요.
+            </p>
+            <div th:each="variant, row : ${experiment.variants}" class="prism-brief-variant"
+                 th:attr="data-variant=${variant.name}">
+                <label th:for="${'brief-change-' + row.index}" class="form-label">
+                    <span th:text="${variant.name}"></span> 화면
+                </label>
+                <code th:if="${variant.settingsJson != null}" th:text="${variant.settingsJson}"></code>
+                <textarea class="form-control" rows="2" maxlength="500" autocomplete="off"
+                          th:id="${'brief-change-' + row.index}" th:required="${experiment.featureKey == null}"
+                          th:placeholder="${experiment.featureKey == null ? '예) 기존 디자인 유지' : '화면 구현 지침 추가 (선택)'}"></textarea>
+                <div th:if="${supportsSuggestions}" class="prism-brief-proposal" hidden>
+                    <span></span>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" th:attr="aria-label=${variant.name + ' 화면에 제안 반영'}">제안 반영</button>
+                </div>
+            </div>
+        </div>
+        <div class="prism-brief-output">
+            <label class="form-label" for="brief-preview">전달할 프롬프트</label>
+            <textarea id="brief-preview" readonly class="form-control" rows="15" spellcheck="false"
+                      placeholder="대상 화면과 필수 항목을 입력하면 요청서가 표시됩니다."></textarea>
+            <p class="form-text">복사·저장은 브라우저에서만 처리하며 개발 도구를 실행하지 않습니다. 개인정보와 기밀을 확인하세요.</p>
+            <div class="d-flex flex-wrap gap-2">
+                <button id="brief-copy" class="btn btn-primary" type="button" disabled>구현 요청 복사</button>
+                <button id="brief-save" class="btn btn-outline-secondary" type="button" disabled>요청서 저장 (.md)</button>
+            </div>
+            <p class="form-text mb-0" id="brief-status" role="status"></p>
+            <p class="form-text mt-3 mb-0" th:unless="${supportsSuggestions}"
+               th:text="${aiStatus.ready ? '변형 수나 설정 크기가 커서 UI 제안은 사용할 수 없습니다. 직접 작성해 주세요.' :
+                   (aiStatus.availability.name() == 'INVALID' ? 'AI 설정 오류로 UI 제안을 사용할 수 없습니다. 직접 작성해 주세요.' :
+                   'API 키 없이 사용할 수 있습니다. 서버에 AI 제공자를 설정하면 변형별 UI 제안도 받을 수 있습니다.')}"></p>
+        </div>
+    </div>
+</details>

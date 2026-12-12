@@ -11,16 +11,38 @@ PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Prism 결제 예제</title>
 <style>
-body{background:#eff3f9;color:#142947;font:17px/1.6 system-ui;margin:10vh auto;padding:16px}
-main{background:white;margin:auto;padding:32px;max-width:360px;border-radius:18px}
-main.wide{max-width:600px}main.compact{padding:16px}main.compact p{display:none}
-button{background:#254eac;color:white;border:0;font:inherit;border-radius:10px;width:100%;padding:12px}
-button:disabled{opacity:.6}small,output{display:block;margin:12px 0}
+body{background:#f5f6fa;color:#23223a;font:16px/1.55 system-ui;margin:8vh auto;padding:16px}
+main{background:white;margin:auto;padding:clamp(18px,5vw,32px);max-width:380px;border-radius:18px;
+    border:1px solid #e4e5ee;box-shadow:0 8px 24px #3029520a}
+main.wide{max-width:600px}
+header,dl{display:flex;justify-content:space-between;align-items:center}
+header{color:#5744ce;font-size:14px;font-weight:700}
+code{background:#f0edff;padding:3px 10px;border-radius:8px}
+h1{font-size:25px;margin:18px 0 4px}
+p,output{font-size:14px;color:#626579;margin:0}
+details{border-block:1px solid #e4e5ee;margin:22px 0;padding:16px 0}
+summary{cursor:pointer;font-weight:650}
+strong{float:right;font-variant-numeric:tabular-nums}
+dl{font-size:14px;color:#45465c;margin:10px 0 0;gap:4px;flex-wrap:wrap}
+dt,dd{margin:0}
+button{background:#5744ce;color:white;border:0;font:inherit;font-weight:650;border-radius:10px;
+    width:100%;padding:12px;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+output{display:block;text-align:center;margin-top:12px}
 </style>
-<main class="@layout"><small>테스트 주문 · @layout</small><h1>주문 요약</h1>
+<main class="@layout">
+<header>Prism 테스트 주문 <code>@layout</code></header>
+<h1>주문 요약</h1>
 <p>실제 결제는 발생하지 않습니다.</p>
+<details open>
+    <summary>총 결제 금액 <strong>USD 32.50</strong></summary>
+    <dl><dt>상품 금액</dt><dd>USD 30.00</dd></dl>
+    <dl><dt>배송비</dt><dd>USD 2.50</dd></dl>
+</details>
 <button disabled>USD 32.50 모의 결제</button><output aria-live="polite"></output></main>
 <script>
+const summary = document.querySelector("main details");
+summary.open = !summary.closest("main.compact");
 const pay = document.querySelector("button"), message = document.querySelector("output");
 async function record(path) {
     pay.disabled = true;

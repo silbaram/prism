@@ -68,6 +68,7 @@
         <a th:if="${!experiment.guardrailEventNames.empty}" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 감시</a>
         <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계 보기</a>
         <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}">SDK 적용 가이드</a>
+        <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/integration#frontend-brief(id=${experiment.id})}">프론트엔드 AI 요청서</a>
         <details class="prism-behavior-nav">
             <summary>행동 분석</summary>
             <div>

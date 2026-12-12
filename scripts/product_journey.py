@@ -11,6 +11,31 @@ from uuid import uuid4
 from playwright.sync_api import sync_playwright
 
 
+def verify_frontend_brief(page):
+    page.get_by_role("link", name="프론트엔드 AI 요청서", exact=True).click()
+    page.wait_for_url("**/integration#frontend-brief")
+    page.locator("#brief-target").wait_for()
+    assert page.locator("#brief-copy").is_disabled()
+    page.fill("#brief-target", "주문 요약")
+    assert not page.locator("#brief-suggest").count()
+    assert "구매가 증가" not in page.locator("#brief-preview").input_value()
+    page.select_option("#brief-framework", label="Next.js")
+    page.locator("#brief-hypothesis").click()
+    assert page.locator("#brief-hypothesis").is_disabled()
+    page.fill("#brief-change-1", "총액만 먼저 표시")
+    preview = page.locator("#brief-preview").input_value()
+    assert "user-123" not in preview and "userId" not in preview
+    spec = json.loads(preview.split("```json\n", 1)[1].split("\n```", 1)[0])
+    assert spec["framework"] == "Next.js" and "hydration" in preview and "구매가 증가" in spec["intent"]
+    assert spec["experimentKey"] == "journey-first" and spec["goalEvent"] == "purchase"
+    assert spec["featureKey"] == "checkout.summary" and spec["defaults"] == {"layout": "standard"}
+    assert {v["name"]: v["values"]["layout"] for v in spec["variants"]} == {"A": "standard", "B": "compact"}
+    assert spec["variants"][1]["display"] == "총액만 먼저 표시"
+    with page.expect_download() as download:
+        page.locator("#brief-save").click()
+    assert download.value.path().read_text(encoding="utf-8") == preview
+
+
 def verify_checkout(browser, example, api, key, sql):
     # Start the same loopback-only backend shipped to teams in the release archive.
     server, url = runpy.run_path(str(example))["checkout_server"](api, key)
@@ -26,6 +51,9 @@ def verify_checkout(browser, example, api, key, sql):
                 html = page.content()
                 assert key not in html and "exposureEventId" not in html and "decision" not in html
                 layout = page.locator("main").get_attribute("class")
+                assert page.get_by_text("배송비").is_visible() == (layout != "compact")
+                page.locator("summary").click()
+                assert page.get_by_text("배송비").is_visible() == (layout == "compact")
                 page.get_by_role("button", name="USD 32.50 모의 결제").click()
                 page.get_by_text("구매 · " + status, exact=True).wait_for()
             result = sql("""SELECT i.experiment_key,i.variant,c.amount_minor,c.currency
@@ -180,6 +208,7 @@ def verify_journey(admin, api, key, http, sql, started, example):
             if min(counts.values()) == 20:
                 break
         assert counts == {"A": 20, "B": 20}
+        verify_frontend_brief(page)
         page.goto(admin + "/admin/experiments")
         row = page.locator(".prism-list-table tr").filter(has_text="journey-first")
         assert "40명" in row.inner_text() and row.locator(".prism-list-status a").is_visible()
