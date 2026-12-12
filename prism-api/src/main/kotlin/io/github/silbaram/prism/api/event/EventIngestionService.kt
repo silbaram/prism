@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.api.event
 
 import com.fasterxml.jackson.module.kotlin.readValue
+import io.github.silbaram.prism.api.pipeline.PipelineMode
 import io.github.silbaram.prism.common.rest.dto.event.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
@@ -22,6 +23,7 @@ class EventIngestionService(
     transactionManager: PlatformTransactionManager,
     private val entityManager: EntityManager,
     private val receipts: EventReceiptRepository,
+    private val exposureWriter: DirectExposureWriter,
     private val impressions: ImpressionLogRepository,
     private val conversions: ConversionLogRepository,
     private val experiments: ExperimentRepository,
@@ -39,14 +41,28 @@ class EventIngestionService(
 
     fun ingest(events: List<ClientEvent>): EventsResponse {
         // Same-batch events can precede their exposure on the wire.
-        val results = events.sortedBy {
+        val (exposures, others) = events.partition { it.type == "exposure" && pipeline.mode == PipelineMode.DIRECT }
+        val results = mutableMapOf<String, EventResult>()
+        for (batch in exposures.chunked(DirectExposureWriter.MAX_BATCH_SIZE)) {
+            val saved = if (batch.size == 1) null else try {
+                batch.forEach(::validate)
+                exposureWriter.write(batch)
+            } catch (_: IllegalArgumentException) {
+                null
+            } catch (failure: RuntimeException) {
+                if (!isStorageFailure(failure)) throw failure
+                // The transaction has rolled back. Resolve racing IDs and failures independently.
+                null
+            }
+            (saved ?: batch.map(::ingestOne)).associateByTo(results) { it.eventId }
+        }
+        others.sortedBy {
             when {
                 it.type.endsWith("exposure") -> 0
                 (it.extensions[Revenue.FIELD] as? Map<*, *>)?.containsKey("purchaseEventId") == true -> 2
                 else -> 1
             }
-        }
-            .associate { it.eventId to ingestOne(it) }
+        }.associateTo(results) { it.eventId to ingestOne(it) }
         return EventsResponse(events.map { results.getValue(it.eventId) })
     }
 
@@ -107,7 +123,7 @@ class EventIngestionService(
                         analysis.conversion(recorded)
                     }
                 }
-                if (pipeline.mode == io.github.silbaram.prism.api.pipeline.PipelineMode.KAFKA) entityManager.persist(PipelineOutboxEntity(
+                if (pipeline.mode == PipelineMode.KAFKA) entityManager.persist(PipelineOutboxEntity(
                     event.eventId, "WAREHOUSE", inboxPayload ?: EventPayload.encode(event).decodeToString()))
                 EventResult(event.eventId, EventStatus.ACCEPTED)
             })
@@ -152,8 +168,7 @@ class EventIngestionService(
 
     private fun existingResult(eventId: String, payloadHash: String): EventResult? {
         val previous = receipts.findPayloadHashByEventId(eventId) ?: return null
-        return if (previous == payloadHash) EventResult(eventId, EventStatus.DUPLICATE)
-        else EventResult(eventId, EventStatus.REJECTED, "Event ID already used with a different payload")
+        return EventPayload.replay(eventId, previous, payloadHash)
     }
 
     fun validate(event: ClientEvent) {

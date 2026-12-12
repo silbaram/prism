@@ -4,6 +4,7 @@ import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConver
 import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionResult
 import io.github.silbaram.prism.api.conversion.application.service.TrackConversionService
 import io.github.silbaram.prism.api.conversion.application.port.out.LoadImpressionPort
+import io.github.silbaram.prism.api.event.DirectExposureWriter
 import io.github.silbaram.prism.api.event.EventIngestionService
 import io.github.silbaram.prism.api.qa.QaPreviewService
 import io.github.silbaram.prism.api.traffic.application.port.out.LoadExperimentPort
@@ -319,6 +320,20 @@ class MySqlMetricIntegrityTest {
                         context.getBean(javax.sql.DataSource::class.java))
                     verifyJourneys(context)
                     verifySavedFunnels(context)
+                    val ingestion = context.getBean(EventIngestionService::class.java)
+                    val events = listOf("Batch", "batch ", "batch").map { user ->
+                        ClientEvent(UUID.randomUUID().toString(), "exposure", user, "checkout", "A",
+                            auditTime.toString(), "b".repeat(64))
+                    }
+                    val writer = context.getBean(DirectExposureWriter::class.java)
+                    assertEquals(List(3) { EventStatus.ACCEPTED }, writer.write(events)?.map { it.status })
+                    assertNull(writer.write(events.map { it.copy(experimentKey = "native-analysis") }))
+                    assertTrue(ingestion.ingest(events).results.all { it.status == EventStatus.DUPLICATE })
+                    for (event in events) {
+                        val stored = requireNotNull(impressions.findByEventId(event.eventId))
+                        assertEquals(scheduleStart, stored.timestamp)
+                        assertEquals(event.userId, stored.userId)
+                    }
                 }
             } finally {
                 admin.createStatement().use { it.execute("DROP DATABASE $database") }

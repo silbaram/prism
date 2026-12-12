@@ -79,6 +79,34 @@ class LocalEvaluationIntegrationTest {
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
 
+    @Test fun `direct batches preserve response order and exact replay semantics across the hundred row boundary`() {
+        val events = List(103) { exposure("visitor-$it") }
+        val purchase = conversion(events.last())
+        val request = listOf(purchase) + events
+        val response = post(request).results
+        assertEquals(request.map { it.eventId }, response.map { it.eventId })
+        assertTrue(response.all { it.status == EventStatus.ACCEPTED })
+        assertEquals(impressions.findByEventId(events.last().eventId)!!.id, conversions.findAll().single().impressionId)
+        val replay = listOf(events.first(), events.last().copy(userId = "different"), exposure("new"))
+        assertEquals(listOf(EventStatus.DUPLICATE, EventStatus.REJECTED, EventStatus.ACCEPTED),
+            post(replay).results.map { it.status })
+        assertEquals(104L, impressions.count())
+        assertEquals(105L, receipts.count())
+    }
+
+    @Test fun `failed batch insert rolls back all receipts before isolating the conflicting exposure`() {
+        val conflict = exposure("collision")
+        impressions.saveAndFlush(ImpressionLogEntity(experimentKey = "checkout", variant = "A", userId = conflict.userId,
+            eventId = conflict.eventId))
+        val good = exposure("valid")
+        assertEquals(listOf(EventStatus.ACCEPTED, EventStatus.RETRY),
+            post(listOf(good, conflict)).results.map { it.status })
+        assertEquals(2L, impressions.count())
+        assertEquals(listOf(good.eventId), receipts.findAll().map { it.eventId })
+        assertEquals(listOf(EventStatus.DUPLICATE, EventStatus.REJECTED, EventStatus.ACCEPTED),
+            post(listOf(good, exposure("unknown").copy(experimentKey = "missing"), exposure("other"))).results.map { it.status })
+    }
+
     @Test fun `monetary conversions and refunds are atomic replayable and exposure bound`() {
         val exposure = exposure()
         val order = conversion(exposure).copy(extensions = mapOf("revenue" to Revenue(10000, "KRW").metadata()))

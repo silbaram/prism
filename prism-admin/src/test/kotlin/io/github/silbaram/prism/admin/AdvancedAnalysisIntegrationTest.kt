@@ -2,6 +2,7 @@ package io.github.silbaram.prism.admin
 
 import io.github.silbaram.prism.admin.service.*
 import io.github.silbaram.prism.admin.service.dto.*
+import io.github.silbaram.prism.api.event.DirectExposureWriter
 import io.github.silbaram.prism.api.event.EventIngestionService
 import io.github.silbaram.prism.api.pipeline.PipelineConfiguration
 import io.github.silbaram.prism.common.rest.dto.event.*
@@ -29,7 +30,7 @@ import java.util.concurrent.*
     "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
     "spring.jpa.hibernate.ddl-auto=create-drop", "spring.sql.init.mode=never", "spring.jpa.properties.hibernate.show_sql=false"
 ])
-@Import(EventIngestionService::class, PipelineConfiguration::class)
+@Import(EventIngestionService::class, DirectExposureWriter::class, PipelineConfiguration::class)
 class AdvancedAnalysisIntegrationTest {
     @Autowired lateinit var experiments: ExperimentRepository
     @Autowired lateinit var experimentService: ExperimentService
