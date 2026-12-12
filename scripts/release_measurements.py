@@ -123,9 +123,12 @@ def local_peak(lib, api, key, sql, rate, seconds, persistent=False):
     return measured
 
 
-def sdk_redeploy(lib, api, key, sql):
+def sdk_redeploy(lib, api, key, sql, *, include_capacity):
     results = {}
-    for mode in ("graceful", "crash", "persist", "remote", "capacity"):
+    modes = ["graceful", "crash", "persist", "remote"]
+    if include_capacity:
+        modes.append("capacity")
+    for mode in modes:
         print(f"SDK {mode} started", flush=True)
         started = time.monotonic()
         if mode == "persist":

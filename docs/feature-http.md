@@ -14,6 +14,18 @@ Node.js, Python, Go, PHP 등 HTTP와 JSON을 지원하는 서버에서 같은 �
 
 응답의 `reason`으로 적용 경로를 확인합니다. `ASSIGNED`는 실험 배정, `NO_ACTIVE_EXPERIMENT`는 해당 기능 키로 평가할 활성 실험 없음, `NOT_ELIGIBLE`은 참여 조건 미충족, `SETTINGS_MISMATCH`는 설정 항목이나 자료형 불일치입니다. 설정 불일치가 있으면 응답의 `source`로 실제 적용한 값을 확인하세요.
 
+## 브라우저에서 결제 예제 실행
+
+개발 또는 스테이징에서만 사용하세요. 실제 실험 데이터에 테스트 이벤트가 기록됩니다. Admin에서 기능 키 `checkout.summary`에 문자열 `layout`을 기본값 `standard`, 선택지 `standard,compact,wide`로 등록하고 목표 이벤트 `purchase`와 참여 비율 100%로 실험을 시작합니다. 연동 서버의 환경 변수에 `PRISM_API_URL`과 `PRISM_CLIENT_API_KEY`를 설정한 뒤 ZIP을 푼 위치에서 실행하세요.
+
+```bash
+python3 examples/checkout.py
+```
+
+출력된 로컬 주소를 열어 배정된 레이아웃을 확인하고 **USD 32.50 모의 결제**를 누릅니다. 실제 결제는 없으며 Admin에서 노출과 구매를 확인할 수 있습니다. 브라우저에는 레이아웃과 처리 상태만 보냅니다. 같은 페이지를 새로고침하고 다시 누르면 서버가 보관한 원래 ID와 시각으로 재전송합니다. 직접 저장 모드에서 `DUPLICATE`를 확인하세요.
+
+이 예제는 Python 3.11 이상에서 한 프로세스당 한 명과 한 주문을 메모리에 보관합니다. 새 사용자로 시험하려면 Ctrl+C로 종료한 뒤 다시 실행하세요. 실제 서비스에서는 주문별로 결정과 이벤트 본문을 영속 저장하고, 본인 주문인지 확인하며 결제 완료 후 전환을 전송하세요.
+
 ## Node.js 18 이상
 
 ```js

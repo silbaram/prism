@@ -110,6 +110,7 @@ val prismDistribution = tasks.register<Zip>("prismDistribution") {
     from("prism-infrastructure/src/main/resources/schema.sql")
     from("docker/app-grants.sql")
     from("scripts/init-environment.py")
+    from("examples/checkout.py") { into("examples") }
     from("deploy/prism@.service") { into("systemd") }
     from("docs") { include("feature-http.md", "feature-http.openapi.yaml"); into("docs") }
     from("docs/self-hosted.md") { rename { "README.md" } }

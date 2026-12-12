@@ -138,7 +138,8 @@ def verify(directory, stack, options, report, started):
     if options.product:
         integration_started = time.monotonic()
         from product_journey import verify_journey
-        report["product"] = verify_journey(admin, api, key, http, sql, integration_started)
+        report["product"] = verify_journey(admin, api, key, http, sql, integration_started,
+                                          directory / "examples" / "checkout.py")
         report["automated_time_targets_met"] = (report["installation_seconds"] <= 900 and
                                                  report["product"]["first_seconds"] <= 600 and
                                                  report["product"]["repeat_seconds"] <= 180)
@@ -227,7 +228,7 @@ def verify(directory, stack, options, report, started):
         assert result["purchases"] == 20016 and result["accepted"] + result["duplicate_acks"] == 120096
         assert not any(result[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
         return
-    if options.measure in ("all", "peak", "sdk"):
+    if options.measure in ("all", "peak", "sdk", "restart"):
         lib = prepare_sdk(directory)
         if options.measure in ("all", "peak"):
             report["peak"] = peak_traffic(event, sql, options.rates, options.seconds)
@@ -237,8 +238,8 @@ def verify(directory, stack, options, report, started):
                 report[name] = local
                 assert local["db_matches_admitted"] and local["pending_after_drain"] == 0, "LOCAL delivery differs from DB"
                 assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"], "Missing LOCAL ACKs"
-        if options.measure in ("all", "sdk"):
-            report["sdk"] = sdk_redeploy(lib, api, key, sql)
+        if options.measure in ("all", "sdk", "restart"):
+            report["sdk"] = sdk_redeploy(lib, api, key, sql, include_capacity=options.measure != "restart")
     if options.measure not in ("recovery", "all"):
         return
 
@@ -290,7 +291,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
     parser.add_argument("--product", action="store_true", help="Check the operator journey using Playwright and Chromium")
-    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "peak", "sdk", "recovery", "endurance"),
+    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "peak", "sdk", "restart", "recovery", "endurance"),
                         help="Run all operational drills or repeat one independently")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
     parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")

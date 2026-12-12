@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 import json
 import re
+import runpy
+from threading import Thread
 import shutil
 import time
 from uuid import uuid4
@@ -9,7 +11,36 @@ from uuid import uuid4
 from playwright.sync_api import sync_playwright
 
 
-def verify_journey(admin, api, key, http, sql, started):
+def verify_checkout(browser, example, api, key, sql):
+    # Start the same loopback-only backend shipped to teams in the release archive.
+    server, url = runpy.run_path(str(example))["checkout_server"](api, key)
+    with server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        page = browser.new_page()
+        page.set_default_timeout(8000)
+        try:
+            for status in ("ACCEPTED", "DUPLICATE"):
+                page.goto(url)
+                page.get_by_text("노출 · " + status, exact=True).wait_for()
+                html = page.content()
+                assert key not in html and "exposureEventId" not in html and "decision" not in html
+                layout = page.locator("main").get_attribute("class")
+                page.get_by_role("button", name="USD 32.50 모의 결제").click()
+                page.get_by_text("구매 · " + status, exact=True).wait_for()
+            result = sql("""SELECT i.experiment_key,i.variant,c.amount_minor,c.currency
+                FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id AND c.user_id=i.user_id
+                AND c.variant=i.variant AND c.experiment_key=i.experiment_key AND c.event_name='purchase'
+                WHERE i.user_id LIKE 'demo-%'""").splitlines()
+            variant = {"standard": "A", "wide": "B"}[layout]
+            assert result == [f"journey-second\t{variant}\t3250\tUSD"], result
+        finally:
+            page.close()
+            server.shutdown()
+            worker.join()
+
+
+def verify_journey(admin, api, key, http, sql, started, example):
     def call(path, body):
         status, response = http(api + "/v1/features/" + path, json.dumps(body).encode(),
                                 {"Content-Type": "application/json", "X-Prism-Api-Key": key})
@@ -75,10 +106,31 @@ def verify_journey(admin, api, key, http, sql, started):
         def click(text):
             page.get_by_role("button", name=text, exact=True).click()
 
-        def start_experiment():
+        def start_experiment(plan_revenue=False):
             page.locator("#submitBtn").click()
             page.wait_for_url(re.compile(r"/experiments/\d+/preflight"))
             detail = page.url.removesuffix("/preflight")
+            if plan_revenue:
+                page.get_by_role("link", name="표본과 관측 기간", exact=True).click()
+                metric = page.locator("#primaryMetric")
+                hours = page.locator("#outcomeHours")
+                currency = page.locator("#revenueCurrency")
+                hours.fill("72")
+                for day in (1, 7, 30):
+                    metric.select_option(f"RETENTION_D{day}")
+                    assert hours.input_value() == str((day + 1) * 24) and not hours.is_editable()
+                    assert currency.is_disabled()
+                metric.select_option("EVENTS_PER_USER")
+                assert hours.input_value() == "72" and hours.is_editable()
+                metric.select_option("NET_REVENUE_PER_USER")
+                assert hours.input_value() == "168" and not hours.is_editable()
+                assert currency.is_visible() and currency.evaluate("(input) => input.validity.valueMissing")
+                currency.fill("USD")
+                click("분석 계획과 실험 정의 고정")
+                summary = page.locator("#metric-results").inner_text()
+                assert "USD/명" in summary and "168시간" in summary and "순매출" in summary, summary
+                page.get_by_role("link", name="연동과 QA 점검", exact=True).click()
+                page.wait_for_url(detail + "/preflight")
             page.locator("input[name=reviewed]").check()
             click("실험 시작")
             page.wait_for_url(detail)
@@ -148,7 +200,8 @@ def verify_journey(admin, api, key, http, sql, started):
 
         click("다음 가설 제안받기")
         hypothesis = page.input_value("#next-hypothesis")
-        assert hypothesis and "50.00%p" in page.locator("#next-experiment").inner_text()
+        evidence = page.locator("#next-experiment").inner_text()
+        assert hypothesis and "50.00%p" in evidence and "layout" in evidence
         click("가설로 새 초안 작성")
         assert page.input_value("#experiment-description") == hypothesis and not page.input_value("#experiment-key")
         page.goto(first)
@@ -158,15 +211,17 @@ def verify_journey(admin, api, key, http, sql, started):
         assert page.input_value("#experiment-feature") == "checkout.summary" and settings.nth(1).input_value() == "compact"
         page.fill("#experiment-key", "journey-second")
         settings.nth(1).select_option("wide")
-        assert start_experiment() != first
+        assert start_experiment(plan_revenue=True) != first
         repeat_seconds = round(time.monotonic() - repeat_start, 2)
         second = wait_for_value(user, "EXPERIMENT", "journey-second")
         send(second["decision"])
         send(delayed, purchase=True)
         check_db()
         assert any(evaluate(f"journey-{i}")["values"]["layout"] == "wide" for i in range(100))
+        verify_checkout(browser, example, api, key, sql)
         assert not errors, errors
         browser.close()
     assert (len(expected), conversions, replays) == (41, 21, 3)
     return dict(first_seconds=first_seconds, repeat_seconds=repeat_seconds, exposures=len(expected),
-                conversions=conversions, replays=replays, rollback=True, follow_up_draft=True, attribution_verified=True)
+                conversions=conversions, replays=replays, rollback=True, follow_up_draft=True,
+                primary_metric_verified=True, checkout_verified=True, attribution_verified=True)
