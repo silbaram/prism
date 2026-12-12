@@ -106,7 +106,17 @@ def verify(directory, stack, options, report, started):
         return base, process
 
     api_settings = settings("api.env")
+    if options.timings:
+        # Only the disposable loopback installation exposes metrics, with the existing SDK authentication.
+        api_settings["MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE"] = "health,metrics"
     api, api_process = start("api", api_port, **api_settings)
+
+    def read_metric(name):
+        status, body = http(api + "/actuator/metrics/" + name, headers={"X-Prism-Api-Key": key})
+        assert status == 200, (name, status)
+        return json.loads(body)
+
+    metric = read_metric if options.timings else None
     # BCrypt fixture for prism-test-password, used only on this disposable loopback installation.
     admin_settings = dict(PRISM_ADMIN_USERNAME="admin", SERVER_SERVLET_SESSION_COOKIE_SECURE="false",
                           PRISM_ADMIN_PASSWORD_HASH="$2b$04$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS")
@@ -169,10 +179,23 @@ def verify(directory, stack, options, report, started):
         assert result["resultCode"] == "0000", (path, result["resultCode"])
         return result
 
-    if options.measure == "http":
+    def measure_http(name, warmup):
         from release_measurements import peak_traffic
-        report["http"] = peak_traffic(event, sql, options.rates, options.seconds, warmup=0)
-        assert all(r["direct_db_matches"] and not r["errors"] for r in report["http"]), report["http"]
+        stages = peak_traffic(event, sql, options.rates, options.seconds, warmup=warmup, metric=metric)
+        report[name] = stages
+        report["all_scheduled_verified"] = all(
+            stage["direct_db_matches"] and stage["scheduled"] == stage["completed"] for stage in stages)
+        if not report["all_scheduled_verified"]:
+            scheduled = sum(r["scheduled"] for r in stages)
+            completed = sum(r["completed"] for r in stages)
+            dropped = sum(r["dropped"] for r in stages)
+            print(f"HTTP target not verified: {completed}/{scheduled} completed, {dropped} unsent. Check stage results.",
+                  file=sys.stderr, flush=True)
+        assert all(r["direct_db_matches"] for r in stages), "Database counts differ from client outcomes"
+        assert all(not r["errors"] for r in stages), "HTTP request errors recorded"
+
+    if options.measure == "http":
+        measure_http("http", warmup=0)
         return
 
     def visit(customer):
@@ -229,7 +252,7 @@ def verify(directory, stack, options, report, started):
     if not options.measure:
         return
 
-    from release_measurements import attribution_digest, local_peak, peak_traffic, prepare_sdk, readiness_alerts, sdk_redeploy
+    from release_measurements import attribution_digest, local_peak, prepare_sdk, readiness_alerts, sdk_redeploy
 
     if options.measure == "endurance":
         # Cross the default 100,000 identity limit with a persistent LOCAL client.
@@ -243,8 +266,7 @@ def verify(directory, stack, options, report, started):
     if options.measure in ("all", "peak", "sdk", "restart"):
         lib = prepare_sdk(directory)
         if options.measure in ("all", "peak"):
-            report["peak"] = peak_traffic(event, sql, options.rates, options.seconds)
-            assert all(r["direct_db_matches"] for r in report["peak"]), "Database counts differ from client outcomes"
+            measure_http("peak", warmup=40)
             for name in ("local_peak", "persistent_peak"):
                 local = local_peak(lib, api, key, sql, max(options.rates), options.seconds, name == "persistent_peak")
                 report[name] = local
@@ -305,6 +327,8 @@ if __name__ == "__main__":
     parser.add_argument("--product", action="store_true", help="Check the operator journey using Playwright and Chromium")
     parser.add_argument("--measure", nargs="?", const="all", choices=("all", "analysis", "http", "peak", "sdk", "restart", "recovery", "endurance"),
                         help="Run all operational drills or repeat one independently")
+    parser.add_argument("--timings", action="store_true",
+                        help="Collect API connection and MySQL statement timers before and after each HTTP stage")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
     parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")
     parser.add_argument("--report", type=Path, help="Write measured results to this JSON file")
@@ -313,10 +337,12 @@ if __name__ == "__main__":
         parser.error("verification requires Python assertions")
     if options.product and options.measure in ("analysis", "http"):
         parser.error("run the cold HTTP and analysis checks on a fresh installation without --product")
+    if options.timings and options.measure not in ("http", "peak", "all"):
+        parser.error("--timings requires --measure http, peak, or all")
     if min(options.rates) <= 0 or options.seconds <= 0:
         parser.error("rates must be positive integers and seconds must be positive")
     archive = options.archive.resolve(strict=True)
-    report = {"archive": archive.name}
+    report = {"archive": archive.name, "completed": False}
     if options.measure or options.product:
         with archive.open("rb") as bundle:
             report["archive_sha256"] = hashlib.file_digest(bundle, "sha256").hexdigest()
@@ -333,4 +359,7 @@ if __name__ == "__main__":
         finally:
             if options.report:
                 options.report.write_text(json.dumps(report, indent=2) + "\n")
-    print("Selected release checks completed")
+    if report.get("all_scheduled_verified") is False:
+        print("Measurement completed with unsent HTTP requests.")
+    else:
+        print("Selected release checks completed")

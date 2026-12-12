@@ -27,12 +27,42 @@ def mysql_counters(sql):
     return {k: int(v) for k, v in (row.split("\t") for row in rows.splitlines())}
 
 
-def peak_traffic(event, sql, rates, seconds, *, warmup=40):
+def traffic_timers(sql, metric):
+    # Hikari timers cover the API process. MySQL timers include Admin's work under the same DB user.
+    timers = {}
+    for operation in ("acquire", "usage"):
+        data = metric("hikaricp.connections." + operation)
+        assert data["baseUnit"] == "seconds", data["baseUnit"]
+        values = {m["statistic"]: m["value"] for m in data["measurements"]}
+        timers["api_connection_" + operation] = (int(values["COUNT"]), values["TOTAL_TIME"] * 1000)
+    rows = sql("""SELECT EVENT_NAME, COUNT_STAR, SUM_TIMER_WAIT
+                  FROM performance_schema.events_statements_summary_by_user_by_event_name
+                  WHERE USER='prism' AND EVENT_NAME IN
+                    ('statement/sql/insert', 'statement/sql/commit', 'statement/sql/select')""")
+    for row in rows.splitlines():
+        name, count, picoseconds = row.split()
+        timers["mysql_" + name.rsplit("/", 1)[-1]] = (int(count), int(picoseconds) / 1e9)
+    assert len(timers) == 5, "MySQL statement timing requires performance_schema"
+    return timers
+
+
+def timer_deltas(before, after):
+    deltas = {}
+    for name, (count, total_ms) in after.items():
+        samples = count - before[name][0]
+        elapsed = total_ms - before[name][1]
+        deltas[name] = dict(count=samples, mean_ms=round(elapsed / samples, 4) if samples else None)
+    return deltas
+
+
+def peak_traffic(event, sql, rates, seconds, *, warmup, metric=None):
     results = []
     for i in range(warmup):
         event("/v1/assign", {"experimentKey": "release-check", "userId": f"warmup-{i}"})
     for stage, rate in enumerate(rates, 1):
         prefix = f"peak-{stage}-{rate}-"
+        if metric:
+            initial_timers = traffic_timers(sql, metric)
         before = mysql_counters(sql)
         slots = threading.BoundedSemaphore(32)
         scheduled = rate * seconds
@@ -67,6 +97,8 @@ def peak_traffic(event, sql, rates, seconds, *, warmup=40):
                     dropped_by_second[i // rate] += 1
         elapsed = time.monotonic() - start
         after = mysql_counters(sql)
+        if metric:
+            final_timers = traffic_timers(sql, metric)
         failures = Counter(type(f.exception()).__name__ for f in futures if f.exception())
         done = [f.result() for f in futures if not f.exception()]
         def percentile(p, column=1, samples=done):
@@ -91,6 +123,8 @@ def peak_traffic(event, sql, rates, seconds, *, warmup=40):
                       errors=dict(failures), error_percent=round(100 * errors / scheduled, 4),
                       p50_ms=percentile(.50), p95_ms=percentile(.95), p99_ms=percentile(.99),
                       direct_db_matches=sorted(observed) == sorted(expected), persisted=counts)
+        if metric:
+            result["timings"] = timer_deltas(initial_timers, final_timers)
         print("Peak", json.dumps(result), flush=True)
         results.append(result)
     return results
@@ -188,7 +222,10 @@ def sdk_db_counts(sql, mode):
 def local_peak(lib, api, key, sql, rate, seconds, persistent=False):
     mode = "durable" if persistent else "peak"
     storage = [lib.parent / "prism-peak-store"] if persistent else []
+    before = mysql_counters(sql)
     measured = sdk_probe(lib, api, key, mode, rate, seconds, *storage)
+    after = mysql_counters(sql)
+    measured["mysql_delta"] = {k: after[k] - v for k, v in before.items()}
     rows = sql(f"""SELECT i.user_id, i.variant, i.event_id, c.id IS NOT NULL
         FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id AND c.user_id=i.user_id
         AND c.variant=i.variant AND c.experiment_key=i.experiment_key AND c.event_name='purchase'
