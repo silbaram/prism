@@ -19,7 +19,7 @@ class AdminSecurityConfiguration {
         @Value("\${prism.admin.password-hash:}") passwordHash: String,
         @Value("\${prism.admin.viewer-username:}") viewer: String,
         @Value("\${prism.admin.viewer-password-hash:}") viewerHash: String,
-        deployment: AdminDeployment = AdminDeployment()
+        deployment: AdminDeployment
     ): InMemoryUserDetailsManager {
         fun user(name: String, hash: String, role: String) = run {
             require(name.isNotBlank() && name.length <= 100 &&
@@ -30,7 +30,7 @@ class AdminSecurityConfiguration {
         }
         val users = mutableListOf(user(username, passwordHash, "ADMIN"))
         if (viewer.isNotEmpty() || viewerHash.isNotEmpty()) {
-            require(viewer != username) { "Viewer username must differ from administrator" }
+            require(!viewer.equals(username, true)) { "Viewer username must differ from administrator" }
             users.add(user(viewer, viewerHash, "VIEWER"))
         }
         if (deployment.production) {

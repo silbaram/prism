@@ -3,7 +3,7 @@
 <section id="environments" class="prism-form-page">
     <header class="prism-page-head">
         <div><h2>환경과 실험 이관</h2>
-            <p th:text="${'현재 환경 · ' + stage.label + ' / 각 환경은 별도 데이터베이스와 API 키를 사용합니다.'}"></p>
+            <p th:text="${'현재 환경 · ' + deploymentStage.label + ' / 각 환경은 별도 데이터베이스와 API 키를 사용합니다.'}"></p>
         </div>
         <nav class="prism-action-group"><a th:each="target : ${destinations}" class="btn btn-outline-primary"
             th:href="${target.value}" target="_blank" rel="noopener noreferrer" th:text="${target.key.label + ' 열기'}"></a></nav>

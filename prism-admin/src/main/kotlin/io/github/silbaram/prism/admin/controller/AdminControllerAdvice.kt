@@ -15,7 +15,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 
 @ControllerAdvice
 class AdminControllerAdvice(private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment) {
-    @ModelAttribute("stage") fun stage() = deployment.environment
+    @ModelAttribute("deploymentStage") fun deploymentStage() = deployment.environment
     @ModelAttribute("production") fun production() = deployment.production
     @ModelAttribute("canApprove") fun canApprove() = deployment.approver
     @ModelAttribute("canManageExperiments") fun canManage(): Boolean =

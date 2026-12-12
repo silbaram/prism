@@ -108,7 +108,7 @@ class AdminExperimentController(
         val input = request.parameterMap.mapValues { it.value.firstOrNull().orEmpty() }
         return ModelAndView("experiment/form", mapOf("experiment" to formView(entity, input), "formErrors" to messages,
             "listContext" to listContext(request), "aiStatus" to aiStatus(),
-            "stage" to deployment.environment, "production" to deployment.production,
+            "deploymentStage" to deployment.environment, "production" to deployment.production,
             "canApprove" to deployment.approver,
             "featureDefinitions" to features.list()), status)
     }

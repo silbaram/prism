@@ -14,7 +14,7 @@
         <div class="prism-sidebar-head">
             <a class="prism-brand" th:href="@{/admin/experiments}">
                 <span class="prism-mark" aria-hidden="true"></span>
-                <span>Prism <small>Admin</small> <small th:classappend="${production == true ? 'text-warning' : ''}" th:text="${stage?.label}"></small></span>
+                <span>Prism <small>Admin</small> <small th:classappend="${production == true ? 'text-warning' : ''}" th:text="${deploymentStage?.label}"></small></span>
             </a>
             <button type="button" class="prism-menu-toggle" aria-controls="prism-navigation" aria-expanded="false"
                     data-admin-menu><span aria-hidden="true">☰</span> 메뉴</button>
