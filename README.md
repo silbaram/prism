@@ -2,6 +2,16 @@
 
 Prism은 무상태 트래픽 분배 엔진, 실험 관리 Admin, 설정·이벤트 API로 구성된 A/B 테스트 플랫폼입니다. 기본 SDK는 Spring 없이 동기화한 설정으로 데이터 규칙 타기팅과 MurmurHash 분배를 실행하고 노출·전환을 배치 전송합니다.
 
+## 첫 A/B 테스트 실행
+
+Linux에서 JDK 21, Python 3.11 이상과 Docker Compose v2를 준비하고 배포 ZIP을 푼 폴더에서 실행하세요.
+
+```bash
+python3 quickstart.py
+```
+
+터미널에 나온 결제 화면에서 모의 결제를 누르고 Admin에서 변형별 노출과 구매를 확인합니다. Ctrl+C로 종료하면 임시 환경이 삭제됩니다. 브라우저 없이 자동 점검하려면 `python3 quickstart.py --check`를 사용하세요. [결제 예제와 영구 설치 안내](docs/self-hosted.md)
+
 ## 주요 특징
 - **무상태 트래픽 분배**: 고성능 API로 사용자별 변형(variant) 할당
 - **실험 관리/Admin**: 이벤트 카탈로그·Java/Kotlin 적용 가이드·목표 및 이벤트별 CVR·순서형 퍼널·사용자 여정 제공
@@ -114,7 +124,7 @@ Spring 전략 Resolver는 양수 비중의 모든 변형에 구현이 있는지 
 
 ## 이벤트 수집과 설정 전파
 
-기본 `DIRECT` 모드는 배치 이벤트를 동기 저장합니다. 분석 계획이 없는 실험의 노출은 최대 100건씩 접수 기록과 노출 로그를 한 트랜잭션에 저장합니다. 같은 ID를 다시 보내면 본문이 같을 때만 중복으로 처리합니다. 묶음에 분석 계획이 있는 실험이나 알 수 없는 키가 섞였거나 저장 중 충돌하면 개별 처리합니다. 전환과 환불은 참조하는 이벤트가 저장된 뒤 처리하며 응답 순서는 요청 순서와 같습니다.
+기본 `DIRECT` 모드는 배치 이벤트를 동기 저장합니다. 일반 노출은 최대 100건씩 접수 기록과 노출 로그를 한 트랜잭션에 저장합니다. 사전 분석 계획이 있으면 첫 관측도 함께 저장합니다. 같은 ID를 다시 보내면 본문이 같을 때만 중복으로 처리합니다. 분석 속성을 보낸 사용자나 같은 실험에서 반복 노출된 사용자, 알 수 없는 실험이 섞였거나 저장 중 충돌하면 개별 처리합니다. 전환과 환불은 참조하는 이벤트가 저장된 뒤 처리하며 응답 순서는 요청 순서와 같습니다.
 
 Kafka 수집은 API에 다음과 같이 설정합니다.
 
@@ -392,8 +402,8 @@ QA 폼의 브라우저 회귀 테스트는 임시 실험을 생성하고 삭제�
 # 테스트 전용 Kafka 브로커를 지정한 뒤 실행
 ./gradlew :prism-api:kafkaTest
 # 배포 ZIP을 빈 DB에 설치해 동시 배정, 변형별 집계, DB 재기동과 백업 복원을 점검합니다.
-./gradlew -PprismVersion=1.0.0-rc.8 prismDistribution
-python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.8.zip
+./gradlew -PprismVersion=1.0.0-rc.9 prismDistribution
+python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.9.zip
 ```
 
 피크 트래픽, SDK 종료 시 유실, 장애 알림과 백업 복구 시간을 측정하려면 [출시 후보 운영 측정](docs/release-measurements.md)의 `--measure` 절차를 사용하세요.

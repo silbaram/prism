@@ -2,12 +2,27 @@
 
 Prism API와 Admin은 JDK 21, MySQL 8.4에서 실행합니다. 고객별로 독립된 설치를 운영하고 스테이징과 운영에는 서로 다른 DB, API 주소, SDK 키, 관리자 자격 증명을 사용하세요. 한 설치의 SDK 키들은 그 설치의 활성 실험 설정을 공유합니다.
 
+## 결제 예제로 바로 시작하기
+
+Linux에서 Python 3.11 이상, JDK 21, Docker Compose v2를 준비하고 배포 ZIP을 푼 폴더에서 실행하세요. MySQL 8.4 이미지가 없으면 처음에 내려받습니다.
+
+```bash
+python3 quickstart.py
+```
+
+1. 명령이 임시 DB와 API, Admin을 로컬에 띄우고 `checkout.summary` 기능의 A/B 실험을 시작합니다. A는 기본 주문 화면, B는 간결한 주문 화면입니다.
+2. 터미널에 나온 결제 화면 주소를 같은 컴퓨터의 브라우저에서 열고 **USD 32.50 모의 결제**를 누릅니다. 실제 결제는 발생하지 않습니다.
+3. 실험 결과 주소에 `admin`과 출력된 경로의 임시 암호 파일 내용으로 로그인합니다. 노출과 구매가 같은 변형으로 기록됐는지 확인하세요. 결제 화면을 새로고침해 다시 눌러도 같은 주문은 한 번만 집계됩니다.
+4. 터미널에서 Ctrl+C를 누르면 예제 서비스를 닫고 이번 실행에서 생성한 Compose 프로젝트의 DB와 임시 설정을 삭제합니다. 영구 설치 절차는 아래에 있습니다.
+
+브라우저 없이 확인할 때는 `python3 quickstart.py --check`를 실행합니다. 모의 노출과 구매를 재전송해 중복 응답을 확인한 뒤 자동 종료합니다. 두 명령 모두 새 임시 개발 환경만 사용합니다. 생성한 주소와 자격 증명은 공유하지 마세요. 강제 종료나 Docker 장애로 정리가 중단되면 이번 실행에 표시된 프로젝트 이름을 확인하고 남은 컨테이너와 볼륨을 정리하세요.
+
 ## 패키지 만들기
 
 소스 저장소에서 다음 명령을 실행합니다. 버전은 배포자가 정합니다. 생성된 ZIP은 `build/distributions/`에 있습니다.
 
 ```bash
-./gradlew -PprismVersion=1.0.0-rc.1 build prismDistribution
+./gradlew -PprismVersion=1.0.0-rc.9 build prismDistribution
 ```
 
 ZIP을 풀면 API와 Admin 실행 JAR, 스키마와 DB 계정 권한을 설정하는 SQL 파일 2개, MySQL용 `compose.yaml`, SDK와 스타터가 들어 있는 `maven/` 저장소를 얻습니다. JAR과 SDK는 동일한 버전으로 빌드됩니다. `maven/`은 사내 Maven 호스팅에 같은 경로 구조로 제공하거나, 소비 빌드에서 읽을 수 있는 로컬 디렉터리에 설치할 수 있습니다. 외부 라이브러리는 Maven Central 또는 사내 미러에서 해결합니다.
@@ -30,6 +45,8 @@ docker compose --env-file "$HOME/prism-production/compose.env" -f compose.yaml u
 - `database.env`를 API와 Admin 양쪽에, `api.env`를 API에, `client.env`의 키는 연동할 서버에만 전달합니다. systemd의 EnvironmentFile 형식입니다. 셸에서 파일을 직접 실행하지 마세요.
 - 관리자 계정과 BCrypt 해시는 아래 안내를 따라 `admin.env`에 별도로 준비합니다. 운영에서는 승인자 계정도 준비하세요. 서비스의 SDK 주소와 TLS 설정은 설치 위치에 맞게 지정하세요.
 - 첫 기동 시 DB에 환경과 설치 ID가 기록됩니다. 이후 다른 환경·설치 ID를 가진 API 또는 Admin은 시작되지 않습니다. 복원할 때 원래 `database.env`와 함께 사용하세요. 생성 도구가 만든 설정으로 DB를 시작했다면 아래 수동 생성 단계를 건너뛰세요.
+
+대화형 터미널에서 `java -jar lib/prism-admin.jar --hash-password`를 실행하면 암호를 화면에 표시하지 않고 BCrypt 해시를 생성합니다. 입력은 UTF-8 기준 1~72바이트입니다. 생성된 해시를 `PRISM_ADMIN_PASSWORD_HASH` 값으로 보관하세요. 이 명령은 서버를 시작하지 않습니다.
 
 ## DB 초기화와 서비스 시작
 
