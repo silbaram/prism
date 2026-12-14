@@ -17,6 +17,7 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.Targetin
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.VariantEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ImplementationCheckRepository
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QaAssignmentRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailRuleRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailAlertRepository
 import org.springframework.dao.OptimisticLockingFailureException
@@ -41,6 +42,7 @@ class ExperimentService(
     private val guardrailAlerts: GuardrailAlertRepository,
     private val reviews: ReleaseReviewService,
     private val implementationChecks: ImplementationCheckRepository,
+    private val qaAssignments: QaAssignmentRepository,
     private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment
 ) {
     private val mapper = jacksonObjectMapper()
@@ -128,9 +130,11 @@ class ExperimentService(
         population.validateLayer(id, dto.layerKey, dto.layerStart, dto.layerEnd)
         validateFeatureReservation(id, dto.featureKey, dto.status)
 
-        // Starting or pausing the experiment does not change the screens that were verified.
-        if (variantsChanged || experiment.key != dto.key || experiment.description != dto.description ||
-            experiment.goalEventName != dto.goalEventName || experiment.featureKey != dto.featureKey ||
+        // Variant replacements already invalidate old QA references through their variant IDs.
+        val integrationChanged = experiment.key != dto.key || experiment.featureKey != dto.featureKey ||
+            experiment.goalEventName != dto.goalEventName
+        if (integrationChanged && !variantsChanged) qaAssignments.invalidateEvidence(id)
+        if (integrationChanged || variantsChanged || experiment.description != dto.description ||
             experiment.targetingRules.map { it.expression } != rules) {
             implementationChecks.deleteByExperimentId(id)
         }

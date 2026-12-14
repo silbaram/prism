@@ -505,6 +505,39 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `checklist and preflight require fresh QA for a different integration even when the variants have identical values`() {
+        val schema = """{"layout":{"default":"standard"}}"""
+        features.register("cart.summary", "Cart", schema)
+        features.register("pay.summary", "Pay", schema)
+        val variants = listOf(VariantDto("A", 100))
+        val initial = service.createExperiment(ExperimentCreateDto("cart", "", "purchase", variants, featureKey = "cart.summary"))
+        val id = requireNotNull(initial.id)
+        val detail = "/admin/experiments/$id"
+        val page = "$detail/integration?checklist=true"
+        qaService.create(id, QaAssignmentInput("qa-user", "A", LocalDateTime.now(ZoneOffset.UTC).withNano(0).plusDays(1)))
+        var definition = ExperimentUpdateDto("cart", "", "purchase", ExperimentStatus.DRAFT, variants, featureKey = "cart.summary")
+        fun update(next: ExperimentUpdateDto) {
+            service.updateExperiment(id, service.getExperimentById(id).editVersion, next)
+            definition = next
+        }
+        for (next in listOf(definition.copy(key = "pay"), definition.copy(key = "pay", featureKey = "pay.summary"),
+            definition.copy(key = "pay", featureKey = "pay.summary", goalEventName = "paid"))) {
+            val request = QaPreviewRequest("qa-user", definition.key)
+            val preview = qaPreview.preview(request)
+            qaPreview.recordExposure(preview.exposure)
+            qaPreview.recordConversion(QaConversionRequest(definition.key, preview.exposure.id, definition.goalEventName))
+            assertTrue(get(page).contains("data-stage=\"COMPLETE\""))
+            val inFlight = qaPreview.preview(request)
+            update(next)
+            assertTrue(get(page).contains("data-stage=\"EXPOSURE_PENDING\""))
+            assertTrue(get("$detail/preflight").contains("노출 미수집"))
+            assertThrows(org.springframework.web.server.ResponseStatusException::class.java) {
+                qaPreview.recordExposure(inFlight.exposure)
+            }
+        }
+    }
+
+    @Test
     fun `checklist separates QA from live attribution and always uses this experiment goal`() {
         val key = "implementation-evidence"
         val experiment = service.createExperiment(ExperimentCreateDto(key, "", "purchase",
