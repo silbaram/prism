@@ -438,18 +438,30 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
-    fun `manual frontend brief works without AI and suggestion requests require csrf and a current version`() {
+    fun `manual frontend brief works without AI and both actions require csrf and a current version`() {
         val experiment = funnelExperiment()
         val guide = "/admin/experiments/${experiment.id}/integration"
         val page = get(guide)
         assertTrue(page.contains("id=\"brief-framework\""))
         assertFalse(page.contains("id=\"brief-suggest\""))
+        val check = "$guide/brief-version"
+        val revision = mapOf("editVersion" to experiment.editVersion.toString())
+        assertTrue(page.contains("data-version-url=\"$check\""))
+        assertEquals(403, postRaw(http, check, revision).statusCode())
+        assertEquals(204, post(check, revision).statusCode())
+        assertEquals(400, post(check, emptyMap()).statusCode())
         val path = "$guide/ui-suggestions"
         val fields = mapOf("screen" to "주문", "intent" to "금액 강조", "editVersion" to experiment.editVersion.toString())
         assertEquals(403, postRaw(http, path, fields).statusCode())
         assertEquals(409, post(path, fields + ("editVersion" to "-1")).statusCode())
         assertEquals(400, post(path, fields + ("screen" to " ")).statusCode())
         assertEquals(503, post(path, fields, "application/json").statusCode())
+
+        experiment.goalEventName = "paid"
+        val changed = experiments.saveAndFlush(experiment)
+        assertEquals(409, post(check, revision).statusCode())
+        assertEquals(409, post(path, fields).statusCode())
+        assertEquals(204, post(check, mapOf("editVersion" to changed.editVersion.toString())).statusCode())
     }
 
     @Test
@@ -2285,6 +2297,8 @@ class AdminMetricsIntegrationTest {
         assertEquals(200, viewerGuide.statusCode())
         assertTrue(viewerGuide.body().contains("prism.evaluateQa"))
         assertFalse(viewerGuide.body().contains("frontend-brief"))
+        assertEquals(403, postRaw(anonymous, "$detail/integration/brief-version",
+            mapOf("editVersion" to "0", "_csrf" to csrf(list.body()))).statusCode())
         assertEquals(403, postRaw(anonymous, "$detail/integration/ui-suggestions",
             mapOf("screen" to "주문", "editVersion" to "0", "_csrf" to csrf(list.body()))).statusCode())
         assertFalse(viewerGuide.body().contains("""href="$detail/preflight""""))
