@@ -24,7 +24,18 @@ def verify_frontend_brief(page):
     page.select_option("#brief-framework", label="Next.js")
     page.locator("#brief-hypothesis").click()
     assert page.locator("#brief-hypothesis").is_disabled()
+    assert page.locator("#brief-diff tr").count() == 1
+    assert "layout" in page.locator("#brief-diff").inner_text()
+    page.locator("#brief-only-diff").uncheck()
+    assert "트래픽 비중" in page.locator("#brief-diff").inner_text()
+    page.select_option("#brief-base", label="B")
+    assert page.locator("#brief-against-name").inner_text() == "A"
+    page.fill("#brief-change-1", "적당히 예쁘게")
+    page.locator("#brief-findings button").first.click()
+    assert page.evaluate("document.activeElement.id") == "brief-change-1"
+    assert page.locator("#brief-copy").is_enabled()
     page.fill("#brief-change-1", "총액만 먼저 표시")
+    assert page.locator("#brief-quality-count").inner_text() == "기본 검사 통과"
     preview = page.locator("#brief-preview").input_value()
     assert "user-123" not in preview and "userId" not in preview
     spec = json.loads(preview.split("```json\n", 1)[1].split("\n```", 1)[0])
@@ -44,6 +55,16 @@ def verify_frontend_brief(page):
         page.locator("#brief-save").click()
     assert re.fullmatch(r"editVersion=\d+", check.value.post_data)
     assert download.value.path().read_text(encoding="utf-8") == preview
+    page.locator(".prism-check-link").click()
+    assert page.locator("#implementation-progress").inner_text() == "4/6개 확인"
+    assert "목표 전환 5명" in page.locator('[data-implementation-live="A"]').inner_text()
+    assert "목표 전환 15명" in page.locator('[data-implementation-live="B"]').inner_text()
+    page.check('input[name="implemented"]')
+    page.check('input[name="fallbackVerified"]')
+    page.get_by_role("button", name="확인 내용 저장").click()
+    page.wait_for_selector("#implementation-checklist .alert-success")
+    assert page.locator("#implementation-progress").inner_text() == "6/6개 확인"
+    assert page.locator("#brief-preview").input_value() == preview
     page.once("dialog", lambda dialog: dialog.accept())
     page.locator("#brief-clear").click()
     page.reload()

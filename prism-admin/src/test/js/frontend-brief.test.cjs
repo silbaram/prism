@@ -18,7 +18,8 @@ function fixture(defaults, treatment, fetch, options = {}) {
     function field() {
         return {
             value: '', textContent: '', hidden: false, disabled: false,
-            focus() { this.focused = true; }, scrollIntoView() {},
+            append(child) { (this.children ??= []).push(child); }, replaceChildren() { this.children = []; },
+            dataset: {}, focus() { this.focused = true; }, scrollIntoView() {},
             addEventListener(name, fn) { this[name] = fn; },
             setAttribute(name, value) { this[name] = value; }
         };
@@ -29,7 +30,7 @@ function fixture(defaults, treatment, fetch, options = {}) {
     const controls = {};
     for (const id of ['target','framework','intent','preview','copy','save','status','next','progress','meter','fields',
         'conflict','original','warning','comparison','recover','recovery-status','reload','contents','import','draft-status',
-        'clear','screen','suggestion-status']) controls[id] = field();
+        'clear','screen','suggestion-status','quality','quality-count','findings','ack-label','ack']) controls[id] = field();
     controls.copy.disabled = controls.save.disabled = controls.conflict.hidden = true;
     if (fetch) controls.suggest = {...field(), dataset: {url: '/prism/suggestions'}};
     const proposals = [area(), area()], histories = [area(), area()], reviews = [area(), area()];
@@ -53,6 +54,7 @@ function fixture(defaults, treatment, fetch, options = {}) {
     };
     const copied = [];
     const browser = {
+        document: {createElement: field, getElementById() {}},
         fetch, sessionStorage: options.storage || storage(), confirm: () => true,
         navigator: {clipboard: {writeText: async text => copied.push(text)}},
         location: {hash: '#frontend-brief', pathname: options.path || '/experiments/1/integration'},
@@ -379,4 +381,70 @@ test('network errors allow retry and a denied clipboard reveals and selects the 
     await f.copy.click();
     assert.ok(f.contents.open && f.preview.focused && f.preview.selected);
     assert.match(f.status.textContent, /길게/);
+});
+
+test('an identical feature configuration with different instructions requires explicit review on every edit', () => {
+    const store = storage();
+    const a = {layout: 'standard', highlight: false, count: 0};
+    const b = {count: 0, layout: 'standard', highlight: false};
+    const f = fixture(a, b, null, {storage: store});
+    assert.equal(f.copy.disabled, false);
+    assert.match(f.findings.children[0].children[0].textContent, /같은 설정값/);
+    f.changes[0].value = '상세 정보 펼치기';
+    f.changes[1].value = '상세 정보 접기';
+    f.update();
+    assert.ok(f.save.disabled && f.copy.disabled && !f.preview.value);
+    assert.equal(f['ack-label'].hidden, false);
+    assert.match(f.next.textContent, /충돌/);
+    f.next.onclick();
+    assert.ok(f.ack.focused);
+    f.ack.checked = true;
+    f.ack.change();
+    assert.ok(!f.copy.disabled && !f.save.disabled);
+    assert.equal(f.spec().variants[1].display, '상세 정보 접기');
+    const resumed = fixture(a, b, null, {storage: store, restore: true});
+    assert.ok(resumed.copy.disabled);
+    f.changes[0].value = '설명 변경';
+    f.changes[0].input();
+    assert.ok(f.copy.disabled && !f.ack.checked);
+    f.changes[1].value = '설명 변경';
+    f.changes[1].input();
+    assert.ok(f['ack-label'].hidden && !f.save.disabled);
+});
+
+test('vague descriptions and deliberate A/A tests show actionable warnings without blocking export or calling AI', () => {
+    let calls = 0;
+    const f = fixture(null, null, () => { calls++; });
+    f.target.value = '화면';
+    f.changes[0].value = '적당히 예쁘게';
+    f.changes[1].value = '적당히 예쁘게';
+    f.update();
+    assert.ok(!f.copy.disabled && !f.save.disabled);
+    assert.match(f.next.textContent, /검토 권장/);
+    f.next.onclick();
+    const messages = f.findings.children.map(item => item.children[0]);
+    assert.ok(messages[0].focused);
+    assert.ok(messages.some(button => button.textContent.includes('화면 설명이 같습니다')));
+    messages.find(button => button.textContent.startsWith('B ·')).click();
+    assert.ok(f.changes[1].focused);
+    assert.equal(calls, 0);
+});
+
+test('the comparison includes typed values, weights and current instructions from any selected pair', async () => {
+    const {compareVariants, matchingSettings} = await import('../../main/resources/static/js/frontend-brief-review.mjs');
+    const experiment = {
+        featureKey: 'flag', defaults: {visible: true, n: 1, title: ''},
+        variants: [
+            {values: {visible: true, n: 1, title: ''}},
+            {values: {n: 0, title: 'false', visible: false}},
+            {values: {title: '', n: 1, visible: true}}
+        ]
+    };
+    const items = [{text: ''}, {text: '짧게'}, {text: '상세히'}];
+    assert.deepEqual(matchingSettings(experiment), [[0, 2]]);
+    const compare = (a, b) => compareVariants(experiment, items, [0, 50, 50], a, b);
+    assert.deepEqual(compare(2, 1).filter(row => row.changed).map(row => row.b), ['false', '0', '"false"', '짧게']);
+    assert.deepEqual(compare(2, 0).filter(row => row.changed).map(row => row.label), ['트래픽 비중', '화면 설명']);
+    const codeBased = compareVariants({variants: [{}, {}]}, items, [50, 50], 0, 1);
+    assert.deepEqual(codeBased.filter(row => row.changed).map(row => row.label), ['화면 설명']);
 });

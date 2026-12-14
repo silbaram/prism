@@ -20,6 +20,9 @@ class AnalysisPlanService(private val population: PopulationService, private val
                           private val changes: ExperimentChangeRepository) {
     private val mapper = jacksonObjectMapper()
     @Transactional(readOnly = true)
+    fun controlVariant(id: Long): String? = plans.findById(id).orElse(null)?.controlVariant
+
+    @Transactional(readOnly = true)
     fun primaryMetric(id: Long): PrimaryMetric = plans.findById(id).orElse(null)?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
 
     @Transactional(readOnly = true)

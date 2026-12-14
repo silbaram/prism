@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS experiments (
     INDEX idx_experiment_schedule (status, starts_at, ends_at)
 );
 
+CREATE TABLE IF NOT EXISTS experiment_implementation_checks (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    experiment_id BIGINT NOT NULL UNIQUE,
+    implemented BOOLEAN NOT NULL,
+    fallback_verified BOOLEAN NOT NULL,
+    updated_by VARCHAR(255) NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    version BIGINT NOT NULL,
+    CONSTRAINT fk_implementation_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS population_policy (
     id BIGINT PRIMARY KEY,
     holdout_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,

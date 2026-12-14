@@ -43,6 +43,16 @@ class FrontendSuggestionServiceTest {
     }
 
     @Test
+    fun `code based suggestions preserve the planned control without disclosing its name`() {
+        experiment.featureKey = null
+        val prompt = slot<String>()
+        every { ai.complete(capture(prompt), any(), any()) } returns """{"1":"강조","2":"유지"}"""
+        assertEquals(listOf("강조", "유지"), suggestions.suggest(experiment, "요약", "주문 유도", "private B"))
+        assertTrue(prompt.captured.contains("Keep screen 2 unchanged"))
+        assertFalse(prompt.captured.contains("private B"))
+    }
+
+    @Test
     fun `malformed partial and unsafe responses are discarded as a whole`() {
         for (response in listOf(null, "{}", """{"1":"기존"}""", """{"1":"유지","1":"다른 제안","2":"강조"}""",
             """{"1":"유지","3":"강조"}""", """{"1":true,"2":"강조"}""", """{"1":"유지","2":" "}""",

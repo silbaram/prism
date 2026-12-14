@@ -1212,3 +1212,90 @@
 @media (max-height: 440px) {
     .prism-brief-actions { position: static; }
 }
+
+/* Frontend brief comparison and service verification */
+.prism-brief-comparison {
+    margin-block: .8rem 1.1rem;
+    border-radius: 14px;
+    padding: .9rem;
+    background: #f7f6ff;
+    border: 1px solid #ded9fa;
+}
+.prism-brief-comparison summary { color: var(--prism-accent); font-weight: 700; }
+#brief-diff-count { display: inline-block; color: var(--prism-muted); font-weight: 500; font-size: .83rem; }
+.prism-compare-controls, .prism-implementation-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .75rem;
+    margin-top: 1rem;
+}
+.prism-compare-controls label, .prism-brief-comparison .prism-brief-line { font-size: .82rem; color: var(--prism-text); }
+.prism-compare-controls select { margin-top: .2rem; }
+.prism-compare-table {
+    table-layout: fixed;
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    background: white;
+    border-radius: .6rem;
+    border: 1px solid var(--prism-border);
+    overflow: hidden;
+    font-size: .86rem;
+}
+.prism-compare-table :is(th, td) { padding: .55rem; white-space: pre-wrap; vertical-align: top; }
+.prism-compare-table tbody :is(th, td) { border-top: 1px solid var(--prism-border); }
+.prism-compare-table tbody th { font-weight: 500; color: var(--prism-muted); }
+.prism-compare-table tr[data-changed="true"] td:last-child {
+    background: var(--prism-tint);
+    font-weight: 600;
+    color: var(--prism-accent-hover);
+}
+#brief-quality { margin: 1rem 0; padding-block: .75rem; border-block: 1px solid #ded9fa; }
+#brief-quality-count { font-size: .82rem; color: var(--prism-accent); }
+#brief-findings, .prism-implementation-list { padding: 0; margin: 0; list-style: none; }
+#brief-findings button {
+    padding: .6rem;
+    text-align: left;
+    width: 100%;
+    font-size: .84rem;
+    color: #785415;
+    background: #fff7df;
+    border-radius: .5rem;
+    margin-top: .45rem;
+    border: 1px solid #f4ddaa;
+}
+#brief-findings button:hover { text-decoration: underline; }
+#brief-findings [data-conflict="true"] button { color: #962f2f; background: #fff1f1; border-color: #f5c8cc; }
+#brief-ack-label { margin-top: .5rem; font-size: .84rem; }
+.prism-brief input[type="checkbox"], .prism-implementation input[type="checkbox"] {
+    accent-color: var(--prism-accent);
+    width: 1rem;
+    height: 1rem;
+    vertical-align: text-bottom;
+}
+.prism-check-link { display: inline-block; margin-top: .6rem; font-size: .9rem; }
+.prism-implementation { padding: 1.25rem; overflow-wrap: anywhere; word-break: keep-all; }
+.prism-implementation h3 { margin-bottom: .3rem; }
+.prism-implementation h4 { margin: 0; }
+.prism-implementation-progress { min-width: min(12rem, 100%); color: var(--prism-accent); }
+.prism-implementation-progress progress { display: block; width: 100%; accent-color: var(--prism-accent); }
+.prism-implementation-grid > div { padding: 1rem; border: 1px solid var(--prism-border); border-radius: 12px; }
+.prism-implementation-draft {
+    background: #f7f6ff;
+    border-radius: 10px;
+    padding: .8rem;
+    margin-bottom: 1rem;
+    font-size: .88rem;
+}
+.prism-implementation form label { display: block; margin-block: .7rem; font-size: .9rem; cursor: pointer; }
+.prism-implementation-list li { border-top: 1px solid var(--prism-border); padding: .75rem 0; }
+.prism-implementation-list [data-stage="COMPLETE"] span,
+.prism-implementation-list [data-received="true"] { color: #137653; font-weight: 600; }
+.prism-implementation-list [data-received="false"] { color: #8d5000; }
+@media (max-width: 1040px) {
+    .prism-implementation-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+    .prism-implementation, .prism-implementation-grid > div, .prism-brief-comparison { padding: .75rem; }
+    .prism-compare-table :is(th, td) { padding: .4rem .28rem; font-size: .8rem; }
+}

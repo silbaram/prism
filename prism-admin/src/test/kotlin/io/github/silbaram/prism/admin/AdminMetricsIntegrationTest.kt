@@ -465,6 +465,74 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `manual implementation progress is shared versioned and reset by definition edits`() {
+        val experiment = qaExperiment("implementation-checks")
+        val id = requireNotNull(experiment.id)
+        val guide = "/admin/experiments/$id/integration"
+        val save = "$guide/checklist"
+        val page = "$guide?checklist=true"
+        val version = experiment.editVersion
+        val form = mapOf("editVersion" to "$version", "checkVersion" to "-1",
+            "implemented" to "true", "fallbackVerified" to "true")
+        assertFalse(get(guide).contains("id=\"implementation-checklist\""))
+        val initial = get(page)
+        assertTrue(initial.contains("0/3개 확인"))
+        assertFalse(initial.contains("data-implementation-qa=\"B\""))
+        assertEquals(403, postRaw(http, save, form).statusCode())
+        assertEquals(302, post(save, form).statusCode())
+        assertEquals(409, post(save, form).statusCode())
+        val checked = get(page)
+        assertTrue(checked.contains("2/3개 확인"))
+        assertTrue(checked.contains("마지막 저장 · admin"))
+        assertEquals(version, service.getExperimentById(id).editVersion)
+        val partial = form + ("checkVersion" to "0") - "fallbackVerified"
+        assertEquals(302, post(save, partial).statusCode())
+        assertTrue(get(page).contains("1/3개 확인"))
+        assertEquals(409, post(save, partial).statusCode())
+
+        service.updateExperiment(id, version, ExperimentUpdateDto(experiment.key, "", "paid", ExperimentStatus.DRAFT,
+            listOf(VariantDto("A", 100), VariantDto("B", 0))))
+        assertTrue(get(page).contains("0/3개 확인"))
+        assertEquals(409, post(save, form).statusCode())
+    }
+
+    @Test
+    fun `checklist separates QA from live attribution and always uses this experiment goal`() {
+        val key = "implementation-evidence"
+        val experiment = service.createExperiment(ExperimentCreateDto(key, "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50))))
+        val id = requireNotNull(experiment.id)
+        val detail = "/admin/experiments/$id"
+        val page = "$detail/integration?checklist=true&eventName=refund"
+        val version = experiment.editVersion.toString()
+        val now = LocalDateTime.now(ZoneOffset.UTC).withNano(0)
+        qaService.create(id, QaAssignmentInput("qa-1", "A", now.plusDays(1)))
+        val preview = qaPreview.preview(QaPreviewRequest("qa-1", key))
+        qaPreview.recordExposure(preview.exposure)
+        assertTrue(get(page).contains("data-stage=\"CONVERSION_PENDING\""))
+        qaPreview.recordConversion(QaConversionRequest(key, preview.exposure.id, "purchase"))
+        assertTrue(get(page).contains("1/4개 확인"))
+        assertEquals(302, post("$detail/integration/checklist", mapOf("editVersion" to version, "checkVersion" to "-1",
+            "implemented" to "true", "fallbackVerified" to "true")).statusCode())
+        assertEquals(302, post("$detail/start", mapOf("editVersion" to version, "reviewed" to "true")).statusCode())
+        val live = get(page)
+        assertTrue(live.contains("2/6개 확인"))
+        assertFalse(live.contains("data-implementation-qa="))
+        assertTrue(live.contains("data-implementation-live=\"B\""))
+        val exposure = impressions.save(ImpressionLogEntity(experimentKey = key, userId = "user", variant = "B", timestamp = now))
+        fun record(event: String, user: String, experimentKey: String = key) {
+            conversions.save(ConversionLogEntity(experimentKey = experimentKey, variant = "B", userId = user, eventName = event,
+                timestamp = now.plusSeconds(1), impressionId = exposure.id!!))
+        }
+        record("refund", "user")
+        record("purchase", "wrong-user")
+        record("purchase", "user", "other-checkout")
+        assertTrue(get(page).contains("3/6개 확인"))
+        record("purchase", "user")
+        assertTrue(get(page).contains("4/6개 확인"))
+    }
+
+    @Test
     fun `integration guide renders complete copyable snippets once`() {
         val experiment = funnelExperiment()
         val html = get("/admin/experiments/${experiment.id}/integration")
@@ -2297,6 +2365,9 @@ class AdminMetricsIntegrationTest {
         assertEquals(200, viewerGuide.statusCode())
         assertTrue(viewerGuide.body().contains("prism.evaluateQa"))
         assertFalse(viewerGuide.body().contains("frontend-brief"))
+        assertFalse(request("$detail/integration?checklist=true").body().contains("implementation-checklist"))
+        assertEquals(403, postRaw(anonymous, "$detail/integration/checklist",
+            mapOf("editVersion" to "0", "checkVersion" to "-1", "_csrf" to csrf(list.body()))).statusCode())
         assertEquals(403, postRaw(anonymous, "$detail/integration/brief-version",
             mapOf("editVersion" to "0", "_csrf" to csrf(list.body()))).statusCode())
         assertEquals(403, postRaw(anonymous, "$detail/integration/ui-suggestions",

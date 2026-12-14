@@ -1,0 +1,71 @@
+<section xmlns:th="http://www.thymeleaf.org" th:fragment="checklist" id="implementation-checklist"
+         class="prism-panel prism-implementation mb-3" th:with="manual=${implementation.manual},qa=${implementation.qa},live=${implementation.live}">
+    <div class="prism-brief-line">
+        <div>
+            <h3>서비스 적용 현황</h3>
+            <span th:text="${live == null ? '시작 전 · 직접 확인과 변형별 QA' : '시작 후 · 직접 확인과 변형별 운영 수집'}"></span>
+        </div>
+        <div class="prism-implementation-progress">
+            <strong id="implementation-progress" th:text="${implementation.completed + '/' + implementation.total + '개 확인'}"></strong>
+            <progress th:max="${implementation.total}" th:value="${implementation.completed}" aria-label="서비스 적용 진행률"></progress>
+        </div>
+    </div>
+    <p th:if="${checksSaved == true}" class="alert alert-success my-2" role="status">직접 확인한 항목을 저장했습니다.</p>
+    <div class="prism-implementation-grid">
+        <div>
+            <div class="prism-implementation-draft">
+                <strong>요청서 준비</strong> · 현재 탭
+                <p id="implementation-draft" class="mb-1">요청서에서 화면 정의와 품질 점검을 확인하세요.</p>
+                <a href="#frontend-brief" id="implementation-open">요청서 열기 →</a>
+            </div>
+            <form th:action="@{/admin/experiments/{id}/integration/checklist(id=${experiment.id})}" method="post">
+                <h4>직접 확인</h4>
+                <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
+                <input type="hidden" name="checkVersion" th:value="${manual == null ? -1 : manual.version}">
+                <label><input type="checkbox" name="implemented" value="true" th:checked="${manual?.implemented == true}"> 실제 서비스에서 각 변형의 화면과 동작 확인</label>
+                <label><input type="checkbox" name="fallbackVerified" value="true" th:checked="${manual?.fallbackVerified == true}"> 설정이 없거나 잘못됐을 때 기본 화면 확인</label>
+                <button class="btn btn-primary btn-sm" type="submit">확인 내용 저장</button>
+                <p class="form-text mb-0" th:if="${manual != null}"
+                   th:text="${'마지막 저장 · ' + manual.updatedBy + ' · ' + #temporals.format(manual.updatedAt, 'yyyy-MM-dd HH:mm') + ' UTC'}"></p>
+                <p class="form-text mb-0">같은 환경의 관리자와 공유합니다. 화면 정의나 목표가 바뀌면 다시 확인하세요.</p>
+            </form>
+        </div>
+        <div>
+            <div class="prism-brief-line">
+                <h4 th:text="${live == null ? '변형별 QA' : '운영 수집'}"></h4>
+                <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id},checklist=true)}">다시 조회</a>
+            </div>
+            <p class="form-text">목표 이벤트 <code th:text="${experiment.goalEventName}"></code> · 비중이 0%인 변형은 제외합니다.</p>
+            <th:block th:if="${live == null}">
+                <p class="form-text">현재 QA 배정에서 최근 30일간 노출과 연결된 목표 전환을 확인합니다.</p>
+                <ul class="prism-implementation-list">
+                    <li th:each="row : ${qa.variants}" th:attr="data-implementation-qa=${row.name},data-stage=${row.stage.name()}">
+                        <div class="prism-brief-line"><strong th:text="${row.name}"></strong>
+                            <span th:text="${row.stage.label}"></span>
+                        </div>
+                        <p th:if="${row.stage.nextAction != null}" class="form-text mb-0" th:text="${row.stage.nextAction}"></p>
+                    </li>
+                </ul>
+                <div class="d-flex flex-wrap gap-3 small">
+                    <a th:href="@{/admin/experiments/{id}/qa(id=${experiment.id})}">QA 배정</a>
+                    <a href="#qa-preview">QA 실행 가이드</a>
+                    <a th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">실험 시작 전 점검</a>
+                </div>
+                <p class="form-text mb-0">운영 수집은 실험을 시작한 뒤 확인합니다.</p>
+            </th:block>
+            <th:block th:if="${live != null}">
+                <p class="form-text">이 실험 전체 기간의 변형별 노출과 해당 노출에 귀속된 목표 전환을 확인합니다. QA는 제외합니다.</p>
+                <ul class="prism-implementation-list">
+                    <li th:each="row : ${live}" th:attr="data-implementation-live=${row.variant}">
+                        <strong th:text="${row.variant}"></strong>
+                        <div class="prism-brief-line">
+                            <span th:attr="data-received=${row.exposedUsers > 0}" th:text="${row.exposedUsers > 0 ? '노출 ' + row.exposedUsers + '명' : '노출 미수집'}"></span>
+                            <span th:attr="data-received=${row.users > 0}" th:text="${row.users > 0 ? '목표 전환 ' + row.users + '명' : '목표 전환 미수집'}"></span>
+                        </div>
+                    </li>
+                </ul>
+                <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id},eventName=${experiment.goalEventName})}">목표 이벤트 집계 보기 →</a>
+            </th:block>
+        </div>
+    </div>
+</section>

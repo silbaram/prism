@@ -16,6 +16,7 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.Experime
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.TargetingRuleEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.VariantEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentRepository
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ImplementationCheckRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailRuleRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailAlertRepository
 import org.springframework.dao.OptimisticLockingFailureException
@@ -39,6 +40,7 @@ class ExperimentService(
     private val guardrailRules: GuardrailRuleRepository,
     private val guardrailAlerts: GuardrailAlertRepository,
     private val reviews: ReleaseReviewService,
+    private val implementationChecks: ImplementationCheckRepository,
     private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment
 ) {
     private val mapper = jacksonObjectMapper()
@@ -125,6 +127,13 @@ class ExperimentService(
         validateActivation(dto.status, dto.startsAt, dto.endsAt)
         population.validateLayer(id, dto.layerKey, dto.layerStart, dto.layerEnd)
         validateFeatureReservation(id, dto.featureKey, dto.status)
+
+        // Starting or pausing the experiment does not change the screens that were verified.
+        if (variantsChanged || experiment.key != dto.key || experiment.description != dto.description ||
+            experiment.goalEventName != dto.goalEventName || experiment.featureKey != dto.featureKey ||
+            experiment.targetingRules.map { it.expression } != rules) {
+            implementationChecks.deleteByExperimentId(id)
+        }
 
         experiment.key = dto.key
         experiment.description = dto.description

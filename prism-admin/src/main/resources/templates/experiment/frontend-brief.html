@@ -61,7 +61,7 @@
                             th:attr="data-url=@{/admin/experiments/{id}/integration/ui-suggestions(id=${experiment.id})}">변형별 UI 제안받기</button>
                 </div>
                 <p class="form-text mb-0" id="brief-sharing">버튼을 누르면 대상 화면, 변경 의도, 변형별 설정값이 AI 제공자에게 전송되며 비용이 발생할 수 있습니다. 민감한 정보는 제외하세요.</p>
-                <p class="form-text mb-0" th:if="${experiment.featureKey == null}">변경 의도를 입력하면 첫 번째 변형은 기존 화면으로 두고 나머지 변형을 제안합니다.</p>
+                <p class="form-text mb-0" th:if="${experiment.featureKey == null}">변경 의도를 입력하면 <strong th:text="${briefControl}"></strong> 화면을 유지하고 나머지 변형을 제안합니다.</p>
                 <p class="form-text mb-0" id="brief-suggestion-status" role="status"></p>
             </div>
             <p class="form-text mb-0" th:unless="${supportsSuggestions}"
@@ -73,8 +73,33 @@
                 <code th:text="${experiment.featureKey}"></code> 설정을 사용합니다. 설명은 선택 사항입니다.
             </p>
             <p class="form-text mb-2" th:if="${experiment.featureKey == null}">모든 변형에 화면 설명을 입력하세요.</p>
+            <details id="brief-comparison-panel" class="prism-brief-comparison" th:if="${#lists.size(experiment.variants) > 1}" open>
+                <summary>변형별 변경 사항 <span id="brief-diff-count"></span></summary>
+                <div class="prism-compare-controls">
+                    <label>비교 기준
+                        <select id="brief-base" class="form-select form-select-sm">
+                            <option th:each="variant,row : ${experiment.variants}" th:value="${row.index}" th:text="${variant.name}"
+                                    th:selected="${variant.name == briefControl}"></option>
+                        </select>
+                    </label>
+                    <label>비교 대상
+                        <select id="brief-against" class="form-select form-select-sm">
+                            <option th:each="variant,row : ${experiment.variants}" th:value="${row.index}" th:text="${variant.name}"></option>
+                        </select>
+                    </label>
+                </div>
+                <div class="prism-brief-line my-2">
+                    <small th:text="${briefPlanned ? '분석 계획 대조군 · ' + briefControl : '비교 기준은 실험 설정에 영향을 주지 않습니다.'}"></small>
+                    <label><input id="brief-only-diff" type="checkbox" checked> 변경된 항목만</label>
+                </div>
+                <table class="prism-compare-table">
+                    <thead><tr><th scope="col">항목</th><th scope="col" id="brief-base-name"></th><th scope="col" id="brief-against-name"></th></tr></thead>
+                    <tbody id="brief-diff"></tbody>
+                </table>
+                <p id="brief-no-diff" class="form-text mb-0" hidden>두 변형의 설정, 비중과 설명이 같습니다.</p>
+            </details>
             <div th:each="variant, row : ${experiment.variants}" class="prism-brief-variant"
-                 th:attr="data-variant=${variant.name}">
+                 th:attr="data-variant=${variant.name},data-weight=${variant.weight}">
                 <div class="prism-brief-line">
                     <label th:for="${'brief-change-' + row.index}" class="form-label mb-0">
                         <span th:text="${variant.name}"></span> 화면
@@ -115,11 +140,22 @@
                     <dt>목표 이벤트</dt><dd th:text="${#strings.isEmpty(experiment.goalEventName) ? '없음' : experiment.goalEventName}"></dd>
                     <dt>대상 화면</dt><dd id="brief-screen"></dd>
                 </dl>
+                <section id="brief-quality" aria-labelledby="brief-quality-title">
+                    <div class="prism-brief-line">
+                        <strong id="brief-quality-title">프롬프트 품질 점검</strong>
+                        <span id="brief-quality-count" role="status"></span>
+                    </div>
+                    <ul id="brief-findings"></ul>
+                    <label id="brief-ack-label" hidden>
+                        <input id="brief-ack" type="checkbox" autocomplete="off"> 문구는 다르지만 같은 설정으로 동일한 화면을 구현할 수 있음을 확인했습니다.
+                    </label>
+                </section>
                 <details id="brief-contents">
                     <summary>전달할 프롬프트 보기</summary>
                     <textarea id="brief-preview" readonly class="form-control mt-2" rows="9" spellcheck="false"
                               aria-label="전달할 프롬프트" placeholder="필수 입력과 확인을 마치면 요청서가 표시됩니다."></textarea>
                 </details>
+                <a class="prism-check-link" th:href="@{/admin/experiments/{id}/integration#implementation-checklist(id=${experiment.id},checklist=true)}">서비스 적용 현황 확인 →</a>
                 <p class="form-text mb-0">공유 전 개인정보와 기밀을 확인하세요. 복사·저장 시 Prism에 실험 버전만 확인하며 개발 도구를 실행하지 않습니다.</p>
             </div>
             <div class="prism-brief-actions">

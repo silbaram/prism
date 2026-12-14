@@ -7,6 +7,9 @@
         <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}(id=${experiment.id})}">실험 상세</a>
     </div>
     <th:block th:if="${canManageExperiments}">
+        <th:block th:if="${implementation != null}">
+            <section th:replace="~{experiment/implementation-checklist :: checklist}"></section>
+        </th:block>
         <th:block th:replace="~{experiment/frontend-brief :: brief}"></th:block>
         <script type="module" th:src="@{/js/frontend-brief.mjs}"></script>
     </th:block>

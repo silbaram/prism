@@ -10,8 +10,6 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.Conver
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.FeatureDefinitionRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ImpressionLogRepository
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QaAssignmentRepository
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QaExposureRepository
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
@@ -90,8 +88,7 @@ class ExperimentPreflightService(
     private val features: FeatureDefinitionRepository,
     private val impressions: ImpressionLogRepository,
     private val conversions: ConversionLogRepository,
-    private val qaAssignments: QaAssignmentRepository,
-    private val qaExposures: QaExposureRepository,
+    private val qaCoverage: QaCoverageService,
     private val plans: AnalysisPlanRepository
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -103,7 +100,7 @@ class ExperimentPreflightService(
         val variants = experiment.variants.filter { it.weight > 0 }
         val goal = experiment.goalEventName
         val since = now.minusDays(LOOKBACK_DAYS)
-        val qa = checkQa(experimentId, variants.map { it.name }, goal, since, now)
+        val qa = checkQa(experimentId, variants.map { it.name }, goal, now)
         val qaGoalConfirmed = qa.qaCoverage?.converted?.let { it > 0 } == true
         return ExperimentPreflight(experiment, now, listOf(
             checkVariants(experiment, variants), checkGoal(goal, since, now, qaGoalConfirmed), qa,
@@ -145,32 +142,15 @@ class ExperimentPreflightService(
         return PreflightCheck(area, finding, "$goal · 마지막 수집 ${UTC_MINUTES.format(last)}")
     }
 
-    private fun checkQa(id: Long, variants: List<String>, goal: String, since: LocalDateTime, now: LocalDateTime): PreflightCheck {
-        val area = PreflightArea.QA
-        if (variants.isEmpty()) return PreflightCheck(area, PreflightFinding.QA_NO_ASSIGNMENT)
-
-        val assignments = qaAssignments.countActiveByVariant(id, now, variants).associate { it.variant to it.total }
-        val evidence = if (assignments.isEmpty()) emptyMap() else {
-            qaExposures.findCurrentEvidence(id, goal, since, now).associateBy { it.variant }
-        }
-        val rows = variants.map { name ->
-            val count = assignments[name] ?: 0L
-            val observation = evidence[name]
-            val stage = when {
-                count == 0L -> PreflightQaStage.ASSIGNMENT_NEEDED
-                observation?.lastExposureAt == null -> PreflightQaStage.EXPOSURE_PENDING
-                observation.lastConversionAt == null -> PreflightQaStage.CONVERSION_PENDING
-                observation.lastConversionFromRecentExposureAt == null -> PreflightQaStage.RECENT_EXPOSURE_CONVERSION_PENDING
-                else -> PreflightQaStage.COMPLETE
-            }
-            PreflightQaVariant(name, count, observation?.lastExposureAt, observation?.lastConversionAt, stage)
-        }
+    private fun checkQa(id: Long, variants: List<String>, goal: String, now: LocalDateTime): PreflightCheck {
+        if (variants.isEmpty()) return PreflightCheck(PreflightArea.QA, PreflightFinding.QA_NO_ASSIGNMENT)
+        val coverage = qaCoverage.inspect(id, variants, goal, now)
         val finding = when {
-            assignments.isEmpty() -> PreflightFinding.QA_NO_ASSIGNMENT
-            rows.all { it.stage == PreflightQaStage.COMPLETE } -> PreflightFinding.QA_COMPLETE
+            coverage.variants.none { it.assignmentCount > 0 } -> PreflightFinding.QA_NO_ASSIGNMENT
+            coverage.completed == coverage.total -> PreflightFinding.QA_COMPLETE
             else -> PreflightFinding.QA_INCOMPLETE
         }
-        return PreflightCheck(area, finding, qaCoverage = PreflightQaCoverage(rows))
+        return PreflightCheck(PreflightArea.QA, finding, qaCoverage = coverage)
     }
 
     private fun checkSample(experiment: ExperimentEntity, id: Long, variantCount: Int): PreflightCheck {
