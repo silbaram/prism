@@ -13,6 +13,7 @@ import io.github.silbaram.prism.admin.service.AnalysisPlanService
 import org.springframework.web.servlet.mvc.support.RedirectAttributes
 import java.security.Principal
 import io.github.silbaram.prism.core.model.FeatureSettings
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import org.springframework.boot.info.BuildProperties
 import org.springframework.http.CacheControl
@@ -30,7 +31,7 @@ class SdkGuideController(private val experiments: ExperimentService, private val
     @GetMapping
     fun index(@PathVariable id: Long, @RequestParam(required = false) eventName: String?,
               @RequestParam(defaultValue = "false") checklist: Boolean, model: Model): String {
-        val experiment = experiments.getExperimentById(id)
+        val experiment = experiments.getExperimentWithVariants(id)
         if (model.getAttribute("canManageExperiments") == true) {
             val control = plans.controlVariant(id)
             model.addAttribute("briefControl", control ?: experiment.variants.firstOrNull { it.weight > 0 }?.name)
@@ -83,24 +84,25 @@ class SdkGuideController(private val experiments: ExperimentService, private val
     @PostMapping("/ui-suggestions")
     @ResponseBody
     fun suggest(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam screen: String,
-                @RequestParam(defaultValue = "") intent: String): ResponseEntity<List<String>> {
-        val experiment = experiments.getExperimentById(id)
-        if (experiment.editVersion != editVersion) return ResponseEntity.status(409).build()
-        val control = if (experiment.featureKey == null) plans.controlVariant(id) else null
-        val result = suggestions.suggest(experiment, screen, intent, control) ?: return ResponseEntity.status(503).build()
-        return ResponseEntity.ok(result)
-    }
+                @RequestParam(defaultValue = "") intent: String): ResponseEntity<List<String>> =
+        generate(id, editVersion) { experiment ->
+            val control = if (experiment.featureKey == null) plans.controlVariant(id) else null
+            suggestions.suggest(experiment, screen, intent, control)
+        }
 
     @PostMapping("/brief-review")
     @ResponseBody
     fun review(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam screen: String,
-               @RequestParam(defaultValue = "") intent: String, @RequestParam displays: String): ResponseEntity<List<BriefFinding>> {
-        val experiment = experiments.getExperimentById(id)
+               @RequestParam(defaultValue = "") intent: String, @RequestParam displays: String): ResponseEntity<List<BriefFinding>> =
+        generate(id, editVersion) { reviews.review(it, screen, intent, displays) }
+
+    private fun <T : Any> generate(id: Long, editVersion: Long, action: (ExperimentEntity) -> T?): ResponseEntity<T> {
+        val experiment = experiments.getExperimentWithVariants(id)
         if (experiment.editVersion != editVersion) return ResponseEntity.status(409).build()
-        val findings = reviews.review(experiment, screen, intent, displays)
-        // The provider call can outlive a concurrent edit. Never attach feedback to a newer definition.
+        // Keep the model call outside the read transaction. Discard stale successes and failures alike.
+        val result = action(experiment)
         if (!experiments.isCurrentVersion(id, editVersion)) return ResponseEntity.status(409).build()
-        if (findings == null) return ResponseEntity.status(503).build()
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(findings)
+        if (result == null) return ResponseEntity.status(503).build()
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result)
     }
 }

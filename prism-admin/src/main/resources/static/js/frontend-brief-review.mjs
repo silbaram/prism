@@ -66,8 +66,9 @@ export function setupComparison(get, experiment, weights, draft) {
     const base = get('base'), against = get('against'), only = get('only-diff');
     if (!base) return () => {};
     const table = get('diff');
-    const firstOther = () => base.value === '0' ? '1' : '0';
-    against.value = firstOther();
+    const document = table.ownerDocument;
+    const participating = weights.findIndex((weight, i) => i !== Number(base.value) && Number(weight) > 0);
+    against.value = participating >= 0 ? String(participating) : (base.value === '0' ? '1' : '0');
 
     function render() {
         const changes = compareVariants(experiment, draft().items, weights, Number(base.value), Number(against.value));

@@ -232,6 +232,11 @@ class ExperimentService(
     @Transactional(readOnly = true)
     fun getExperimentById(id: Long): ExperimentEntity = findByIdOrThrow(id)
 
+    // Read the revision and ordered settings together before handing any data to a provider.
+    @Transactional(readOnly = true)
+    fun getExperimentWithVariants(id: Long): ExperimentEntity =
+        experimentRepository.findWithVariantsById(id) ?: throw ExperimentNotFoundException(id)
+
     @Transactional(readOnly = true)
     fun isConfigurationLocked(id: Long): Boolean = isLocked(findByIdOrThrow(id))
 

@@ -23,6 +23,9 @@ interface ExperimentRepository : JpaRepository<ExperimentEntity, Long> {
     @Query("SELECT DISTINCT g FROM ExperimentEntity e JOIN e.guardrailEventNames g WHERE g LIKE :pattern ESCAPE '!' ORDER BY g")
     fun findGuardrailNames(pattern: String, pageable: Pageable): List<String>
 
+    @Query("SELECT e FROM ExperimentEntity e LEFT JOIN FETCH e.variants WHERE e.id = :id")
+    fun findWithVariantsById(id: Long): ExperimentEntity?
+
     fun existsByIdAndEditVersion(id: Long, editVersion: Long): Boolean
 
     fun existsByFeatureKeyAndStatusInAndIdNot(featureKey: String, statuses: Set<ExperimentStatus>, id: Long): Boolean

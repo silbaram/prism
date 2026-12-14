@@ -544,3 +544,51 @@ test('review prevents duplicate requests and discards late feedback even after u
     assert.ok(f['ai-review'].hidden && f['ai-request'].disabled && f.copy.disabled && f.save.disabled);
     assert.equal(f.conflict.hidden, false);
 });
+
+test('local framework and confirmation changes keep paid feedback for the same provider inputs', async () => {
+    let reviews = 0;
+    const f = fixture({size: 0}, {size: 1}, async url => {
+        if (url === '/prism/suggestions') return {ok: true, json: async () => ['기존', '한 줄로 표시']};
+        reviews++;
+        return {ok: true, json: async () => [feedback]};
+    }, {review: true});
+    await f.suggest.click();
+    f.proposals[1].button.click();
+    f.intent.value = '내용 강조';
+    f.intent.input();
+    assert.ok(!f.reviews[1].hidden && f.copy.disabled);
+    await f['ai-request'].click();
+    f.framework.value = 'Vue';
+    f.framework.input();
+    assert.equal(f['ai-findings'].children.length, 1);
+    f.reviews[1].button.click();
+    assert.equal(f['ai-findings'].children.length, 1);
+    assert.equal(f.copy.disabled, false);
+    f.histories[1].button.click();
+    assert.equal(f['ai-findings'].children.length, 0);
+    assert.equal(reviews, 1);
+});
+
+test('initial comparison prefers another participating variant and still allows a zero-weight alternative', async () => {
+    const {setupComparison} = await import('../../main/resources/static/js/frontend-brief-review.mjs');
+    const controls = {};
+    for (const name of ['base', 'against', 'only-diff', 'diff-count', 'base-name', 'against-name', 'no-diff', 'diff']) {
+        controls[name] = {addEventListener(type, fn) { this[type] = fn; }};
+    }
+    const variants = ['Off', 'Control', 'Treatment'].map(name => ({name}));
+    const create = () => ({dataset: {}, append() {}});
+    controls.diff.ownerDocument = {createDocumentFragment: create, createElement: create};
+    controls.diff.replaceChildren = () => {};
+    controls.against.options = variants.map((_, i) => ({value: String(i)}));
+    controls.base.value = '1';
+    const setup = weights => setupComparison(id => controls[id], {variants}, weights,
+        () => ({items: variants.map(() => ({text: ''}))}));
+    setup(['0', '50', '50']);
+    assert.equal(controls['against-name'].textContent, 'Treatment');
+    assert.equal(controls.against.options[0].disabled, false);
+    controls.base.value = '2';
+    controls.base.change();
+    assert.equal(controls['against-name'].textContent, 'Control');
+    setup(['0', '0', '100']);
+    assert.equal(controls['against-name'].textContent, 'Off');
+});

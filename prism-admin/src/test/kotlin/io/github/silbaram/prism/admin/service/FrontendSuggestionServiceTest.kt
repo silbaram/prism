@@ -39,15 +39,15 @@ class FrontendSuggestionServiceTest {
         experiment.variants.forEach { it.settingsJson = null }
         assertThrows(IllegalArgumentException::class.java) { suggestions.suggest(experiment, "요약", " ") }
         every { ai.complete(any(), any(), any()) } returns """{"1":"유지","2":"강조"}"""
-        assertEquals(listOf("유지", "강조"), suggestions.suggest(experiment, "버튼", "주문 유도"))
+        assertEquals(listOf("기존 화면과 동작을 유지합니다.", "강조"), suggestions.suggest(experiment, "버튼", "주문 유도"))
     }
 
     @Test
     fun `code based suggestions preserve the planned control without disclosing its name`() {
         experiment.featureKey = null
         val prompt = slot<String>()
-        every { ai.complete(capture(prompt), any(), any()) } returns """{"1":"강조","2":"유지"}"""
-        assertEquals(listOf("강조", "유지"), suggestions.suggest(experiment, "요약", "주문 유도", "private B"))
+        every { ai.complete(capture(prompt), any(), any()) } returns """{"1":"강조","2":"대조군 배경 교체"}"""
+        assertEquals(listOf("강조", "기존 화면과 동작을 유지합니다."), suggestions.suggest(experiment, "요약", "주문 유도", "private B"))
         assertTrue(prompt.captured.contains("Keep screen 2 unchanged"))
         assertFalse(prompt.captured.contains("private B"))
     }
@@ -56,7 +56,8 @@ class FrontendSuggestionServiceTest {
     fun `malformed partial and unsafe responses are discarded as a whole`() {
         for (response in listOf(null, "{}", """{"1":"기존"}""", """{"1":"유지","1":"다른 제안","2":"강조"}""",
             """{"1":"유지","3":"강조"}""", """{"1":true,"2":"강조"}""", """{"1":"유지","2":" "}""",
-            """{"1":"유지","2":"<script>"}""", """{"1":"유지","2":"강조"} {}""",
+            """{"1":"유지","2":"https://example.com"}""", """{"1":"유지","2":"a\u202eb"}""",
+            """{"1":"유지","2":"\ud800"}""", """{"1":"유지","2":"<script>"}""", """{"1":"유지","2":"강조"} {}""",
             """{"1":"유지","2":"${"a".repeat(241)}"}""")) {
             every { ai.complete(any(), any(), any()) } returns response
             assertNull(suggestions.suggest(experiment, "요약", ""), response)

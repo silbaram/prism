@@ -12,6 +12,12 @@ internal object FrontendAi {
     private val mapper = jacksonObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
 
+    private val unsafe = Regex("""[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}<>`]|://|www\.""", RegexOption.IGNORE_CASE)
+
+    fun plainText(node: JsonNode, limit: Int): String? = node.textValue()?.takeIf {
+        it.isNotBlank() && it.length <= limit && !unsafe.containsMatchIn(it)
+    }?.trim()
+
     fun parse(text: String): JsonNode? = try { mapper.readTree(text) } catch (_: JsonProcessingException) { null }
 
     fun serialize(payload: Map<String, Any>): String = mapper.writeValueAsString(payload)

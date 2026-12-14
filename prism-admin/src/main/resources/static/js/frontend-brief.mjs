@@ -225,15 +225,15 @@ export function setupBrief(panel, browser = window) {
         render();
     });
 
-    function changed(changedRow) {
+    function changed({row, reviewInputChanged = true} = {}) {
         if (stale || previous) return;
-        aiReview?.invalidate();
+        if (reviewInputChanged) aiReview?.invalidate();
         ack.checked = false;
         invalidDraft = false;
         revision++;
         status.textContent = '';
         storeDraft();
-        render(changedRow);
+        render(row);
     }
 
     function fillFields() {
@@ -262,7 +262,7 @@ export function setupBrief(panel, browser = window) {
     intent.addEventListener('input', onContextChange);
     framework.addEventListener('input', () => {
         draft.framework = framework.value;
-        changed();
+        changed({reviewInputChanged: false});
     });
     hypothesis?.addEventListener('click', () => {
         intent.value = hypothesis.dataset.text;
@@ -274,17 +274,17 @@ export function setupBrief(panel, browser = window) {
             const item = draft.items[i];
             item.text = row.input.value;
             if (!item.text.trim()) item.ai = item.review = false;
-            changed(row);
+            changed({row});
         });
         row.review.querySelector('button').addEventListener('click', () => {
             draft.items[i].review = false;
-            changed(row);
+            changed({row, reviewInputChanged: false});
             row.input.focus();
         });
         row.history.querySelector('button').addEventListener('click', () => {
             undoSuggestion(draft.items[i]);
             row.input.value = draft.items[i].text;
-            changed(row);
+            changed({row});
             row.input.focus();
         });
         row.proposal?.querySelector('button').addEventListener('click', () => {
@@ -292,7 +292,7 @@ export function setupBrief(panel, browser = window) {
             row.input.value = draft.items[i].text;
             row.proposal.hidden = true;
             if (rows.every(r => r.proposal.hidden)) notice.textContent = '모든 제안을 반영했습니다. 문구를 검토하고 수정하세요.';
-            changed(row);
+            changed({row});
             row.input.focus();
         });
     });

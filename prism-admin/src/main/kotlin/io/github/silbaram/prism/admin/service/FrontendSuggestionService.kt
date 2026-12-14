@@ -19,19 +19,20 @@ class FrontendSuggestionService(private val ai: ExperimentAiClient) {
         val configurations = groups.distinct().associate { (it + 1).toString() to settings[it] }
         val payload = mapOf("screen" to screen.trim(), "intent" to intent.trim(), "configurations" to configurations)
         // Send a number only, keeping variant names and the statistical plan private.
-        val prompt = if (experiment.featureKey == null) {
-            val index = experiment.variants.indexOfFirst { it.weight > 0 && (control == null || it.name == control) }
-            if (index < 0) return null
-            PROMPT + "\nKeep screen ${index + 1} unchanged. Suggest a distinct visual change per other screen based on the intent."
-        } else PROMPT
+        val controlIndex = if (experiment.featureKey == null) {
+            experiment.variants.indexOfFirst { it.weight > 0 && (control == null || it.name == control) }
+                .takeIf { it >= 0 } ?: return null
+        } else null
+        val prompt = if (controlIndex == null) PROMPT else
+            PROMPT + "\nKeep screen ${controlIndex + 1} unchanged. Suggest a distinct visual change per other screen based on the intent."
         val text = ai.complete(prompt, FrontendAi.serialize(payload), 200 + 150 * configurations.size)
             ?: return null
         val result = FrontendAi.parse(text) ?: return null
         if (!result.isObject || result.size() != configurations.size) return null
         return groups.map { index ->
-            val description = result.path((index + 1).toString()).textValue()?.trim() ?: return null
-            if (description.length !in 1..240 || description.any { it.isISOControl() || it in "<>`" }) return null
-            description
+            val description = FrontendAi.plainText(result.path((index + 1).toString()), 240) ?: return null
+            // A generated suggestion must never redefine the baseline in a code-based experiment.
+            if (index == controlIndex) "기존 화면과 동작을 유지합니다." else description
         }
     }
 
