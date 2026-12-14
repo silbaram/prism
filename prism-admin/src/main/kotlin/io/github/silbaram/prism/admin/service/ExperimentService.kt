@@ -213,6 +213,10 @@ class ExperimentService(
     }
 
     @Transactional(readOnly = true)
+    fun isCurrentVersion(id: Long, editVersion: Long): Boolean =
+        experimentRepository.existsByIdAndEditVersion(id, editVersion)
+
+    @Transactional(readOnly = true)
     fun getExperimentById(id: Long): ExperimentEntity = findByIdOrThrow(id)
 
     @Transactional(readOnly = true)

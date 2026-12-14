@@ -16,6 +16,8 @@ def verify_frontend_brief(page):
     page.wait_for_url("**/integration#frontend-brief")
     page.locator("#brief-target").wait_for()
     assert page.locator("#brief-copy").is_disabled()
+    page.locator("#brief-next").click()
+    assert page.evaluate("document.activeElement.id") == "brief-target"
     page.fill("#brief-target", "주문 요약")
     assert not page.locator("#brief-suggest").count()
     assert "구매가 증가" not in page.locator("#brief-preview").input_value()
@@ -31,9 +33,22 @@ def verify_frontend_brief(page):
     assert spec["featureKey"] == "checkout.summary" and spec["defaults"] == {"layout": "standard"}
     assert {v["name"]: v["values"]["layout"] for v in spec["variants"]} == {"A": "standard", "B": "compact"}
     assert spec["variants"][1]["display"] == "총액만 먼저 표시"
-    with page.expect_download() as download:
+    page.reload()
+    assert page.locator("#brief-preview").input_value() == preview
+    page.fill("#guideEvent", "refund")
+    page.locator("form:has(#guideEvent) button").click()
+    page.wait_for_url("**/integration?eventName=refund")
+    assert page.locator("#brief-target").is_visible()
+    assert page.locator("#brief-preview").input_value() == preview
+    with page.expect_request("**/brief-version") as check, page.expect_download() as download:
         page.locator("#brief-save").click()
+    assert re.fullmatch(r"editVersion=\d+", check.value.post_data)
     assert download.value.path().read_text(encoding="utf-8") == preview
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#brief-clear").click()
+    page.reload()
+    assert not page.locator("#brief-target").input_value()
+    assert page.locator("#brief-copy").is_disabled()
 
 
 def verify_checkout(browser, example, api, key, sql):

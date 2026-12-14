@@ -1,49 +1,73 @@
-const {test} = require('node:test');
+const {test, before} = require('node:test');
 const assert = require('node:assert/strict');
-const {readFileSync} = require('node:fs');
-const {join} = require('node:path');
-const {runInNewContext} = require('node:vm');
 
-const script = readFileSync(join(__dirname, '../../main/resources/static/js/frontend-brief.js'), 'utf8');
+let setupBrief;
+before(async () => {
+    ({setupBrief} = await import('../../main/resources/static/js/frontend-brief.mjs'));
+});
 
-function fixture(defaults, treatment, fetch) {
-    function field() {
-        return {value: '', disabled: true, focus() {}, addEventListener(name, fn) { this[name] = fn; }};
-    }
-    const target = field(), preview = field(), copy = field(), save = field(), status = field();
-    const intent = field(), framework = field(), notice = field();
-    const suggest = fetch && {...field(), dataset: {url: '/prism/suggestions', version: '2', csrf: 'token'}};
-    const controls = {target, preview, copy, save, status, intent, framework, suggest, 'suggestion-status': notice};
-    const proposals = [0, 1].map(() => ({
-        hidden: true, span: field(), button: field(), querySelector(selector) { return this[selector]; }
-    }));
-    const changes = [field(), field()];
-    const variants = [defaults, treatment].map((values, i) => ({
-        dataset: {variant: i === 0 ? 'A' : 'B'},
-        querySelector(selector) {
-            if (selector === 'code') return {textContent: JSON.stringify(values)};
-            if (selector === '.prism-brief-proposal') return proposals[i];
-            if (selector === 'textarea') return changes[i];
-        }
-    }));
-    const featureKey = defaults ? 'checkout.summary' : undefined;
-    const panel = {
-        ...field(),
-        dataset: {experiment: 'summary-test', feature: featureKey, goal: 'purchase', description: 'private draft', defaults: JSON.stringify(defaults)},
-        querySelector(selector) { return controls[selector.slice('#brief-'.length)]; },
-        querySelectorAll() { return variants; }
+function storage() {
+    const entries = new Map();
+    return {
+        getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value),
+        removeItem: key => entries.delete(key), entries
     };
-    const document = {getElementById(id) {
-        if (id === 'frontend-brief') return panel;
-        if (id === 'httpEvaluation' && featureKey) return {
-            textContent: JSON.stringify({featureKey, defaults, userId: 'user-123', apiKey: 'secret'})
+}
+
+function fixture(defaults, treatment, fetch, options = {}) {
+    function field() {
+        return {
+            value: '', textContent: '', hidden: false, disabled: false,
+            focus() { this.focused = true; }, scrollIntoView() {},
+            addEventListener(name, fn) { this[name] = fn; },
+            setAttribute(name, value) { this[name] = value; }
         };
-    }};
-    runInNewContext(script, {document, location: {hash: '#frontend-brief'}, navigator: {}, URLSearchParams, fetch});
-    target.value = ' 주문 요약 ';
-    target.input?.();
-    return {...controls, changes, proposals, notice, update: () => panel.input?.(),
-        spec: () => JSON.parse(preview.value.split('```json\n')[1].split('\n```')[0])};
+    }
+    function area() {
+        return {...field(), hidden: true, span: field(), button: field(), querySelector(selector) { return this[selector]; }};
+    }
+    const controls = {};
+    for (const id of ['target','framework','intent','preview','copy','save','status','next','progress','meter','fields',
+        'conflict','original','warning','comparison','recover','recovery-status','reload','contents','import','draft-status',
+        'clear','screen','suggestion-status']) controls[id] = field();
+    controls.copy.disabled = controls.save.disabled = controls.conflict.hidden = true;
+    if (fetch) controls.suggest = {...field(), dataset: {url: '/prism/suggestions'}};
+    const proposals = [area(), area()], histories = [area(), area()], reviews = [area(), area()];
+    const changes = [field(), field()];
+    const variants = [defaults, treatment].map((values, i) => {
+        const children = {
+            code: {textContent: JSON.stringify(values)}, textarea: changes[i],
+            '.prism-brief-proposal': fetch ? proposals[i] : null, '.prism-brief-state': field(),
+            '.prism-brief-review': reviews[i], '.prism-brief-history': histories[i]
+        };
+        return {dataset: {variant: i === 0 ? 'A' : (options.second || 'B')}, querySelector: name => children[name]};
+    });
+    const panel = {
+        dataset: {
+            experiment: 'summary-test', feature: defaults ? 'checkout.summary' : undefined, goal: 'purchase',
+            description: 'private draft', defaults: JSON.stringify(defaults), version: '2', csrf: 'token',
+            versionUrl: '/prism/brief-version', owner: 'manager', stage: 'test', ...options.data
+        },
+        querySelector: selector => controls[selector.slice('#brief-'.length)],
+        querySelectorAll: () => variants
+    };
+    const copied = [];
+    const browser = {
+        fetch, sessionStorage: options.storage || storage(), confirm: () => true,
+        navigator: {clipboard: {writeText: async text => copied.push(text)}},
+        location: {hash: '#frontend-brief', pathname: options.path || '/experiments/1/integration'},
+        addEventListener(name, fn) { this[name] = fn; }, removeEventListener(name) { delete this[name]; }
+    };
+    setupBrief(panel, browser);
+    if (!options.restore) {
+        controls.target.value = ' 주문 요약 ';
+        controls.target.input?.();
+    }
+    return {...controls, changes, proposals, histories, reviews, browser, copied, notice: controls['suggestion-status'],
+        update() {
+            for (const field of [controls.target, controls.intent, controls.framework, ...changes]) field.input?.();
+        },
+        spec: () => JSON.parse(controls.preview.value.split('```json\n')[1].split('\n```')[0])};
 }
 
 test('the brief preserves typed UI values and excludes unrelated request and experiment fields', () => {
@@ -136,8 +160,14 @@ test('suggestions require a click and manual acceptance for each row', async () 
     f.proposals[1].button.click();
     assert.equal(f.spec().variants[1].display, '크게 표시');
     assert.equal(f.spec().variants[0].display, '작성 중인 내용');
+    f.intent.value = '가입 절차 단축';
     f.intent.input();
     assert.ok(f.proposals[0].hidden);
+    assert.ok(f.copy.disabled && f.save.disabled);
+    assert.equal(f.preview.value, '');
+    assert.equal(f.changes[1].value, '크게 표시');
+    f.reviews[1].button.click();
+    assert.equal(f.spec().variants[1].display, '크게 표시');
 });
 
 test('a late suggestion is discarded after a target change even if the user returns to the original value', async () => {
@@ -159,8 +189,8 @@ test('a late suggestion is discarded after a target change even if the user retu
     assert.equal(f.notice.textContent, '');
 });
 
-test('unavailable, stale or partial suggestions leave manual export usable', async () => {
-    for (const response of [{ok: false}, {status: 409}, {ok: true, json: async () => ['partial']}]) {
+test('unavailable or partial suggestions leave manual export usable', async () => {
+    for (const response of [{ok: false}, {ok: true, json: async () => ['partial']}]) {
         const f = fixture({size: 0}, {size: 1}, async () => response);
         f.update();
         const before = f.preview.value;
@@ -170,4 +200,183 @@ test('unavailable, stale or partial suggestions leave manual export usable', asy
         assert.equal(f.preview.value, before);
         assert.equal(f.copy.disabled, false);
     }
+});
+
+test('review and undo survive reload without persisting credentials, settings or unused suggestions', async () => {
+    const store = storage();
+    const fetch = async () => ({ok: true, json: async () => ['미사용 제안', '총액만 표시']});
+    const f = fixture({size: 0}, {size: 1}, fetch, {storage: store});
+    f.changes[1].value = '직접 작성';
+    f.changes[1].input();
+    await f.suggest.click();
+    assert.equal(f.proposals[1].button.textContent, '기존 문구 교체');
+    f.proposals[1].button.click();
+    f.target.value = '회원 가입';
+    f.target.input();
+    const saved = [...store.entries.values()][0];
+    assert.doesNotMatch(saved, /미사용 제안|private draft|token|size|user-123|secret/);
+    const resumed = fixture({size: 0}, {size: 1}, null, {storage: store, restore: true});
+    assert.ok(resumed.copy.disabled && resumed.save.disabled);
+    assert.equal(resumed.reviews[1].hidden, false);
+    assert.equal(resumed.histories[1].span.textContent, '직접 작성');
+    resumed.histories[1].button.click();
+    assert.equal(resumed.spec().variants[1].display, '직접 작성');
+    resumed.clear.click();
+    assert.equal(store.entries.size, 0);
+    assert.ok(resumed.copy.disabled);
+});
+
+test('changing context invalidates AI suggestions in history and caps undo at five replacements', async () => {
+    let sequence = 0;
+    const f = fixture({size: 0}, {size: 1}, async () => ({ok: true, json: async () => ['A', 'B' + ++sequence]}));
+    for (let i = 0; i < 6; i++) {
+        await f.suggest.click();
+        f.proposals[1].button.click();
+    }
+    f.target.value = '다른 화면';
+    f.target.input();
+    f.reviews[1].button.click();
+    for (let i = 5; i > 0; i--) {
+        f.histories[1].button.click();
+        assert.equal(f.changes[1].value, 'B' + i);
+        assert.ok(f.copy.disabled && !f.reviews[1].hidden);
+    }
+    assert.ok(f.histories[1].hidden);
+});
+
+test('stale drafts are isolated by manager, environment and path and imported only by exact name', () => {
+    const store = storage();
+    const f = fixture(null, null, null, {storage: store});
+    f.changes[0].value = '기존 화면';
+    f.changes[1].value = 'B 전용';
+    f.update();
+    const reopen = options => fixture(null, null, null, {storage: store, restore: true, ...options});
+    for (const other of [{data: {owner: 'other'}}, {data: {stage: 'production'}}, {path: '/experiments/2/integration'}]) {
+        assert.equal(reopen(other).target.value, '');
+    }
+    const g = reopen({second: 'C', data: {version: '3', goal: 'paid'}});
+    assert.ok(!g.conflict.hidden && g.copy.disabled && g.save.disabled);
+    assert.match(g.comparison.textContent, /purchase.*A, B\n?.*\n.*paid.*A, C/);
+    assert.equal(g.target.value, '');
+    g.import.click();
+    assert.equal(g.target.value, f.target.value);
+    assert.equal(g.changes[0].value, '기존 화면');
+    assert.equal(g.changes[1].value, '');
+    assert.ok(g.copy.disabled);
+    g.next.onclick();
+    assert.ok(g.changes[0].focused);
+    g.reviews[0].button.click();
+    assert.match(g.progress.textContent, /1\/2/);
+    g.next.onclick();
+    assert.ok(g.changes[1].focused);
+    g.changes[1].value = '새 화면';
+    g.changes[1].input();
+    assert.equal(g.spec().goalEvent, 'paid');
+    assert.doesNotMatch(g.preview.value, /B 전용/);
+});
+
+test('blocked storage warns before leaving and malformed drafts cannot enter the prompt', () => {
+    const deny = () => { throw new Error('storage disabled'); };
+    const f = fixture({size: 0}, {size: 1}, null, {storage: {getItem: deny, setItem: deny}});
+    assert.match(f['draft-status'].textContent, /임시 저장을 사용할 수 없습니다/);
+    assert.ok(f.browser.beforeunload);
+    assert.equal(f.copy.disabled, false);
+    for (const raw of ['not-json', '{}', '{"items":[null]}']) {
+        const recovered = fixture(null, null, null, {storage: {getItem: () => raw}, restore: true});
+        assert.equal(recovered.target.value, '');
+        assert.equal(recovered.preview.value, '');
+        assert.ok(recovered.copy.disabled);
+        assert.equal(recovered.clear.disabled, false);
+    }
+});
+
+test('retry failures keep unused suggestions until the context changes', async () => {
+    const responses = [
+        {ok: true, json: async () => ['기존', '이전 제안']}, {ok: false, status: 503},
+        {ok: true, json: async () => ['불완전']}, {ok: true, json: async () => ['기존', '새 제안']}
+    ];
+    const f = fixture({size: 0}, {size: 1}, async () => responses.shift());
+    await f.suggest.click();
+    f.proposals[0].button.click();
+    for (let i = 0; i < 2; i++) {
+        const pending = f.suggest.click();
+        assert.equal(f.proposals[1].hidden, false);
+        await pending;
+        assert.ok(f.proposals[0].hidden);
+        assert.equal(f.proposals[1].span.textContent, '이전 제안');
+        assert.match(f.notice.textContent, /유지/);
+    }
+    await f.suggest.click();
+    assert.equal(f.proposals[1].span.textContent, '새 제안');
+    assert.equal(f.changes[0].value, '기존');
+});
+
+test('a conflict on any action blocks the stale page even after later edits', async () => {
+    for (const action of ['copy', 'save', 'suggest']) {
+        let resolve;
+        const f = fixture({size: 0}, {size: 1}, () => new Promise(done => { resolve = done; }));
+        const pending = f[action].click();
+        f.target.value = '다른 화면';
+        f.target.input();
+        resolve({status: 409});
+        await pending;
+        f.intent.input();
+        assert.ok(!f.conflict.hidden && f.copy.disabled && f.save.disabled && f.suggest.disabled);
+        assert.equal(f.preview.value, '');
+        assert.equal(f.copied.length, 0);
+        await f.recover.click();
+        assert.match(f.copied[0], /다른 화면/);
+        assert.doesNotMatch(f.copied[0], /구현과 검증|purchase/);
+    }
+});
+
+test('both export actions check only the revision and fail closed on unexpected responses', async () => {
+    const calls = [];
+    const f = fixture({size: 0}, {size: 1}, async (url, request) => {
+        calls.push({url, request});
+        return {ok: true, status: calls.length === 3 ? 204 : 200};
+    });
+    await f.copy.click();
+    await f.save.click();
+    assert.equal(f.copied.length, 0);
+    assert.match(f.status.textContent, /확인하지 못했습니다/);
+    await f.copy.click();
+    assert.deepEqual(f.copied, [f.preview.value]);
+    assert.equal(calls.length, 3);
+    for (const {url, request} of calls) {
+        assert.equal(url, '/prism/brief-version');
+        assert.equal(request.headers['X-CSRF-TOKEN'], 'token');
+        assert.deepEqual(Object.fromEntries(request.body), {editVersion: '2'});
+    }
+});
+
+test('export cannot use an earlier check when the user edits while waiting', async () => {
+    let resolve;
+    const f = fixture({size: 0}, {size: 1}, () => new Promise(done => { resolve = done; }));
+    const pending = f.copy.click();
+    assert.ok(f.copy.disabled && f.save.disabled);
+    f.changes[1].value = '새 문구';
+    f.changes[1].input();
+    resolve({status: 204});
+    await pending;
+    assert.equal(f.copied.length, 0);
+    assert.ok(!f.copy.disabled && !f.save.disabled);
+});
+
+test('network errors allow retry and a denied clipboard reveals and selects the verified preview', async () => {
+    let offline = true;
+    const f = fixture({size: 0}, {size: 1}, async () => {
+        if (offline) throw new Error('network unavailable');
+        return {status: 204};
+    });
+    f.browser.navigator.clipboard = undefined;
+    f.preview.closest = () => f.contents;
+    f.preview.select = () => { f.preview.selected = true; };
+    await f.copy.click();
+    assert.ok(!f.preview.selected && !f.copy.disabled && !f.save.disabled);
+    assert.match(f.status.textContent, /다시 시도/);
+    offline = false;
+    await f.copy.click();
+    assert.ok(f.contents.open && f.preview.focused && f.preview.selected);
+    assert.match(f.status.textContent, /길게/);
 });

@@ -47,6 +47,13 @@ class SdkGuideController(private val experiments: ExperimentService, private val
         return "experiment/integration"
     }
 
+    // This check receives only the revision, never the text being exported.
+    @PostMapping("/brief-version")
+    @ResponseBody
+    fun checkBriefVersion(@PathVariable id: Long, @RequestParam editVersion: Long): ResponseEntity<Void> =
+        if (experiments.isCurrentVersion(id, editVersion)) ResponseEntity.noContent().build()
+        else ResponseEntity.status(409).build()
+
     @PostMapping("/ui-suggestions")
     @ResponseBody
     fun suggest(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam screen: String,
