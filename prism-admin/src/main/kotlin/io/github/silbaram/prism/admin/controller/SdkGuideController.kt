@@ -3,6 +3,9 @@ package io.github.silbaram.prism.admin.controller
 import io.github.silbaram.prism.admin.exception.requireValidInput as require
 import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
+import io.github.silbaram.prism.admin.service.BriefFinding
+import io.github.silbaram.prism.admin.service.FrontendAi
+import io.github.silbaram.prism.admin.service.FrontendBriefReviewService
 import io.github.silbaram.prism.admin.service.FrontendSuggestionService
 import io.github.silbaram.prism.admin.service.SdkGuideService
 import io.github.silbaram.prism.admin.service.ImplementationChecklistService
@@ -12,6 +15,7 @@ import java.security.Principal
 import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import org.springframework.boot.info.BuildProperties
+import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -22,7 +26,7 @@ import org.springframework.web.bind.annotation.*
 class SdkGuideController(private val experiments: ExperimentService, private val guide: SdkGuideService,
                          private val build: BuildProperties, private val features: FeatureDefinitionService,
                          private val implementation: ImplementationChecklistService, private val plans: AnalysisPlanService,
-                         private val suggestions: FrontendSuggestionService) {
+                         private val suggestions: FrontendSuggestionService, private val reviews: FrontendBriefReviewService) {
     @GetMapping
     fun index(@PathVariable id: Long, @RequestParam(required = false) eventName: String?,
               @RequestParam(defaultValue = "false") checklist: Boolean, model: Model): String {
@@ -39,7 +43,7 @@ class SdkGuideController(private val experiments: ExperimentService, private val
         model.addAttribute("eventName", selected)
         model.addAttribute("sdkVersion", build.version)
         model.addAttribute("aiStatus", suggestions.status)
-        model.addAttribute("supportsSuggestions", suggestions.status.ready && suggestions.supports(experiment))
+        model.addAttribute("supportsSuggestions", suggestions.status.ready && FrontendAi.supports(experiment))
         val feature = experiment.featureKey
         val defaults = feature?.let { features.fields(it).mapValues { field -> field.value.defaultValue } }
         model.addAttribute("briefDefaults", defaults?.let { FeatureSettings.write(it) })
@@ -85,5 +89,18 @@ class SdkGuideController(private val experiments: ExperimentService, private val
         val control = if (experiment.featureKey == null) plans.controlVariant(id) else null
         val result = suggestions.suggest(experiment, screen, intent, control) ?: return ResponseEntity.status(503).build()
         return ResponseEntity.ok(result)
+    }
+
+    @PostMapping("/brief-review")
+    @ResponseBody
+    fun review(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam screen: String,
+               @RequestParam(defaultValue = "") intent: String, @RequestParam displays: String): ResponseEntity<List<BriefFinding>> {
+        val experiment = experiments.getExperimentById(id)
+        if (experiment.editVersion != editVersion) return ResponseEntity.status(409).build()
+        val findings = reviews.review(experiment, screen, intent, displays)
+        // The provider call can outlive a concurrent edit. Never attach feedback to a newer definition.
+        if (!experiments.isCurrentVersion(id, editVersion)) return ResponseEntity.status(409).build()
+        if (findings == null) return ResponseEntity.status(503).build()
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(findings)
     }
 }

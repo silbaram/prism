@@ -3,6 +3,7 @@ import {
     readExperiment, sameExperiment, undoSuggestion
 } from './frontend-brief-model.mjs';
 
+import {setupAiReview} from './frontend-brief-ai-review.mjs';
 import {matchingSettings, reviewDraft, setupComparison} from './frontend-brief-review.mjs';
 
 const panel = globalThis.document?.getElementById('frontend-brief');
@@ -36,6 +37,7 @@ export function setupBrief(panel, browser = window) {
         status.textContent = '기능 키의 기본값과 변형별 설정을 확인할 수 없습니다. 실험 설정을 확인한 뒤 가이드를 다시 여세요.';
         get('fields').disabled = true;
         get('quality').hidden = true;
+        if (get('ai-review')) get('ai-review').hidden = true;
         if (checklistDraft) checklistDraft.textContent = '설정 오류 · 실험 설정을 수정하세요.';
         next.hidden = true;
         return;
@@ -50,6 +52,7 @@ export function setupBrief(panel, browser = window) {
     let stale = false, invalidDraft = false;
     let revision = 0, contextRevision = 0;
     let suggesting = false, checking = false;
+    const aiReview = setupAiReview({get, experiment, rows, getDraft: () => draft, request, focusField, document: browser.document});
 
     function warnBeforeLeave(event) {
         event.preventDefault();
@@ -103,6 +106,7 @@ export function setupBrief(panel, browser = window) {
     }
 
     function showConflict() {
+        aiReview?.invalidate();
         const source = previous || draft;
         const describe = data => data.key + ' · 목표 ' + (data.goal || '없음') + ' · 변형 ' + data.items.map(item => item.name).join(', ') +
             ' · 기능 키 ' + (data.feature || '없음') + ' · 버전 ' + data.version;
@@ -125,6 +129,7 @@ export function setupBrief(panel, browser = window) {
 
     function updateButtons() {
         const blocked = stale || !!previous;
+        aiReview?.refresh(blocked);
         get('copy').disabled = get('save').disabled = blocked || !preview.value || checking;
         get('clear').disabled = stale || (!invalidDraft && !previous && !hasInput(draft));
         if (hypothesis) hypothesis.disabled = blocked || !!draft.intent.trim();
@@ -222,6 +227,7 @@ export function setupBrief(panel, browser = window) {
 
     function changed(changedRow) {
         if (stale || previous) return;
+        aiReview?.invalidate();
         ack.checked = false;
         invalidDraft = false;
         revision++;

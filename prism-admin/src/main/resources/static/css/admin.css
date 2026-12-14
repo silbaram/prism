@@ -1251,6 +1251,51 @@
     color: var(--prism-accent-hover);
 }
 #brief-quality { margin: 1rem 0; padding-block: .75rem; border-block: 1px solid #ded9fa; }
+#brief-ai-review { margin-bottom: 1rem; font-size: .86rem; }
+#brief-ai-review[open] { padding-bottom: 1rem; border-bottom: 1px solid #ded9fa; }
+#brief-ai-count {
+    display: inline-block;
+    background: var(--prism-tint);
+    border-radius: 1rem;
+    padding: .14rem .55rem;
+    margin-left: .25rem;
+    font-size: .78rem;
+}
+#brief-ai-review p { margin: .45rem 0 0; }
+#brief-ai-review p:empty { display: none; }
+#brief-ai-sharing, #brief-ai-hint, #brief-ai-data p { color: var(--prism-muted); font-size: .81rem; }
+#brief-ai-data { margin: .65rem 0; }
+#brief-ai-data summary { font-size: .82rem; }
+#brief-ai-payload {
+    max-height: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    padding: .65rem;
+    margin: .45rem 0 0;
+    background: #fff;
+    border: 1px solid var(--prism-border);
+    border-radius: .5rem;
+    font-size: .79rem;
+}
+#brief-ai-findings { padding: 0; list-style: none; margin: 0; }
+#brief-ai-findings li {
+    margin-top: .65rem;
+    padding: .8rem;
+    background: #fff;
+    border: 1px solid #ded9fa;
+    border-radius: .65rem;
+}
+#brief-ai-findings strong { color: var(--prism-accent); }
+#brief-ai-findings button {
+    padding: .35rem 0 0;
+    color: var(--prism-accent);
+    border: 0;
+    background: none;
+    font-weight: 600;
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: .2em;
+}
 #brief-quality-count { font-size: .82rem; color: var(--prism-accent); }
 #brief-findings, .prism-implementation-list { padding: 0; margin: 0; list-style: none; }
 #brief-findings button {

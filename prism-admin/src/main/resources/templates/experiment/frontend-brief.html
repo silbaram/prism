@@ -65,9 +65,9 @@
                 <p class="form-text mb-0" id="brief-suggestion-status" role="status"></p>
             </div>
             <p class="form-text mb-0" th:unless="${supportsSuggestions}"
-               th:text="${aiStatus.ready ? '변형 수나 설정 크기가 커서 UI 제안을 사용할 수 없습니다. 직접 작성해 주세요.' :
-                   (aiStatus.availability.name() == 'INVALID' ? 'AI 설정 오류로 UI 제안을 사용할 수 없습니다. 직접 작성해 주세요.' :
-                   'API 키 없이 작성할 수 있습니다. 서버에 AI 제공자를 설정하면 화면 제안도 받을 수 있습니다.')}"></p>
+               th:text="${aiStatus.ready ? '변형 수나 설정 크기가 커서 UI 제안과 AI 검토를 사용할 수 없습니다. 직접 작성해 주세요.' :
+                   (aiStatus.availability.name() == 'INVALID' ? 'AI 설정 오류로 UI 제안과 AI 검토를 사용할 수 없습니다. 직접 작성해 주세요.' :
+                   'API 키 없이 작성할 수 있습니다. 서버에 AI 제공자를 설정하면 화면 제안과 심층 검토를 받을 수 있습니다.')}"></p>
             <h3>변형별 화면</h3>
             <p class="form-text mb-2" th:if="${experiment.featureKey != null}">
                 <code th:text="${experiment.featureKey}"></code> 설정을 사용합니다. 설명은 선택 사항입니다.
@@ -150,6 +150,22 @@
                         <input id="brief-ack" type="checkbox" autocomplete="off"> 문구는 다르지만 같은 설정으로 동일한 화면을 구현할 수 있음을 확인했습니다.
                     </label>
                 </section>
+                <details id="brief-ai-review" th:if="${supportsSuggestions}">
+                    <summary>AI 심층 검토 <span id="brief-ai-count">선택</span></summary>
+                    <p>표현이 모호한 곳과 변형 간 차이, 변경 의도나 설정과 맞지 않는 설명을 찾습니다.</p>
+                    <p id="brief-ai-sharing">요청 시 <strong th:text="${aiStatus.providerLabel + ' API'}"></strong>에 대상 화면, 변경 의도, 변형별 문구와 설정값을 보냅니다. 비용이 발생할 수 있으니 민감한 정보는 제외하세요.</p>
+                    <details id="brief-ai-data">
+                        <summary>전송할 데이터 확인</summary>
+                        <p>변형은 화면에 나열된 순서대로 번호를 붙여 보냅니다.</p>
+                        <pre id="brief-ai-payload" tabindex="0"></pre>
+                    </details>
+                    <button type="button" id="brief-ai-request" class="btn btn-outline-primary btn-sm" disabled
+                            aria-describedby="brief-ai-sharing brief-ai-hint"
+                            th:attr="data-url=@{/admin/experiments/{id}/integration/brief-review(id=${experiment.id})}">AI 검토 요청</button>
+                    <p id="brief-ai-hint"></p>
+                    <p id="brief-ai-status" role="status"></p>
+                    <ul id="brief-ai-findings"></ul>
+                </details>
                 <details id="brief-contents">
                     <summary>전달할 프롬프트 보기</summary>
                     <textarea id="brief-preview" readonly class="form-control mt-2" rows="9" spellcheck="false"

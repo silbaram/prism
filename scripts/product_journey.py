@@ -20,6 +20,7 @@ def verify_frontend_brief(page):
     assert page.evaluate("document.activeElement.id") == "brief-target"
     page.fill("#brief-target", "주문 요약")
     assert not page.locator("#brief-suggest").count()
+    assert not page.locator("#brief-ai-review").count()
     assert "구매가 증가" not in page.locator("#brief-preview").input_value()
     page.select_option("#brief-framework", label="Next.js")
     page.locator("#brief-hypothesis").click()

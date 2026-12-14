@@ -33,6 +33,10 @@ function fixture(defaults, treatment, fetch, options = {}) {
         'clear','screen','suggestion-status','quality','quality-count','findings','ack-label','ack']) controls[id] = field();
     controls.copy.disabled = controls.save.disabled = controls.conflict.hidden = true;
     if (fetch) controls.suggest = {...field(), dataset: {url: '/prism/suggestions'}};
+    if (options.review) {
+        for (const id of ['review','request','status','count','findings','data','payload','hint']) controls['ai-' + id] = field();
+        controls['ai-request'].dataset.url = '/prism/brief-review';
+    }
     const proposals = [area(), area()], histories = [area(), area()], reviews = [area(), area()];
     const changes = [field(), field()];
     const variants = [defaults, treatment].map((values, i) => {
@@ -447,4 +451,96 @@ test('the comparison includes typed values, weights and current instructions fro
     assert.deepEqual(compare(2, 0).filter(row => row.changed).map(row => row.label), ['트래픽 비중', '화면 설명']);
     const codeBased = compareVariants({variants: [{}, {}]}, items, [50, 50], 0, 1);
     assert.deepEqual(codeBased.filter(row => row.changed).map(row => row.label), ['화면 설명']);
+});
+
+const feedback = {category: 'CLARITY', field: '2', reason: '초기 상태가 모호합니다.', suggestion: '처음에는 접어 두세요.'};
+
+test('review previews the numbered provider data and only an explicit request sends the current text', async () => {
+    const calls = [];
+    const f = fixture({size: 0}, {size: 1}, async (url, request) => {
+        calls.push({url, request});
+        return {ok: true, json: async () => [feedback, {...feedback, category: 'ALIGNMENT', field: 'intent'}]};
+    }, {review: true, second: 'Treatment'});
+    f.intent.value = ' 요약 강조 ';
+    f.framework.value = 'React';
+    f.changes[1].value = '  크기, 색 변경 ';
+    f.update();
+    f['ai-data'].open = true;
+    f['ai-data'].toggle();
+    assert.deepEqual(JSON.parse(f['ai-payload'].textContent), {
+        screen: '주문 요약', intent: '요약 강조',
+        variants: {1: {display: '', values: {size: 0}}, 2: {display: '크기, 색 변경', values: {size: 1}}}
+    });
+    assert.equal(calls.length, 0);
+    const before = f.preview.value;
+    await f['ai-request'].click();
+    assert.equal(calls.length, 1);
+    const {url, request} = calls[0];
+    assert.equal(url, '/prism/brief-review');
+    assert.equal(request.headers['X-CSRF-TOKEN'], 'token');
+    assert.deepEqual(Object.fromEntries(request.body), {
+        screen: '주문 요약', editVersion: '2', intent: '요약 강조', displays: '["","크기, 색 변경"]'
+    });
+    const [first, second] = f['ai-findings'].children;
+    assert.match(first.children[0].textContent, /Treatment/);
+    assert.equal(first.children[1].textContent, feedback.reason);
+    first.children.at(-1).click();
+    second.children.at(-1).click();
+    assert.ok(f.changes[1].focused && f.intent.focused);
+    assert.equal(f.preview.value, before);
+    assert.doesNotMatch([...f.browser.sessionStorage.entries.values()].join(''), /초기 상태|처음에는/);
+    f.changes[1].value = '새 문구';
+    f.changes[1].input();
+    assert.equal(f['ai-findings'].children.length, 0);
+    assert.match(f['ai-payload'].textContent, /새 문구/);
+    assert.equal(calls.length, 1);
+});
+
+test('review needs some content, keeps a valid result on failed retries and never bypasses local checks', async () => {
+    let response = {ok: true, json: async () => [feedback]};
+    const f = fixture(null, null, async () => response, {review: true});
+    assert.ok(f['ai-request'].disabled);
+    f.changes[1].value = '초안';
+    f.changes[1].input();
+    assert.equal(f['ai-request'].disabled, false);
+    await f['ai-request'].click();
+    for (response of [{ok: false, status: 503}, {ok: true, json: async () => [feedback, {...feedback, field: '99'}]}]) {
+        await f['ai-request'].click();
+        assert.match(f['ai-status'].textContent, /이전 검토/);
+        assert.equal(f['ai-findings'].children.length, 1);
+    }
+    response = {ok: true, json: async () => []};
+    await f['ai-request'].click();
+    assert.equal(f['ai-findings'].children.length, 0);
+    assert.match(f['ai-count'].textContent, /0건/);
+    assert.ok(f.copy.disabled && f.save.disabled);
+    f.changes[0].value = '기존 유지';
+    f.changes[0].input();
+    response = {ok: false, status: 503};
+    await f['ai-request'].click();
+    assert.ok(!f.copy.disabled && !f.save.disabled);
+});
+
+test('review prevents duplicate requests and discards late feedback even after undoing an edit', async () => {
+    const requests = [];
+    const f = fixture({size: 0}, {size: 1}, () => new Promise(done => requests.push(done)), {review: true});
+    const pending = f['ai-request'].click();
+    await f['ai-request'].click();
+    assert.equal(requests.length, 1);
+    assert.ok(f['ai-request'].disabled && !f.copy.disabled);
+    f.changes[1].value = '다른 화면';
+    f.changes[1].input();
+    f.changes[1].value = '';
+    f.changes[1].input();
+    requests[0]({ok: true, json: async () => [feedback]});
+    await pending;
+    assert.equal(f['ai-findings'].children.length, 0);
+    assert.equal(f['ai-request'].disabled, false);
+    const conflict = f['ai-request'].click();
+    f.intent.value = '다른 의도';
+    f.intent.input();
+    requests[1]({ok: false, status: 409});
+    await conflict;
+    assert.ok(f['ai-review'].hidden && f['ai-request'].disabled && f.copy.disabled && f.save.disabled);
+    assert.equal(f.conflict.hidden, false);
 });
