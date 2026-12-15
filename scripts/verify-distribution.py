@@ -87,6 +87,8 @@ def verify(directory, stack, options, report, started):
 
     def read_metric(name):
         status, body = http(api + "/actuator/metrics/" + name, headers={"X-Prism-Api-Key": key})
+        if status == 404 and name.startswith("http.server.requests?"):
+            return None
         assert status == 200, (name, status)
         return json.loads(body)
 
@@ -165,9 +167,11 @@ def verify(directory, stack, options, report, started):
     def measure_http(name, warmup):
         from release_measurements import http_probe, peak_traffic
         report["http_generator"] = "ssh" if options.load_host else "local_process"
+        report["http_workers"] = options.http_workers
         report["http_revisit_percent"] = options.revisit_percent
         stages = peak_traffic(event, sql, options.rates, options.seconds, warmup=warmup,
-                              probe=http_probe(api_port, key, options.load_host, options.revisit_percent), metric=metric)
+                              probe=http_probe(api_port, key, options.load_host, options.revisit_percent,
+                                               options.http_workers), metric=metric)
         report[name] = stages
         report["all_scheduled_verified"] = all(
             stage["direct_db_matches"] and stage["scheduled"] == stage["completed"] for stage in stages)
@@ -175,7 +179,10 @@ def verify(directory, stack, options, report, started):
             scheduled = sum(r["scheduled"] for r in stages)
             completed = sum(r["completed"] for r in stages)
             dropped = sum(r["dropped"] for r in stages)
-            print(f"HTTP target not verified: {completed}/{scheduled} completed, {dropped} unsent. Check stage results.",
+            refused = sum(r["overload_rejections"] for r in stages)
+            other_errors = scheduled - completed - dropped - refused
+            print(f"HTTP target not verified: {completed}/{scheduled} completed, {dropped} unsent, "
+                  f"{refused} assignment refusals, {other_errors} other errors. Check stage results.",
                   file=sys.stderr, flush=True)
         if options.measure != "mixed":
             check_http(stages)
@@ -408,7 +415,10 @@ if __name__ == "__main__":
                         help="Run all operational drills or repeat one independently")
     parser.add_argument("--timings", action="store_true",
                         help="Collect API connection and MySQL statement timers before and after each HTTP stage")
+    parser.add_argument("--require-all-scheduled", action="store_true",
+                        help="Fail after saving the report if any scheduled HTTP visits were not sent")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
+    parser.add_argument("--http-workers", type=int, default=32, help="Concurrent HTTP visits per load generator (1–128)")
     parser.add_argument("--load-host", help="Trusted SSH alias for the HTTP generator (requires Python 3.11+)")
     parser.add_argument("--sdk-rate", type=int, default=120, help="Concurrent disk-backed LOCAL users per second in mixed mode")
     parser.add_argument("--revisit-percent", type=int, default=0, help="Fraction of HTTP visits returning within each stage (0–99 percent)")
@@ -440,8 +450,12 @@ if __name__ == "__main__":
         parser.error("--with-segments requires --measure mixed")
     if not 0 <= options.revisit_percent <= 99 or (options.revisit_percent and options.measure not in ("http", "mixed", "peak", "all")):
         parser.error("--revisit-percent requires HTTP traffic and a percentage from 0 through 99")
+    if options.require_all_scheduled and options.measure not in ("http", "mixed", "peak", "all"):
+        parser.error("--require-all-scheduled requires --measure http, mixed, peak, or all")
     if options.timings and options.measure not in ("http", "mixed", "peak", "all"):
         parser.error("--timings requires --measure http, mixed, peak, or all")
+    if not 1 <= options.http_workers <= 128:
+        parser.error("--http-workers must be between 1 and 128")
     if min(options.rates) <= 0 or options.seconds <= 0 or options.sdk_rate <= 0:
         parser.error("rates must be positive integers and seconds must be positive")
     archive = options.archive.resolve(strict=True)
@@ -463,6 +477,8 @@ if __name__ == "__main__":
             if options.report:
                 options.report.write_text(json.dumps(report, indent=2) + "\n")
     if report.get("all_scheduled_verified") is False:
+        if options.require_all_scheduled:
+            raise SystemExit("HTTP target failed: not all scheduled requests were sent.")
         print("Measurement completed with unsent HTTP requests.")
     else:
         print("Selected release checks completed")

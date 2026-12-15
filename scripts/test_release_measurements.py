@@ -43,8 +43,42 @@ class MeasurementTests(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
+    def test_assignment_refusal_is_a_sent_failure_not_a_drop_or_a_success(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(503)
+                self.send_header("Retry-After", "1")
+                self.end_headers()
+                self.wfile.write(self.server.response_body)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                probe = measurements.http_probe(server.server_port, "test-only")
+                server.response_body = b'{"code":"ASSIGNMENT_BUSY"}'
+                with patch("builtins.print"):
+                    stage, = measurements.peak_traffic(None, lambda _: "", [1], 1, warmup=0, probe=probe)
+                self.assertEqual((stage["completed"], stage["dropped"], stage["overload_rejections"]), (0, 0, 1))
+                self.assertEqual(stage["errors"], {"AssignmentBusy": 1})
+                self.assertEqual(stage["error_percent"], 100)
+                self.assertIsNone(stage["p95_ms"])
+                self.assertEqual(stage["first_second_completed"], 0)
+                self.assertIsNone(stage["first_second_request_p95_ms"])
+                self.assertTrue(stage["direct_db_matches"])
+                for response in (b'{"code":"UNAVAILABLE"}', b"proxy down"):
+                    server.response_body = response
+                    self.assertEqual(probe(1, 1, 1)["failures"], {"HTTPError": 1})
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_ssh_worker_uses_the_same_probe_and_keeps_the_test_key_off_the_command_line(self):
-        probe = measurements.http_probe(45432, "private-test-value", "load-test")
+        probe = measurements.http_probe(45432, "private-test-value", "load-test", workers=64)
         with patch("release_measurements.subprocess.run") as child:
             child.return_value = subprocess.CompletedProcess([], 0, stdout="{}")
             probe(2, 75, 15)
@@ -52,7 +86,9 @@ class MeasurementTests(unittest.TestCase):
             self.assertIn("127.0.0.1:45432:127.0.0.1:45432", command)
             self.assertNotIn("private-test-value", " ".join(command))
             self.assertIn("StrictHostKeyChecking=yes", command)
-            self.assertEqual(json.loads(child.call_args.kwargs["input"])["key"], "private-test-value")
+            payload = json.loads(child.call_args.kwargs["input"])
+            self.assertEqual(payload["key"], "private-test-value")
+            self.assertEqual(payload["workers"], 64)
             self.assertEqual(shlex.split(command[-1])[-1], (measurements.ROOT / "scripts/http_probe.py").read_text())
 
     def test_missing_requests_and_misattribution_are_measured_independently(self):
@@ -67,6 +103,10 @@ class MeasurementTests(unittest.TestCase):
             result, = measurements.peak_traffic(None, sql, [2], 1, warmup=0, probe=probe)
         self.assertEqual((result["dropped"], result["completed"]), (1, 1))
         self.assertFalse(result["direct_db_matches"])
+        self.assertEqual((result["dispatch_mean_ms"], result["request_mean_ms"]), (1, 2))
+        self.assertEqual(result["first_second_completed"], 1)
+        self.assertEqual(result["first_second_p95_ms"], 3)
+        self.assertEqual(result["first_second_request_p95_ms"], 2)
 
     def test_restore_tolerates_explicit_charset_only_in_matching_column_definitions(self):
         column = b"  `label` varchar(50) COLLATE utf8mb4_0900_bin DEFAULT NULL,\n"
@@ -110,6 +150,40 @@ class MeasurementTests(unittest.TestCase):
                                  "Relay_Source_Log_File: binlog.000002\nExec_Source_Log_Pos: 221"
         with self.assertRaises(AssertionError):
             relay.replay()
+
+    def test_stage_distinguishes_cold_http_routes_pool_waits_and_mysql_updates(self):
+        def sql(_):
+            return "\n".join(f"statement/sql/{operation}\t12\t12000000000"
+                             for operation in ("insert", "update", "select", "commit"))
+
+        visits = {"hikaricp.connections.acquire": (3, .002), "hikaricp.connections.usage": (3, .03)}
+        def metric(name):
+            if name not in visits:
+                return None
+            count, seconds = visits[name]
+            return dict(baseUnit="seconds", measurements=[
+                dict(statistic="COUNT", value=count), dict(statistic="TOTAL_TIME", value=seconds)])
+
+        before = measurements.traffic_timers(sql, metric)
+        visits.update({"http.server.requests?tag=uri:/v1/assign": (2, .042),
+                       "http.server.requests?tag=uri:/v1/conversions/exposure": (1, .009),
+                       "hikaricp.connections.acquire": (5, .005)})
+        after = measurements.traffic_timers(sql, metric)
+        elapsed = measurements.timer_deltas(before, after)
+        self.assertEqual(elapsed["api_assignment"], dict(count=2, mean_ms=21))
+        self.assertEqual(elapsed["api_purchase"], dict(count=1, mean_ms=9))
+        self.assertEqual(elapsed["api_connection_acquire"], dict(count=2, mean_ms=1.5))
+        self.assertEqual(elapsed["mysql_update"], dict(count=0, mean_ms=None))
+        with self.assertRaisesRegex(AssertionError, "Timer reset"):
+            measurements.timer_deltas(after, before)
+
+    def test_host_steal_excludes_guest_ticks_and_unavailable_counters(self):
+        from unittest.mock import mock_open
+        with patch("pathlib.Path.open", mock_open(read_data="cpu  10 5 20 42 7 3 5 8 12 6\n")):
+            self.assertEqual(measurements.host_cpu_ticks(), (100, 8))
+        self.assertEqual(measurements.steal_percent((100, 8), (180, 20)), 15)
+        for start, end in ((None, (4, 1)), ((3, 0), None), ((3, 2), (4, 1)), ((4, 1), (4, 1))):
+            self.assertIsNone(measurements.steal_percent(start, end))
 
     def test_empty_timer_interval_has_no_mean(self):
         elapsed = measurements.timer_deltas({"db": (3, 7.5)}, {"db": (3, 7.5)})

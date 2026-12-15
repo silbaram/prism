@@ -20,10 +20,32 @@ ROOT = Path(__file__).resolve().parents[1]
 GATUS = "twinproduction/gatus:v5.25.2@sha256:9ff09fe5eb5e96b7f2126dc95b375a87a7bc16380d5cb9d798af4e0ef36f0049"
 
 
+def host_cpu_ticks():
+    """Local Linux host counters, including time withheld by the hypervisor. No remote access."""
+    try:
+        with Path("/proc/stat").open() as source:
+            fields = source.readline().split()
+        if len(fields) >= 9 and fields[0] == "cpu":
+            # nice and user already include guest time.
+            ticks = [int(value) for value in fields[1:9]]
+            return sum(ticks), ticks[7]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def steal_percent(before, after):
+    if before and after and after[0] > before[0]:
+        elapsed, stolen = after[0] - before[0], after[1] - before[1]
+        if 0 <= stolen <= elapsed:
+            return round(100 * stolen / elapsed, 2)
+    return None
+
+
 def mysql_counters(sql):
     # On the exclusive test database, count server work without sampling the request path.
     rows = sql("""SHOW GLOBAL STATUS
-                  WHERE VARIABLE_NAME IN ('Com_select','Com_insert','Com_commit','Innodb_log_waits',
+                  WHERE VARIABLE_NAME IN ('Com_select','Com_insert','Com_update','Com_commit','Innodb_log_waits',
                                           'Innodb_row_lock_time','Innodb_buffer_pool_reads')""")
     return {k: int(v) for k, v in (row.split("\t") for row in rows.splitlines())}
 
@@ -31,19 +53,28 @@ def mysql_counters(sql):
 def traffic_timers(sql, metric):
     # Hikari timers cover the API process. MySQL timers include Admin's work under the same DB user.
     timers = {}
-    for operation in ("acquire", "usage"):
-        data = metric("hikaricp.connections." + operation)
+    for label, name in (
+        ("api_connection_acquire", "hikaricp.connections.acquire"),
+        ("api_connection_usage", "hikaricp.connections.usage"),
+        ("api_assignment", "http.server.requests?tag=uri:/v1/assign"),
+        ("api_purchase", "http.server.requests?tag=uri:/v1/conversions/exposure"),
+    ):
+        data = metric(name)
+        if data is None and name.startswith("http.server.requests?"):
+            # Micrometer creates the tagged timer on the first request to the route.
+            timers[label] = (0, 0)
+            continue
         assert data["baseUnit"] == "seconds", data["baseUnit"]
         values = {m["statistic"]: m["value"] for m in data["measurements"]}
-        timers["api_connection_" + operation] = (int(values["COUNT"]), values["TOTAL_TIME"] * 1000)
+        timers[label] = (int(values["COUNT"]), values["TOTAL_TIME"] * 1000)
     rows = sql("""SELECT EVENT_NAME, COUNT_STAR, SUM_TIMER_WAIT
                   FROM performance_schema.events_statements_summary_by_user_by_event_name
                   WHERE USER='prism' AND EVENT_NAME IN
-                    ('statement/sql/insert', 'statement/sql/commit', 'statement/sql/select')""")
+                    ('statement/sql/insert', 'statement/sql/update', 'statement/sql/commit', 'statement/sql/select')""")
     for row in rows.splitlines():
         name, count, picoseconds = row.split()
         timers["mysql_" + name.rsplit("/", 1)[-1]] = (int(count), int(picoseconds) / 1e9)
-    assert len(timers) == 5, "MySQL statement timing requires performance_schema"
+    assert len(timers) == 8, "MySQL statement timing requires performance_schema"
     return timers
 
 
@@ -52,11 +83,12 @@ def timer_deltas(before, after):
     for name, (count, total_ms) in after.items():
         samples = count - before[name][0]
         elapsed = total_ms - before[name][1]
+        assert samples >= 0 and elapsed >= -0.0001, f"Timer reset during stage: {name}"
         deltas[name] = dict(count=samples, mean_ms=round(elapsed / samples, 4) if samples else None)
     return deltas
 
 
-def http_probe(api_port, key, host=None, revisit_percent=0):
+def http_probe(api_port, key, host=None, revisit_percent=0, workers=32):
     script = ROOT / "scripts/http_probe.py"
     command = [sys.executable, "-I", str(script)]
     if host:
@@ -68,7 +100,8 @@ def http_probe(api_port, key, host=None, revisit_percent=0):
 
     def run(stage, rate, seconds):
         # The ephemeral test key travels on stdin, outside command lines, logs and reports.
-        data = dict(api_port=api_port, key=key, stage=stage, rate=rate, seconds=seconds, revisit_percent=revisit_percent)
+        data = dict(api_port=api_port, key=key, stage=stage, rate=rate, seconds=seconds,
+                    revisit_percent=revisit_percent, workers=workers)
         process = subprocess.run(command, input=json.dumps(data), text=True, stdout=subprocess.PIPE,
                                  timeout=seconds + 60, check=True)
         return json.loads(process.stdout)
@@ -85,7 +118,9 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
             initial_timers = traffic_timers(sql, metric)
         before = mysql_counters(sql)
         scheduled = rate * seconds
+        cpu_before = host_cpu_ticks()
         response = probe(stage, rate, seconds)
+        cpu_steal = steal_percent(cpu_before, host_cpu_ticks())
         done, failures = response["done"], response["failures"]
         elapsed = response["elapsed"]
         dropped_by_second = response["dropped_by_second"]
@@ -97,6 +132,9 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
         def percentile(p, column=1, samples=done):
             values = sorted(sample[column] for sample in samples if sample[column] is not None)
             return round(values[math.ceil(p * len(values)) - 1], 2) if values else None
+        def mean(column):
+            return round(sum(row[column] for row in done) / len(done), 2) if done else None
+
         readback = sql(f"""SELECT i.variant, i.user_id, i.id, c.id IS NOT NULL
             FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
             AND c.user_id=i.user_id AND c.variant=i.variant AND c.experiment_key=i.experiment_key AND c.event_name='purchase'
@@ -112,21 +150,29 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
             user = row[3]
             (repeat if user in visitors else first).append(row)
             assert visitors.setdefault(user, row[0]) == row[0], "Variant changed on a return visit"
+        first_second = [r for r in done if r[-1] < rate]
         errors = scheduled - len(done)
         result = dict(stage=stage, target_rps=rate, seconds=seconds, scheduled=scheduled, completed=len(done),
                       unique_users=len(first), return_visits=len(repeat),
                       returning_purchases=sum(row[2] for row in repeat),
                       new_p95_ms=percentile(.95, samples=first), returning_p95_ms=percentile(.95, samples=repeat),
                       mysql_delta={k: after[k] - v for k, v in before.items()},
+                      host_cpu_steal_percent=cpu_steal,
+                      dispatch_mean_ms=mean(5), request_mean_ms=mean(6),
                       dispatch_p95_ms=percentile(.95, 5), request_p95_ms=percentile(.95, 6),
                       purchase_p95_ms=percentile(.95, 7), dropped_by_second=dict(dropped_by_second),
-                      first_second_p95_ms=percentile(.95, samples=[r for r in done if r[-1] < rate]),
+                      first_second_completed=len(first_second),
+                      first_second_p95_ms=percentile(.95, samples=first_second),
+                      first_second_request_p95_ms=percentile(.95, 6, first_second),
                       successful_rps=round(len(done) / elapsed, 2), dropped=dropped,
+                      overload_rejections=failures.get("AssignmentBusy", 0),
                       errors=dict(failures), error_percent=round(100 * errors / scheduled, 4),
                       p50_ms=percentile(.50), p95_ms=percentile(.95), p99_ms=percentile(.99),
                       direct_db_matches=sorted(observed) == sorted(expected), persisted=counts)
         if metric:
-            result["timings"] = timer_deltas(initial_timers, final_timers)
+            timings = result["timings"] = timer_deltas(initial_timers, final_timers)
+            for label, expected_count in (("api_assignment", len(done)), ("api_purchase", sum(r[2] for r in done))):
+                assert timings[label]["count"] >= expected_count, f"Missing server timings for {label}"
         print("Peak", json.dumps(result), flush=True)
         results.append(result)
     return results
