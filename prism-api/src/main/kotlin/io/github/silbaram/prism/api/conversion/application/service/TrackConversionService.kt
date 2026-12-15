@@ -25,13 +25,10 @@ class TrackConversionService(
                 return TrackConversionResult.Rejected(command)
         }
         val reference = command.exposure
-        val impression = if (reference == null) {
-            loadImpressionPort.loadLatestImpression(command.userId, command.experimentKey)
-        } else {
-            loadImpressionPort.loadImpression(reference.impressionId, command.userId, command.experimentKey)
-                ?.takeIf { it.variantName == reference.variant }
-        }
-        if (impression == null) return TrackConversionResult.Rejected(command)
+        val impression = loadImpressionPort.loadConversionExposure(
+            reference?.impressionId, command.userId, command.experimentKey, command.eventName
+        ) ?: return TrackConversionResult.Rejected(command)
+        if (reference != null && impression.variantName != reference.variant) return TrackConversionResult.Rejected(command)
         if (command.supportedVariants?.let { impression.variantName !in it } == true)
             return TrackConversionResult.Rejected(command)
         recordConversionPort.recordConversion(command.experimentKey, command.userId,

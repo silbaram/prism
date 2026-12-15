@@ -2,6 +2,7 @@ package io.github.silbaram.prism.api
 
 import io.github.silbaram.prism.infrastructure.analysis.FinalizedOutcome
 import io.github.silbaram.prism.infrastructure.analysis.ObservationFinalizationStore
+import io.github.silbaram.prism.api.conversion.application.port.`in`.ExposureReference
 import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionCommand
 import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionResult
 import io.github.silbaram.prism.api.conversion.application.service.TrackConversionService
@@ -625,6 +626,33 @@ class MySqlMetricIntegrityTest {
             assertEquals(grouped.last(), conflict.exposureId)
             assertEquals("MULTIPLE_VARIANTS", conflict.invalidReason)
             val finalization = context.getBean(ObservationFinalizationStore::class.java)
+            // A concurrent finalizer can read an unrelated event, but must wait for a goal conversion's commit.
+            val tracker = context.getBean(TrackConversionService::class.java)
+            fun tryFinalizationLock() {
+                dataSource.connection.use { connection ->
+                    connection.autoCommit = false
+                    try {
+                        connection.prepareStatement("SELECT id FROM analysis_observations WHERE id = ? FOR UPDATE NOWAIT").use {
+                            it.setString(1, updated.id)
+                            it.executeQuery().use { result -> assertTrue(result.next()) }
+                        }
+                    } finally {
+                        connection.rollback()
+                    }
+                }
+            }
+            transaction.executeWithoutResult { status ->
+                val goal = TrackConversionCommand(first.user, first.key, "purchase", setOf("A", "B"),
+                    ExposureReference(grouped.first(), first.variant))
+                val other = goal.copy(eventName = "Purchase")
+                assertEquals(TrackConversionResult.Recorded(other, first.variant), tracker.trackConversion(other))
+                tryFinalizationLock()
+                assertEquals(TrackConversionResult.Recorded(goal, first.variant), tracker.trackConversion(goal))
+                assertEquals(3572, assertThrows(SQLException::class.java) { tryFinalizationLock() }.errorCode)
+                assertEquals(1L, finalization.totals(listOf(updated.id)).single().orders)
+                status.setRollbackOnly()
+            }
+            tryFinalizationLock()
             val due = batch.map { enrolled.getValue(it.user).id }
             val cutoff = enrolled.getValue(batch.last().user).maturesAt.plusSeconds(1)
             transaction.executeWithoutResult { status ->

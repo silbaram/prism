@@ -9,14 +9,12 @@ import io.github.silbaram.prism.core.model.HoldoutPolicy
 import io.github.silbaram.prism.core.model.Variant
 import io.github.silbaram.prism.core.targeting.TargetingRule
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.layerAllocation
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentRepository
 import java.sql.ResultSet
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.ResultSetExtractor
 import org.springframework.stereotype.Component
-import org.springframework.transaction.annotation.Transactional
 
 internal const val WINDOW_COLUMNS = "a.experiment_id AS plan_id, a.outcome_hours, a.lateness_hours, a.created_at AS plan_created"
 
@@ -28,12 +26,11 @@ internal fun ResultSet.analysisWindow(): AnalysisWindow? {
 }
 
 @Component
-class ExperimentPersistenceAdapter(
-    private val experiments: ExperimentRepository, private val jdbc: JdbcTemplate
-) : LoadExperimentPort, LoadConversionVariantsPort {
-    @Transactional(readOnly = true)
+class ExperimentPersistenceAdapter(private val jdbc: JdbcTemplate) : LoadExperimentPort, LoadConversionVariantsPort {
     override fun loadConversionVariants(experimentKey: String): List<Variant>? =
-        experiments.findByKey(experimentKey)?.variants?.map { Variant(it.name, it.weight) }
+        jdbc.query("""SELECT v.name, v.weight FROM variants v JOIN experiments e ON e.id = v.experiment_id
+                      WHERE e.experiment_key = ? ORDER BY v.id""",
+            { rs, _ -> Variant(rs.getString("name"), rs.getInt("weight")) }, experimentKey).ifEmpty { null }
 
     // One statement supplies a consistent view even if Admin changes the experiment concurrently.
     override fun loadExperiment(experimentKey: String): AssignmentDefinition? =

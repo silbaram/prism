@@ -42,6 +42,16 @@ class ObservationWriter(
             $replace"""
     }
 
+    // Same lock order as AnalysisFinalizer. Late events need the recorder's exact stored-time checks.
+    fun lockPending(ids: Set<String>): Boolean {
+        require(ids.isNotEmpty())
+        val pending = jdbc.query(
+            """SELECT finalized_at FROM analysis_observations
+               WHERE id IN (${ids.joinToString { "?" }}) ORDER BY id FOR UPDATE""",
+            { rs, _ -> rs.getTimestamp("finalized_at") == null }, *ids.toTypedArray())
+        return pending.size == ids.size && pending.all { it }
+    }
+
     fun enroll(row: AnalysisObservationEntity) = enrollBatch(listOf(row))
 
     /** Resolve each visit against its own incoming row in a single statement, including repeated identities. */

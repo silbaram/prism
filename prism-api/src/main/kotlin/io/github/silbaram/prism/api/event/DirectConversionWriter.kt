@@ -3,6 +3,7 @@ package io.github.silbaram.prism.api.event
 import io.github.silbaram.prism.common.rest.dto.event.ClientEvent
 import io.github.silbaram.prism.common.rest.dto.event.EventResult
 import io.github.silbaram.prism.common.rest.dto.event.Revenue
+import io.github.silbaram.prism.infrastructure.analysis.ObservationWriter
 import io.github.silbaram.prism.infrastructure.analysis.observationId
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Component
@@ -13,7 +14,7 @@ import java.time.Instant
 
 /** Validated, non-monetary DIRECT conversions. Return null before any write to request individual handling. */
 @Component
-class DirectConversionWriter(private val jdbc: JdbcTemplate) {
+class DirectConversionWriter(private val jdbc: JdbcTemplate, private val writer: ObservationWriter) {
     private data class Exposure(
         val id: Long, val user: String, val experiment: String, val variant: String, val version: String,
         val goal: String?, val plan: Long?
@@ -50,7 +51,7 @@ class DirectConversionWriter(private val jdbc: JdbcTemplate) {
                 observations.add(observationId(exposure.plan, event.userId))
             }
         }
-        if (observations.isNotEmpty() && !lockPending(observations)) return null
+        if (observations.isNotEmpty() && !writer.lockPending(observations)) return null
 
         batch.reserve()
         jdbc.update("""INSERT INTO log_conversion
@@ -61,14 +62,5 @@ class DirectConversionWriter(private val jdbc: JdbcTemplate) {
                     event.eventName, Timestamp.from(Instant.parse(event.timestamp)), event.eventId)
             }.toTypedArray())
         return batch.results()
-    }
-
-    // Same lock order as AnalysisFinalizer. Late events need the recorder's exact stored-time checks.
-    private fun lockPending(ids: Set<String>): Boolean {
-        val pending = jdbc.query(
-            """SELECT finalized_at FROM analysis_observations
-               WHERE id IN (${ids.joinToString { "?" }}) ORDER BY id FOR UPDATE""",
-            { rs, _ -> rs.getTimestamp("finalized_at") == null }, *ids.toTypedArray())
-        return pending.size == ids.size && pending.all { it }
     }
 }
