@@ -149,7 +149,9 @@ def verify(directory, stack, options, report, started):
         if options.with_segments:
             plan["segments"] = "device=mobile,desktop\nchannel=search,direct"
         assert submit(detail + "/analysis/plan", detail + "/analysis", plan)[0] == 200
-        report["sdk_segments"] = options.with_segments
+        report["mixed_background"] = options.mixed_background
+        report["plan_segments"] = options.with_segments
+        report["sdk_segments"] = options.with_segments and options.mixed_background in ("both", "sdk")
     preflight = http(admin + detail + "/preflight", client=session)[1]
     version = re.search(r'name="editVersion"[^>]*value="(\d+)"', preflight).group(1)
     launch = re.search(r'name="launchVersion"[^>]*value="([a-f0-9]+)"', preflight).group(1)
@@ -192,33 +194,42 @@ def verify(directory, stack, options, report, started):
         assert all(not r["errors"] for r in stages), "HTTP request errors recorded"
 
     if options.measure == "mixed":
-        from release_measurements import local_peak, measure_analysis, prepare_sdk
-        lib = prepare_sdk(directory)
-        # Start on the same installation only after SDK ingestion and scheduler work are both real.
-        seconds = len(options.rates) * options.seconds + 20
-        ready = threading.Event()
+        from release_measurements import local_peak, measure_analysis, prepare_sdk, verify_mixed_observations
+        # Keep the analysis plan fixed even when removing one or both sources of background work.
+        sdk = analysis = None
         with ThreadPoolExecutor(max_workers=2) as pool:
-            sdk = pool.submit(local_peak, lib, api, key, sql, options.sdk_rate, seconds, True, options.with_segments)
-            wait_for(lambda: sdk.done() or sql("SELECT 1 FROM log_impression WHERE user_id LIKE 'sdk-durable-%' LIMIT 1").strip(), "SDK delivery", 30)
-            if sdk.done():
-                sdk.result()
-                raise RuntimeError("SDK traffic ended before the HTTP probe")
-            analysis = pool.submit(measure_analysis, sql, ready=ready)
-            wait_for(lambda: ready.is_set() or analysis.done(), "matured observations", 30)
-            if analysis.done():
-                analysis.result()
-                raise RuntimeError("No overlapping analysis work")
+            if options.mixed_background in ("both", "sdk"):
+                lib = prepare_sdk(directory)
+                seconds = len(options.rates) * options.seconds + 20
+                sdk = pool.submit(local_peak, lib, api, key, sql, options.sdk_rate, seconds, True, options.with_segments)
+                wait_for(lambda: sdk.done() or sql("SELECT 1 FROM log_impression WHERE user_id LIKE 'sdk-durable-%' LIMIT 1").strip(),
+                         "SDK delivery", 30)
+                if sdk.done():
+                    sdk.result()
+                    raise RuntimeError("SDK traffic ended before the HTTP probe")
+            if options.mixed_background in ("both", "analysis"):
+                ready = threading.Event()
+                analysis = pool.submit(measure_analysis, sql, ready=ready)
+                wait_for(lambda: ready.is_set() or analysis.done(), "matured observations", 30)
+                if analysis.done():
+                    analysis.result()
+                    raise RuntimeError("No overlapping analysis work")
             measure_http("http", warmup=0)
-            report["analysis"] = analysis.result()
-            local = report["persistent_peak"] = sdk.result()
-        # Keep simultaneous SDK and analysis diagnostics even when HTTP requests fail.
+            if analysis is not None:
+                report["analysis"] = analysis.result()
+            if sdk is not None:
+                report["persistent_peak"] = sdk.result()
+        # Keep simultaneous diagnostics even when HTTP requests fail.
         check_http(report["http"])
-        assert local["db_matches_admitted"] and local["assigned"] == local["attempted"]
-        assert local["purchases"] == (local["attempted"] + 4) // 5
-        assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"]
-        assert not any(local[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
-        from release_measurements import verify_mixed_observations
-        report["enrollment"] = verify_mixed_observations(sql, report["http"], local["assigned"], options.with_segments)
+        sdk_users = 0
+        if sdk is not None:
+            local = report["persistent_peak"]
+            assert local["db_matches_admitted"] and local["assigned"] == local["attempted"]
+            assert local["purchases"] == (local["attempted"] + 4) // 5
+            assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"]
+            assert not any(local[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
+            sdk_users = local["assigned"]
+        report["enrollment"] = verify_mixed_observations(sql, report["http"], sdk_users, report["sdk_segments"])
         return
     if options.measure == "http":
         measure_http("http", warmup=0)
@@ -420,6 +431,8 @@ if __name__ == "__main__":
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
     parser.add_argument("--http-workers", type=int, default=32, help="Concurrent HTTP visits per load generator (1–128)")
     parser.add_argument("--load-host", help="Trusted SSH alias for the HTTP generator (requires Python 3.11+)")
+    parser.add_argument("--mixed-background", choices=("both", "sdk", "analysis", "none"),
+                        help="Concurrent work during mixed HTTP stages, keeping the same plan (default: both)")
     parser.add_argument("--sdk-rate", type=int, default=120, help="Concurrent disk-backed LOCAL users per second in mixed mode")
     parser.add_argument("--revisit-percent", type=int, default=0, help="Fraction of HTTP visits returning within each stage (0–99 percent)")
     parser.add_argument("--with-segments", action="store_true", help="Attach and verify device and channel on mixed SDK traffic")
@@ -446,6 +459,9 @@ if __name__ == "__main__":
     if options.load_host is not None and (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", options.load_host)
                                           or options.measure not in ("http", "mixed", "peak", "all")):
         parser.error("--load-host requires a trusted SSH alias and --measure http, mixed, peak, or all")
+    if options.mixed_background and options.measure != "mixed":
+        parser.error("--mixed-background requires --measure mixed")
+    options.mixed_background = options.mixed_background or "both"
     if options.with_segments and options.measure != "mixed":
         parser.error("--with-segments requires --measure mixed")
     if not 0 <= options.revisit_percent <= 99 or (options.revisit_percent and options.measure not in ("http", "mixed", "peak", "all")):

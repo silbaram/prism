@@ -107,6 +107,20 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(result["first_second_completed"], 1)
         self.assertEqual(result["first_second_p95_ms"], 3)
         self.assertEqual(result["first_second_request_p95_ms"], 2)
+        self.assertEqual(result["first_second_purchases"], 1)
+        self.assertEqual(result["first_second_purchase_p95_ms"], 1)
+
+    def test_purchase_latency_is_limited_to_visits_scheduled_in_the_first_second(self):
+        def probe(*_):
+            return dict(elapsed=2, failures={}, dropped_by_second={},
+                        done=[["A", 2, False, "peak-1-1-0", 4, 0, 2, None, 0],
+                              ["A", 2, True, "peak-1-1-1", 5, 0, 2, 99, 1]])
+
+        with patch("builtins.print"):
+            result, = measurements.peak_traffic(None, lambda _: "", [1], 2, warmup=0, probe=probe)
+        self.assertEqual(result["purchase_p95_ms"], 99)
+        self.assertEqual(result["first_second_purchases"], 0)
+        self.assertIsNone(result["first_second_purchase_p95_ms"])
 
     def test_restore_tolerates_explicit_charset_only_in_matching_column_definitions(self):
         column = b"  `label` varchar(50) COLLATE utf8mb4_0900_bin DEFAULT NULL,\n"
@@ -184,6 +198,23 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(measurements.steal_percent((100, 8), (180, 20)), 15)
         for start, end in ((None, (4, 1)), ((3, 0), None), ((3, 2), (4, 1)), ((4, 1), (4, 1))):
             self.assertIsNone(measurements.steal_percent(start, end))
+
+    def test_planned_http_only_checks_first_exposures_without_an_sdk_tail(self):
+        stages = [{"unique_users": 2}, {"unique_users": 1}]
+        result = measurements.verify_mixed_observations(lambda _: "3 0 NULL 0 0", stages, 0)
+        self.assertEqual(result["enrolled"], 3)
+        self.assertIsNone(result["sdk_tail_ms"])
+        for invalid in ("3 0 0 0 0", "3 1 NULL 0 0", "2 0 NULL 0 0", "3 0 NULL 0 1"):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                measurements.verify_mixed_observations(lambda _: invalid, stages, 0)
+
+    def test_mixed_requires_overlapping_sdk_activity_and_matching_segments(self):
+        stages = [{"unique_users": 1}]
+        result = measurements.verify_mixed_observations(lambda _: "3 0 1001 2 2", stages, 2, True)
+        self.assertEqual(result["sdk_tail_ms"], 1)
+        for invalid in ("3 0 NULL 2 2", "3 0 -1 2 2", "3 0 1001 1 2"):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                measurements.verify_mixed_observations(lambda _: invalid, stages, 2, True)
 
     def test_empty_timer_interval_has_no_mean(self):
         elapsed = measurements.timer_deltas({"db": (3, 7.5)}, {"db": (3, 7.5)})

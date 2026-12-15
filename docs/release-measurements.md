@@ -29,6 +29,21 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 - 기본 HTTP 발생기는 로컬의 별도 Python 프로세스입니다. 배정과 구매를 처리하는 작업자 한도는 32개입니다. `--load-host prism-load`를 명시하면 신뢰하는 전용 SSH 호스트에서 실행합니다. 미리 등록한 호스트 키, 비대화형 SSH 로그인, 루프백 포트 전달 권한, Python 3.11 이상이 필요합니다. API와 같은 번호의 포트가 원격 호스트에서 사용 가능해야 합니다.
 - 원격 실행은 테스트용 API만 SSH로 전달합니다. 원격에서 이 저장소의 `scripts/http_probe.py`를 실행하고 일회용 SDK 키를 표준 입력으로 전송하므로 직접 관리하는 호스트만 지정하세요. DB와 Admin의 접속 정보는 제공하지 않습니다. 측정에는 SSH 터널의 전송 시간도 포함됩니다. 운영 서비스의 직접 연결 지연과 구분하세요.
 
+### 분석 계획을 유지하고 부하 원인 분리하기
+
+위 명령에 `--mixed-background`를 추가하면 실험의 전환율 계획과 HTTP 발송 일정을 유지한 채 함께 실행할 작업을 선택할 수 있습니다. 각 조건은 새 설치에서 실행하고 `--report` 경로를 구분하세요. 기존 `--measure http`는 분석 계획을 등록하지 않습니다.
+
+| `--mixed-background` | LOCAL SDK 수집 | 기존 관측 1만 건 확정 |
+| --- | --- | --- |
+| `none` | 끔 | 끔 |
+| `sdk` | 켬 | 끔 |
+| `analysis` | 끔 | 켬 |
+| `both` (기본값) | 켬 | 켬 |
+
+- `--with-segments`를 유지하면 네 조건 모두 같은 분석 속성을 등록합니다. 보고서의 `mixed_background`, `plan_segments`, `sdk_segments`에서 실행 조건을 확인할 수 있습니다.
+- 모든 조건에서 HTTP 재방문자의 첫 노출과 구매가 올바르게 연결됐는지 검사합니다. SDK를 끄면 `enrollment.sdk_tail_ms`는 `null`이고 SDK 사용자가 섞이면 검증에 실패합니다.
+- `first_second_purchases`와 `first_second_purchase_p95_ms`는 각 구간의 첫 1초에 방문이 예정된 사용자의 성공한 구매 건수와 구매 요청 지연입니다. 구매가 없으면 지연은 `null`입니다. 구매 지연에는 앞선 배정 시간이 포함되지 않습니다.
+
 ## 첫 요청과 집계 속도 비교
 
 같은 패키지의 첫 요청과 후속 요청을 비교하려면 아래 명령을 실행합니다. 각 명령은 빈 DB를 만들고 완료 후 삭제합니다. 두 측정은 배포 검증 중 관련 단계만 실행합니다. DB 재기동과 백업 복구는 기본 검증과 `--measure recovery`에서 따로 확인하세요.

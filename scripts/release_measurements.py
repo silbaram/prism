@@ -164,6 +164,8 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
                       first_second_completed=len(first_second),
                       first_second_p95_ms=percentile(.95, samples=first_second),
                       first_second_request_p95_ms=percentile(.95, 6, first_second),
+                      first_second_purchases=sum(row[2] for row in first_second),
+                      first_second_purchase_p95_ms=percentile(.95, 7, first_second),
                       successful_rps=round(len(done) / elapsed, 2), dropped=dropped,
                       overload_rejections=failures.get("AssignmentBusy", 0),
                       errors=dict(failures), error_percent=round(100 * errors / scheduled, 4),
@@ -242,7 +244,7 @@ def measure_analysis(sql, *, ready=None):
 
 
 def verify_mixed_observations(sql, stages, sdk_users, with_segments=False):
-    enrolled, mismatches, lag_ms, segmented, nonempty = map(int, sql("""
+    enrolled, mismatches, lag_us, segmented, nonempty = sql("""
         WITH visits AS (
             SELECT e.id AS experiment_id, i.user_id, MIN(i.timestamp) AS first_at, MAX(i.timestamp) AS last_at,
                    MIN(i.variant) AS variant, COUNT(DISTINCT i.variant) AS variants
@@ -253,7 +255,7 @@ def verify_mixed_observations(sql, stages, sdk_users, with_segments=False):
             OR i.experiment_key<>'release-check' OR i.timestamp<>v.first_at OR o.variant<>v.variant
             OR o.exposed_at<>v.first_at OR o.invalid_reason IS NOT NULL OR o.finalized_at IS NOT NULL),
             TIMESTAMPDIFF(MICROSECOND, MAX(IF(v.user_id LIKE 'peak-%',v.last_at,NULL)),
-                MAX(IF(v.user_id LIKE 'sdk-durable-%',v.last_at,NULL))) DIV 1000,
+                MAX(IF(v.user_id LIKE 'sdk-durable-%',v.last_at,NULL))),
             COUNT(IF(v.user_id LIKE 'sdk-durable-%' AND JSON_LENGTH(o.segments_json)=2
                 AND JSON_UNQUOTE(JSON_EXTRACT(o.segments_json,'$.device')) =
                     IF(MOD(SUBSTRING_INDEX(v.user_id,'-',-1),2)=0,'mobile','desktop')
@@ -262,10 +264,16 @@ def verify_mixed_observations(sql, stages, sdk_users, with_segments=False):
             COUNT(IF(JSON_LENGTH(o.segments_json)>0,1,NULL))
         FROM visits v LEFT JOIN analysis_observations o ON o.experiment_id=v.experiment_id AND o.user_id=v.user_id
         LEFT JOIN log_impression i ON i.id=o.exposure_id
-    """).split())
+    """).split()
+    enrolled, mismatches, segmented, nonempty = map(int, (enrolled, mismatches, segmented, nonempty))
     assert enrolled == sdk_users + sum(stage["unique_users"] for stage in stages) and not mismatches
     assert segmented == nonempty == (sdk_users if with_segments else 0), "Unexpected SDK segment attribution"
-    assert lag_ms >= 0, "SDK input ended before HTTP traffic finished"
+    if sdk_users:
+        assert lag_us != "NULL" and int(lag_us) >= 0, "SDK input ended before HTTP traffic finished"
+        lag_ms = int(lag_us) // 1000
+    else:
+        assert lag_us == "NULL", "Unexpected SDK traffic during isolated run"
+        lag_ms = None
     return dict(enrolled=enrolled, mismatches=mismatches, sdk_tail_ms=lag_ms, sdk_segmented=segmented)
 
 
