@@ -8,6 +8,7 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import jakarta.persistence.EntityManager
 import jakarta.persistence.PersistenceException
 import org.springframework.dao.DataAccessException
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.TransactionDefinition
@@ -24,6 +25,7 @@ class EventIngestionService(
     private val entityManager: EntityManager,
     private val receipts: EventReceiptRepository,
     private val exposureWriter: DirectExposureWriter,
+    private val conversionWriter: DirectConversionWriter,
     private val impressions: ImpressionLogRepository,
     private val conversions: ConversionLogRepository,
     private val experiments: ExperimentRepository,
@@ -40,37 +42,67 @@ class EventIngestionService(
     private val mapper = EventPayload.mapper
 
     fun ingest(events: List<ClientEvent>): EventsResponse {
-        // Same-batch events can precede their exposure on the wire.
-        val (exposures, others) = events.partition { it.type == "exposure" && pipeline.mode == PipelineMode.DIRECT }
+        // Preserve ordering for dependent events. Resolve exposures before their conversions and refunds last.
         val results = mutableMapOf<String, EventResult>()
-        for (batch in exposures.chunked(DirectExposureWriter.MAX_BATCH_SIZE)) {
-            val saved = if (batch.size == 1) null else try {
-                batch.forEach(::validate)
-                exposureWriter.write(batch)
-            } catch (_: IllegalArgumentException) {
-                null
-            } catch (failure: RuntimeException) {
-                if (!isStorageFailure(failure)) throw failure
-                // The transaction has rolled back. Resolve racing IDs and failures independently.
-                null
+        val ordered = events.filter { event ->
+            try {
+                validate(event)
+                true
+            } catch (error: IllegalArgumentException) {
+                results[event.eventId] = EventResult(event.eventId, EventStatus.REJECTED, error.message)
+                false
             }
-            (saved ?: batch.map(::ingestOne)).associateByTo(results) { it.eventId }
-        }
-        others.sortedBy {
+        }.sortedBy {
             when {
+                pipeline.mode == PipelineMode.DIRECT && it.type == "exposure" -> -1
                 it.type.endsWith("exposure") -> 0
                 (it.extensions[Revenue.FIELD] as? Map<*, *>)?.containsKey("purchaseEventId") == true -> 2
                 else -> 1
             }
-        }.associateTo(results) { it.eventId to ingestOne(it) }
+        }
+        try {
+            writeOrdered(ordered, results)
+        } catch (error: RuntimeException) {
+            if (!isStorageFailure(error)) throw error
+            // Stop at the first shared storage failure. Do not fan out a failed batch into more transactions.
+            // A retry with the original event ID also reconciles any unknown commit outcome.
+            return EventsResponse(events.map { results[it.eventId] ?: unavailable(it.eventId) })
+        }
         return EventsResponse(events.map { results.getValue(it.eventId) })
     }
 
-    private fun ingestOne(event: ClientEvent): EventResult {
-        try { validate(event) } catch (e: IllegalArgumentException) {
-            return EventResult(event.eventId, EventStatus.REJECTED, e.message)
+    private fun writeOrdered(ordered: List<ClientEvent>, results: MutableMap<String, EventResult>) {
+        var start = 0
+        while (start < ordered.size) {
+            val kind = batchType(ordered[start])
+            var end = start + 1
+            if (kind != null) {
+                while (end < ordered.size && end - start < DirectEventBatch.MAX_SIZE && batchType(ordered[end]) == kind) end++
+            }
+            val batch = ordered.subList(start, end)
+            val saved = if (batch.size == 1) null else try {
+                if (kind == "exposure") exposureWriter.write(batch) else conversionWriter.write(batch)
+            } catch (_: DataIntegrityViolationException) {
+                // A duplicate receipt or a conflicting first observation needs row-by-row reconciliation.
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (saved != null) saved.associateByTo(results) { it.eventId }
+            else for (event in batch) {
+                results[event.eventId] = materialize(event, EventPayload.sha256(EventPayload.encode(event)))
+            }
+            start = end
         }
-        return materialize(event, EventPayload.sha256(EventPayload.encode(event)))
+    }
+
+    private fun unavailable(id: String) = EventResult(id, EventStatus.RETRY, "Storage temporarily unavailable")
+
+    private fun batchType(event: ClientEvent): String? = when {
+        pipeline.mode != PipelineMode.DIRECT -> null
+        event.type == "exposure" -> event.type
+        event.type == "conversion" && Revenue.FIELD !in event.extensions -> event.type
+        else -> null
     }
 
     /** receive() validated and keyed these immutable bytes before committing the inbox row. */
@@ -133,14 +165,17 @@ class EventIngestionService(
             EventResult(event.eventId, EventStatus.REJECTED, e.message)
         } catch (e: RuntimeException) {
             if (!isStorageFailure(e)) throw e
+            // Only competing inserts warrant an immediate receipt read on the DIRECT request path.
+            if (inboxPayload == null && e !is DataIntegrityViolationException &&
+                e !is org.hibernate.exception.ConstraintViolationException && e !is jakarta.persistence.EntityExistsException) throw e
             // A competing insert may have won. Read its committed receipt after rollback.
             val result = try {
                 transaction.execute { existingResult(event.eventId, payloadHash) }
             } catch (readError: RuntimeException) {
-                if (!isStorageFailure(readError)) throw readError
+                if (inboxPayload == null || !isStorageFailure(readError)) throw readError
                 null
             }
-            result ?: EventResult(event.eventId, EventStatus.RETRY, "Storage temporarily unavailable")
+            result ?: unavailable(event.eventId)
         }
     }
 

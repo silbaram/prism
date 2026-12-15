@@ -50,10 +50,6 @@ interface AnalysisObservationRepository : JpaRepository<AnalysisObservationEntit
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("SELECT o FROM AnalysisObservationEntity o WHERE o.id = :id")
     fun lock(id: String): AnalysisObservationEntity?
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT o FROM AnalysisObservationEntity o WHERE o.id IN :ids ORDER BY o.id")
-    fun lockBatch(ids: List<String>): List<AnalysisObservationEntity>
-
     @Query("SELECT o.id FROM AnalysisObservationEntity o WHERE o.finalizedAt IS NULL AND o.maturesAt <= :now " +
         "AND (o.finalizationRetryAt IS NULL OR o.finalizationRetryAt <= :now) ORDER BY o.maturesAt, o.id")
     fun due(now: LocalDateTime, pageable: Pageable): List<String>

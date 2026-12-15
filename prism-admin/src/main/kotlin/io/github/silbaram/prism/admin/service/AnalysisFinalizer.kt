@@ -2,18 +2,24 @@ package io.github.silbaram.prism.admin.service
 
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
-import java.math.BigDecimal
+import io.github.silbaram.prism.infrastructure.analysis.FinalizedOutcome
+import io.github.silbaram.prism.infrastructure.analysis.ObservationFinalizationStore
+import io.github.silbaram.prism.infrastructure.analysis.WindowTotals
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.dao.DataAccessResourceFailureException
+import org.springframework.dao.InvalidDataAccessResourceUsageException
+import org.springframework.dao.TransientDataAccessException
 import org.springframework.data.domain.PageRequest
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionException
 import org.springframework.transaction.support.TransactionTemplate
 import java.time.*
 
 @Service
-class AnalysisFinalizer(private val observations: AnalysisObservationRepository, private val experiments: ExperimentRepository,
-                        private val conversions: ConversionLogRepository, private val plans: AnalysisPlanRepository,
+class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
+                        private val store: ObservationFinalizationStore,
                         manager: PlatformTransactionManager,
                         @param:Value("\${prism.analysis.finalization-enabled:true}") private val enabled: Boolean) {
     private val transaction = TransactionTemplate(manager)
@@ -34,14 +40,14 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
             try {
                 finalizeBatch(ids, now)
             } catch (error: RuntimeException) {
-                if (Thread.currentThread().isInterrupted) throw error
+                abortOnSharedFailure(error)
                 // The entire transaction rolled back. Isolate faulty rows without delaying healthy ones.
                 logger.warn("Retrying analysis batch individually, cause={}", error.javaClass.simpleName)
                 ids.sumOf { id ->
                     try {
                         finalizeBatch(listOf(id), now)
                     } catch (failure: RuntimeException) {
-                        if (Thread.currentThread().isInterrupted) throw failure
+                        abortOnSharedFailure(failure)
                         defer(id, now, failure)
                         0
                     }
@@ -49,50 +55,33 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
             }
         }
 
+    // Leave rows due for the next scheduler tick. Splitting an outage or lock wait multiplies pressure.
+    private fun abortOnSharedFailure(error: RuntimeException) {
+        if (Thread.currentThread().isInterrupted || error is TransientDataAccessException ||
+            error is DataAccessResourceFailureException || error is InvalidDataAccessResourceUsageException ||
+            error is TransactionException) throw error
+    }
+
     private fun AnalysisObservationEntity.isDue(now: LocalDateTime) =
         finalizedAt == null && maturesAt <= now && finalizationRetryAt?.let { it > now } != true
 
     private fun finalizeBatch(ids: List<String>, now: LocalDateTime): Int = checkNotNull(transaction.execute {
-        // Lock before the first snapshot read. Concurrent event writers use the same observation locks.
-        val rows = observations.lockBatch(ids).filter { it.isDue(now) }
-        rows.groupBy { it.experimentId }.forEach { (id, group) ->
-            val experiment = experiments.findById(id).orElseThrow()
-            val plan = plans.findById(id).orElseThrow()
-            val keys = group.map { it.id }
-            val totals = conversions.windowTotals(keys, experiment.key, experiment.goalEventName,
-                (plan.primaryMetric.retentionDay ?: 0) * 24, plan.revenueCurrency).associateBy { it.observationId }
-            val refunds = if (plan.primaryMetric == PrimaryMetric.NET_REVENUE_PER_USER && totals.isNotEmpty())
-                conversions.windowRefunds(keys, experiment.key, experiment.goalEventName)
-                    .associate { it.observationId to it.refunded }
-            else emptyMap()
-
-            for (row in group) {
-                val events = totals[row.id]
-                row.outcomeValue = when {
-                    events == null -> 0L
-                    plan.primaryMetric.retentionDay != null -> 1L
-                    plan.primaryMetric == PrimaryMetric.NET_REVENUE_PER_USER ->
-                        netRevenue(row, events, refunds[row.id] ?: BigDecimal.ZERO)
-                    else -> events.orders
-                }
-                row.finalizedAt = now
-                row.finalizationRetryAt = null
-                row.finalizationAttempts = 0
-            }
-        }
-        rows.size
+        val locked = store.lockDue(ids, now)
+        if (locked.isEmpty()) return@execute 0
+        store.complete(store.totals(locked).map(::outcome), now)
+        locked.size
     })
 
-    private fun netRevenue(row: AnalysisObservationEntity, sales: WindowTotals, refunds: BigDecimal): Long? {
-        if (sales.orders != sales.priced) {
-            row.invalidReason = "MISSING_OR_MIXED_CURRENCY"
-            return null
-        }
+    private fun outcome(sales: WindowTotals): FinalizedOutcome {
+        val id = sales.id
+        if (sales.orders == 0L) return FinalizedOutcome(id, 0)
+        if (sales.metric.retentionDay != null) return FinalizedOutcome(id, 1)
+        if (sales.metric != PrimaryMetric.NET_REVENUE_PER_USER) return FinalizedOutcome(id, sales.orders)
+        if (sales.orders != sales.priced) return FinalizedOutcome(id, null, "MISSING_OR_MIXED_CURRENCY")
         return try {
-            (requireNotNull(sales.gross) - refunds).longValueExact()
+            FinalizedOutcome(id, (sales.gross - sales.refunded).longValueExact())
         } catch (_: ArithmeticException) {
-            row.invalidReason = "REVENUE_OUT_OF_RANGE"
-            null
+            FinalizedOutcome(id, null, "REVENUE_OUT_OF_RANGE")
         }
     }
 
@@ -107,13 +96,13 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
                 row.finalizationRetryAt = retryFrom.plusSeconds(minOf(3600L, 30L shl (row.finalizationAttempts - 1)))
             }
         } catch (retryError: RuntimeException) {
-            if (Thread.currentThread().isInterrupted) throw retryError
+            abortOnSharedFailure(retryError)
             logger.warn("Unable to persist analysis retry: observation={}, cause={}", id, retryError.javaClass.simpleName)
         }
     }
 
     private companion object {
         const val PAGE_SIZE = 500
-        const val LOCK_BATCH = 64
+        const val LOCK_BATCH = 125
     }
 }

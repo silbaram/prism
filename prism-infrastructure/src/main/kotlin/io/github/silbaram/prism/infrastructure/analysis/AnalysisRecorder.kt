@@ -11,14 +11,14 @@ import org.springframework.transaction.annotation.Transactional
 import java.security.MessageDigest
 import java.time.LocalDateTime
 
-private fun identity(experimentId: Long, userId: String) = MessageDigest.getInstance("SHA-256")
+fun observationId(experimentId: Long, userId: String) = MessageDigest.getInstance("SHA-256")
     .digest("$experimentId:$userId".toByteArray()).let(java.util.HexFormat.of()::formatHex)
 
 fun AnalysisWindow.newObservation(
     exposureId: Long, user: String, variant: String, time: LocalDateTime
 ): AnalysisObservationEntity {
     val end = outcomeEnd(time)
-    return AnalysisObservationEntity(identity(experimentId, user), experimentId, user, variant,
+    return AnalysisObservationEntity(observationId(experimentId, user), experimentId, user, variant,
         exposureId, time, end, maturity(end), invalidReason = if (time < createdAt) "EXPOSURE_BEFORE_PLAN" else null)
 }
 
@@ -56,35 +56,15 @@ class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val ob
         // Compare exactly the timestamp used by persisted outcome queries (DIRECT and REMOTE).
         entityManager.refresh(exposure)
         val window = AnalysisWindow(plan.experimentId, plan.outcomeHours, plan.latenessHours, plan.createdAt)
-        enroll(exposure, window) { row ->
-            AnalysisMetadataPolicy(plan.segmentsJson, plan.baselineCutoff)
-                .applyTo(row, segments, baseline, baselineMeasuredAt)
-        }
-    }
-
-    // HTTP assignments have no segment or baseline metadata. Their timestamp is already at DB precision.
-    fun remoteExposure(exposure: ImpressionLogEntity, window: AnalysisWindow) = enroll(exposure, window) {}
-
-    private inline fun enroll(exposure: ImpressionLogEntity, window: AnalysisWindow, metadata: (AnalysisObservationEntity) -> Unit) {
-        val first = window.newObservation(requireNotNull(exposure.id), exposure.userId, exposure.variant, exposure.timestamp)
-        metadata(first)
-        val existing = writer.insertOrLock(first)
-        if (existing.exposureId == first.exposureId) return
-        if (existing.variant != first.variant) { existing.invalidReason = "MULTIPLE_VARIANTS"; return }
-        if (first.exposedAt >= existing.exposedAt) return
-        if (existing.finalizedAt != null) { existing.invalidReason = "LATE_EARLIER_EXPOSURE"; return }
-        existing.exposureId = first.exposureId
-        existing.exposedAt = first.exposedAt
-        existing.outcomeEndsAt = first.outcomeEndsAt
-        existing.maturesAt = first.maturesAt
-        existing.segmentsJson = first.segmentsJson
-        existing.baselineValue = first.baselineValue
-        first.invalidReason?.let { existing.invalidReason = it }
+        val row = window.newObservation(requireNotNull(exposure.id), exposure.userId, exposure.variant, exposure.timestamp)
+        AnalysisMetadataPolicy(plan.segmentsJson, plan.baselineCutoff)
+            .applyTo(row, segments, baseline, baselineMeasuredAt)
+        writer.enroll(row)
     }
 
     fun conversion(conversion: ConversionLogEntity, refundTime: LocalDateTime? = null) {
         val plan = plans.forGoal(conversion.experimentKey, conversion.eventName) ?: return
-        val observation = observations.lock(identity(plan.experimentId, conversion.userId)) ?: return
+        val observation = observations.lock(observationId(plan.experimentId, conversion.userId)) ?: return
         if (observation.finalizedAt != null && conversion.variant == observation.variant) {
             entityManager.refresh(conversion)
             val metric = plan.primaryMetric

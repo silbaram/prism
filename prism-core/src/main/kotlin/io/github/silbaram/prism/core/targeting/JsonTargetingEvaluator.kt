@@ -13,30 +13,32 @@ import java.math.BigInteger
 /** Versioned data-only rules. No reflection, JVM types, method calls, or implicit type coercion. */
 object JsonTargetingEvaluator : TargetingEvaluator {
     const val PREFIX = "prism:v1:"
-    private val mapper = ObjectMapper(JsonFactory.builder()
-        .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-        .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(40).maxNumberLength(256).build())
-        .build()).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-        .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-
     private class Predicate(val matches: (UserContext) -> Boolean)
     private class Budget(var nodes: Int = 0)
-    private val cache = Caffeine.newBuilder().maximumSize(256).build<String, Predicate>(::compile)
+    // An experiment without targeting never needs a JSON parser or a compiled rule cache.
+    private object Rules {
+        val mapper = ObjectMapper(JsonFactory.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(40).maxNumberLength(256).build())
+            .build()).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+        val cache = Caffeine.newBuilder().maximumSize(256).build<String, Predicate>(::compile)
+    }
 
     override fun validateSyntax(condition: String) {
         require(condition.length <= 10_000) { "Targeting rule exceeds 10,000 characters" }
-        cache.get(condition)
+        Rules.cache.get(condition)
     }
     override fun evaluate(rule: TargetingRule, context: UserContext): Boolean {
         require(rule.condition.length <= 10_000) { "Targeting rule exceeds 10,000 characters" }
-        return cache.get(rule.condition).matches(context)
+        return Rules.cache.get(rule.condition).matches(context)
     }
 
     private fun compile(condition: String): Predicate {
         require(condition.length <= 10_000) { "Targeting rule exceeds 10,000 characters" }
         if (!condition.startsWith(PREFIX)) throw UnsupportedTargetingRuleException("Expected prism:v1 data rule")
         return try {
-            parse(mapper.readTree(condition.substring(PREFIX.length)), 0, Budget())
+            parse(Rules.mapper.readTree(condition.substring(PREFIX.length)), 0, Budget())
         } catch (exception: IllegalArgumentException) { throw exception }
         catch (_: Exception) { throw IllegalArgumentException("Invalid prism:v1 targeting rule") }
     }

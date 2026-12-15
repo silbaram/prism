@@ -4,12 +4,10 @@ import io.github.silbaram.prism.api.persistence.WINDOW_COLUMNS
 import io.github.silbaram.prism.api.persistence.analysisWindow
 import io.github.silbaram.prism.common.rest.dto.event.ClientEvent
 import io.github.silbaram.prism.common.rest.dto.event.EventResult
-import io.github.silbaram.prism.common.rest.dto.event.EventStatus
 import io.github.silbaram.prism.core.model.AnalysisWindow
 import io.github.silbaram.prism.infrastructure.analysis.AnalysisMetadataPolicy
 import io.github.silbaram.prism.infrastructure.analysis.ObservationWriter
 import io.github.silbaram.prism.infrastructure.analysis.newObservation
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.EventReceiptRepository
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Propagation
@@ -23,18 +21,13 @@ import java.time.ZoneOffset
 @Component
 class DirectExposureWriter(
     private val jdbc: JdbcTemplate,
-    private val receipts: EventReceiptRepository,
     private val observations: ObservationWriter
 ) {
-    companion object {
-        const val MAX_BATCH_SIZE = 100
-    }
-
     private data class Plan(val window: AnalysisWindow, val metadata: AnalysisMetadataPolicy?)
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     fun write(events: List<ClientEvent>): List<EventResult>? {
-        require(events.size in 2..MAX_BATCH_SIZE && events.all { it.type == "exposure" })
+        require(events.size in 2..DirectEventBatch.MAX_SIZE && events.all { it.type == "exposure" })
         val keys = events.map { it.experimentKey }.distinct()
         val withMetadata = events.any { it.analysis != null }
         val extraColumns = if (withMetadata) ", a.segments_json, a.baseline_cutoff" else ""
@@ -57,14 +50,10 @@ class DirectExposureWriter(
         val planned = events.filter { experiments[it.experimentKey] != null }
         if (planned.distinctBy { it.experimentKey to it.userId }.size != planned.size) return null
 
-        val previous = receipts.findAllById(events.map { it.eventId }).associate { it.eventId to it.payloadHash }
-        val fresh = events.filterNot { it.eventId in previous }
-        val hashes = events.associate { it.eventId to EventPayload.sha256(EventPayload.encode(it)) }
+        val batch = DirectEventBatch(jdbc, events)
+        val fresh = batch.fresh
         if (fresh.isNotEmpty()) {
-            // Reserve the global IDs first. A competing insert rolls back both statements.
-            jdbc.update("INSERT INTO event_receipts (event_id,payload_hash,config_version) VALUES " +
-                fresh.joinToString { "(?,?,?)" },
-                *fresh.flatMap { listOf(it.eventId, hashes.getValue(it.eventId), it.configVersion) }.toTypedArray())
+            batch.reserve()
             jdbc.update("INSERT INTO log_impression (experiment_key,variant,user_id,timestamp,event_id) VALUES " +
                 fresh.joinToString { "(?,?,?,?,?)" },
                 *fresh.flatMap { listOf(it.experimentKey, it.variant, it.userId, Timestamp.from(Instant.parse(it.timestamp)), it.eventId) }
@@ -72,11 +61,7 @@ class DirectExposureWriter(
             val enrolled = fresh.filter { experiments[it.experimentKey] != null }
             if (enrolled.isNotEmpty()) enroll(enrolled, experiments)
         }
-        return events.map { event ->
-            val id = event.eventId
-            previous[id]?.let { EventPayload.replay(id, it, hashes.getValue(id)) }
-                ?: EventResult(id, EventStatus.ACCEPTED)
-        }
+        return batch.results()
     }
 
     private fun enroll(events: List<ClientEvent>, experiments: Map<String, Plan?>) {

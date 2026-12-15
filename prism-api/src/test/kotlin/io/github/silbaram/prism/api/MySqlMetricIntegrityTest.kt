@@ -1,12 +1,19 @@
 package io.github.silbaram.prism.api
 
+import io.github.silbaram.prism.infrastructure.analysis.FinalizedOutcome
+import io.github.silbaram.prism.infrastructure.analysis.ObservationFinalizationStore
 import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionCommand
 import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionResult
 import io.github.silbaram.prism.api.conversion.application.service.TrackConversionService
 import io.github.silbaram.prism.api.conversion.application.port.out.LoadImpressionPort
+import io.github.silbaram.prism.api.event.DirectConversionWriter
 import io.github.silbaram.prism.api.event.DirectExposureWriter
 import io.github.silbaram.prism.api.event.EventIngestionService
+import io.github.silbaram.prism.api.persistence.RemoteExposure
+import io.github.silbaram.prism.api.persistence.RemoteExposureStore
 import io.github.silbaram.prism.api.qa.QaPreviewService
+import io.github.silbaram.prism.api.traffic.AssignmentBusy
+import io.github.silbaram.prism.api.traffic.Rejection
 import io.github.silbaram.prism.api.traffic.application.port.out.LoadExperimentPort
 import io.github.silbaram.prism.api.traffic.application.port.out.RecordImpressionPort
 import io.github.silbaram.prism.common.rest.dto.event.*
@@ -114,6 +121,7 @@ class MySqlMetricIntegrityTest {
                 SpringApplicationBuilder(PrismApiApplication::class.java).web(WebApplicationType.NONE).run(
                     "--spring.datasource.url=$url", "--spring.datasource.username=$username",
                     "--spring.datasource.password=$password", "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
+                    "--prism.assignment.writers=1", "--prism.assignment.queue-capacity=1",
                     "--spring.datasource.hikari.maximum-pool-size=1", "--spring.datasource.hikari.connection-timeout=2000",
                     "--spring.jpa.hibernate.ddl-auto=validate", "--spring.sql.init.mode=never",
                     "--spring.jpa.properties.hibernate.show_sql=false", "--spring.main.banner-mode=off"
@@ -352,6 +360,38 @@ class MySqlMetricIntegrityTest {
                         assertEquals(scheduleStart.plusHours(2), row.maturesAt)
                         assertNull(row.invalidReason)
                     }
+                    val purchases = planned.map { exposure ->
+                        exposure.copy(eventId = UUID.randomUUID().toString(), type = "conversion", analysis = null,
+                            eventName = "purchase", exposureEventId = exposure.eventId)
+                    }
+                    val buyer = context.getBean(DirectConversionWriter::class.java)
+                    assertEquals(List(3) { EventStatus.ACCEPTED }, buyer.write(purchases)?.map { it.status })
+                    assertEquals(List(3) { EventStatus.DUPLICATE }, buyer.write(purchases)?.map { it.status })
+                    for (purchase in purchases) {
+                        val sale = conversions.findAll().single { it.eventId == purchase.eventId }
+                        assertEquals(scheduleStart, sale.timestamp)
+                        assertEquals(impressions.findByEventId(purchase.exposureEventId!!)!!.id, sale.impressionId)
+                    }
+                    val frozen = batchRows.first()
+                    frozen.finalizedAt = frozen.maturesAt
+                    frozen.outcomeValue = 0
+                    val observations = context.getBean(AnalysisObservationRepository::class.java)
+                    observations.saveAndFlush(frozen)
+                    val late = purchases.map { it.copy(eventId = UUID.randomUUID().toString()) }
+                    assertNull(buyer.write(late))
+                    assertTrue(ingestion.ingest(late).results.all { it.status == EventStatus.ACCEPTED })
+                    assertEquals("LATE_CONVERSION_AFTER_FINALIZATION", observations.findById(frozen.id).orElseThrow().invalidReason)
+                    val earlier = planned.first { it.userId != frozen.userId }.copy(
+                        eventId = UUID.randomUUID().toString(), timestamp = auditTime.minusSeconds(5).toString(),
+                        analysis = ExposureAnalysisContext(mapOf("device" to "mobile"), 8.5, "2026-09-11T00:00:00Z"))
+                    assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(earlier)).results.single().status)
+                    val shifted = observations.findById(batchRows.single { it.userId == earlier.userId }.id).orElseThrow()
+                    assertEquals(impressions.findByEventId(earlier.eventId)!!.id, shifted.exposureId)
+                    assertEquals(scheduleStart.minusSeconds(5), shifted.exposedAt)
+                    assertEquals(shifted.exposedAt.plusHours(1), shifted.outcomeEndsAt)
+                    assertEquals(shifted.exposedAt.plusHours(2), shifted.maturesAt)
+                    assertEquals("""{"device":"mobile"}""", shifted.segmentsJson)
+                    assertEquals(8.5, shifted.baselineValue)
                     assertTrue(ingestion.ingest(events).results.all { it.status == EventStatus.DUPLICATE })
                     for (event in events) {
                         val stored = requireNotNull(impressions.findByEventId(event.eventId))
@@ -558,7 +598,100 @@ class MySqlMetricIntegrityTest {
             assertNull(row.invalidReason)
             assertEquals(visits.minOf { it.timestamp }, row.exposedAt)
             assertEquals(row.exposedAt, visits.single { it.id == row.exposureId }.timestamp)
+            val store = context.getBean(RemoteExposureStore::class.java)
+            val batch = List(12) { i ->
+                RemoteExposure("native-analysis", if (i % 2 == 0) "A" else "B", "remote-$i", definition.window)
+            }
+            val grouped = store.insert(batch)
+            val saved = impressions.findAllById(grouped).associateBy { it.id }
+            val enrolled = observations.findAll().associateBy { it.userId }
+            for ((i, exposure) in batch.withIndex()) {
+                assertEquals(exposure.user, saved.getValue(grouped[i]).userId)
+                assertEquals(exposure.at, saved.getValue(grouped[i]).timestamp)
+                assertEquals(exposure.variant, saved.getValue(grouped[i]).variant)
+                assertEquals(grouped[i], enrolled.getValue(exposure.user).exposureId)
+            }
+            // One multi-row statement may contain a repeat visit, a late earlier visit and a conflicting variant.
+            val first = batch.first()
+            val earlier = first.copy(at = first.at.minusSeconds(2))
+            val repeated = store.insert(listOf(first.copy(at = first.at.plusSeconds(3)), earlier, batch.last().copy(variant = "A")))
+            val initial = enrolled.getValue(first.user)
+            val updated = observations.findById(initial.id).orElseThrow()
+            assertEquals(repeated[1], updated.exposureId)
+            assertEquals(earlier.at, updated.exposedAt)
+            assertEquals(initial.outcomeEndsAt.minusSeconds(2), updated.outcomeEndsAt)
+            assertEquals(initial.maturesAt.minusSeconds(2), updated.maturesAt)
+            val conflict = observations.findById(enrolled.getValue(batch.last().user).id).orElseThrow()
+            assertEquals(grouped.last(), conflict.exposureId)
+            assertEquals("MULTIPLE_VARIANTS", conflict.invalidReason)
+            val finalization = context.getBean(ObservationFinalizationStore::class.java)
+            val due = batch.map { enrolled.getValue(it.user).id }
+            val cutoff = enrolled.getValue(batch.last().user).maturesAt.plusSeconds(1)
+            transaction.executeWithoutResult { status ->
+                val locked = finalization.lockDue(due, cutoff)
+                assertEquals(due.toSet(), locked.toSet())
+                assertTrue(finalization.totals(locked).all { it.orders == 0L })
+                val values = due.mapIndexed { index, id ->
+                    when (index) {
+                        0 -> FinalizedOutcome(id, Long.MAX_VALUE)
+                        1 -> FinalizedOutcome(id, null, "REVENUE_OUT_OF_RANGE")
+                        2 -> FinalizedOutcome(id, null, "MISSING_OR_MIXED_CURRENCY")
+                        else -> FinalizedOutcome(id, index.toLong())
+                    }
+                }
+                finalization.complete(values, cutoff)
+                assertTrue(finalization.lockDue(due, cutoff).isEmpty())
+                val frozen = observations.findAllById(due).associateBy { it.id }
+                for (expected in values) {
+                    val actual = frozen.getValue(expected.id)
+                    assertEquals(cutoff, actual.finalizedAt)
+                    assertEquals(expected.value, actual.outcomeValue)
+                    assertEquals(expected.invalidReason ?: if (expected.id == conflict.id) "MULTIPLE_VARIANTS" else null,
+                        actual.invalidReason)
+                }
+                status.setRollbackOnly()
+            }
+            assertNull(observations.findById(conflict.id).orElseThrow().finalizedAt)
+            // The invalid observation must roll back all generated impressions in its transaction.
+            val count = impressions.count()
+            assertThrows(org.springframework.dao.DataIntegrityViolationException::class.java) {
+                store.insert(listOf(batch.first(), batch.last().copy(window = definition.window!!.copy(experimentId = -1))))
+            }
+            assertEquals(count, impressions.count())
+            // Hold the observation after its impression is inserted, so a failed write must roll both back.
+            val metrics = context.getBean(io.micrometer.core.instrument.MeterRegistry::class.java)
+            fun waitForGauge(name: String) {
+                val gauge = metrics.get("prism.assignment.$name").gauge()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (gauge.value() == 0.0 && System.nanoTime() < deadline) Thread.sleep(1)
+                assertEquals(1.0, gauge.value(), name)
+            }
+            dataSource.connection.use { blocker ->
+                blocker.autoCommit = false
+                try {
+                    blocker.prepareStatement("SELECT id FROM analysis_observations WHERE id=? FOR UPDATE").use {
+                        it.setString(1, row.id)
+                        it.executeQuery().use { rows -> assertTrue(rows.next()) }
+                    }
+                    val blocked = pool.submit<Long> { recorder.recordImpression(definition, "A", "simultaneous") }
+                    waitForGauge("writers")
+                    val queued = pool.submit<Long> { recorder.recordImpression(definition, "A", "must-expire") }
+                    waitForGauge("queued")
+                    assertEquals(Rejection.QUEUE_FULL, assertThrows(AssignmentBusy::class.java) {
+                        recorder.recordImpression(definition, "A", "must-reject")
+                    }.reason)
+                    val expired = assertThrows(ExecutionException::class.java) { queued.get(3, TimeUnit.SECONDS) }
+                    assertEquals(Rejection.QUEUE_TIMEOUT, (expired.cause as AssignmentBusy).reason)
+                    val timedOut = assertThrows(ExecutionException::class.java) { blocked.get(8, TimeUnit.SECONDS) }
+                    assertTrue(timedOut.cause is AssignmentBusy, timedOut.cause.toString())
+                    assertEquals(Rejection.WRITE_CONTENTION, (timedOut.cause as AssignmentBusy).reason)
+                } finally {
+                    blocker.rollback()
+                }
+            }
+            assertEquals(count, impressions.count())
             recorder.recordImpression(definition, "B", "simultaneous")
+            assertEquals(count + 1, impressions.count())
             assertEquals("MULTIPLE_VARIANTS", observations.findById(row.id).orElseThrow().invalidReason)
         } finally {
             pool.shutdownNow()
@@ -576,7 +709,7 @@ class MySqlMetricIntegrityTest {
             addVariant(VariantEntity(name = "A", weight = 50)); addVariant(VariantEntity(name = "B", weight = 50))
         })
         val before = LocalDateTime.of(2026, 9, 12, 0, 0)
-        plans.saveAndFlush(AnalysisPlanEntity(experiment.id!!, "A", 1, 1, "{\"device\":[\"Mobile\",\"mobile\"]}", true, before, before))
+        plans.saveAndFlush(AnalysisPlanEntity(experiment.id!!, "A", 1, 1, "{\"device\":[\"Mobile\",\"mobile\"]}", true, before, before, revenueCurrency = "USD"))
         for (user in listOf("Case", "case", "Case ")) {
             val exposure = ClientEvent(UUID.randomUUID().toString(), "exposure", user, "native-analysis", "A",
                 "2026-09-13T00:00:00.123456Z", "a".repeat(64), analysis = ExposureAnalysisContext(mapOf("device" to "Mobile"),
@@ -605,10 +738,13 @@ class MySqlMetricIntegrityTest {
             assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(late)).results.single().status)
             assertEquals("LATE_CONVERSION_AFTER_FINALIZATION", observations.findById(row.id).orElseThrow().invalidReason)
             val outcomes = context.getBean(ConversionLogRepository::class.java)
-            val sales = outcomes.windowTotals(listOf(row.id), "native-analysis", "purchase", 0, "USD").single()
-            assertEquals(3210L, sales.gross!!.longValueExact())
+            val store = context.getBean(ObservationFinalizationStore::class.java)
+            val sales = TransactionTemplate(context.getBean(PlatformTransactionManager::class.java)).execute {
+                store.totals(listOf(row.id)).single()
+            }!!
+            assertEquals(3210L, sales.gross.longValueExact())
             assertEquals(1L, sales.priced)
-            assertTrue(outcomes.windowRefunds(listOf(row.id), "native-analysis", "purchase").isEmpty())
+            assertEquals(0L, sales.refunded.longValueExact())
             assertEquals(1, outcomes.countWindowConversions("native-analysis", user, "A", "purchase", row.exposedAt, row.outcomeEndsAt))
             assertEquals(0, outcomes.countWindowConversions("native-analysis", user, "A", "purchase", row.exposedAt, row.exposedAt.plusSeconds(1)))
         }

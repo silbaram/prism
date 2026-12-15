@@ -2,6 +2,14 @@ server:
   port: 8080
 
 spring:
+  mvc:
+    servlet:
+      load-on-startup: 1
+  jpa:
+    open-in-view: false
+  datasource:
+    hikari:
+      connection-timeout: 2000
   config:
     import:
       - classpath:application-infrastructure-jpa.yml

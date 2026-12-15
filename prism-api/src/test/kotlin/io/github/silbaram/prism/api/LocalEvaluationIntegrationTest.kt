@@ -139,6 +139,37 @@ class LocalEvaluationIntegrationTest {
             post(listOf(good, exposure("unknown").copy(experimentKey = "missing"), exposure("other"))).results.map { it.status })
     }
 
+    @Test fun `direct conversions preserve order attribution and replay across batches`() {
+        val visits = List(103) { exposure("buyer-$it") }
+        val purchases = visits.map(::conversion) + conversion(visits.first())
+        val request = purchases + visits
+        val result = post(request).results
+        assertEquals(request.map { it.eventId }, result.map { it.eventId })
+        assertTrue(result.all { it.status == EventStatus.ACCEPTED })
+        val links = impressions.findAll().associate { it.eventId to it.id }
+        assertEquals(purchases.associate { it.eventId to links.getValue(it.exposureEventId) },
+            conversions.findAll().associate { it.eventId to it.impressionId })
+
+        val replay = listOf(purchases.first(), purchases.last().copy(eventName = "changed"), conversion(visits.last()))
+        assertEquals(listOf(EventStatus.DUPLICATE, EventStatus.REJECTED, EventStatus.ACCEPTED),
+            post(replay).results.map { it.status })
+        assertEquals(105L, conversions.count())
+    }
+
+    @Test fun `a missing or mismatched reference never reserves the ID or drops valid conversions`() {
+        val visit = exposure()
+        val missing = exposure("other")
+        val purchases = listOf(conversion(visit), conversion(missing), conversion(visit).copy(userId = "u "),
+            conversion(visit).copy(variant = "Z"), conversion(visit).copy(experimentKey = "other"),
+            conversion(visit).copy(configVersion = "b".repeat(64)), conversion(visit))
+        assertEquals(listOf(EventStatus.ACCEPTED, EventStatus.RETRY, EventStatus.REJECTED, EventStatus.REJECTED,
+            EventStatus.REJECTED, EventStatus.REJECTED, EventStatus.ACCEPTED, EventStatus.ACCEPTED),
+            post(purchases + visit).results.map { it.status })
+        assertEquals(3L, receipts.count())
+        assertTrue(post(listOf(missing, purchases[1], conversion(visit))).results.all { it.status == EventStatus.ACCEPTED })
+        assertEquals(4L, conversions.count())
+    }
+
     @Test fun `monetary conversions and refunds are atomic replayable and exposure bound`() {
         val exposure = exposure()
         val order = conversion(exposure).copy(extensions = mapOf("revenue" to Revenue(10000, "KRW").metadata()))
