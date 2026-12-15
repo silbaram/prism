@@ -18,6 +18,8 @@ class AnalyticsService(
     private val conversionRepository: ConversionLogRepository,
     private val experimentRepository: ExperimentRepository
 ) {
+    fun hasExposures(experimentKey: String) = impressionRepository.existsByExperimentKey(experimentKey)
+
     fun getExperimentStats(experimentKey: String): ExperimentStats {
         val experiment = requireNotNull(experimentRepository.findByKey(experimentKey)) { "Experiment not found: $experimentKey" }
         val goal = experiment.goalEventName

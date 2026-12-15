@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.MetricOutcomeGroup
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.AnalysisPlanEntity
 import org.apache.commons.math3.distribution.TDistribution
@@ -73,14 +74,15 @@ internal fun sequentialDifference(control: AnalysisMoments, treatment: AnalysisM
 /** Independent Beta(1,1) priors; posterior draws are deterministic for reproducible rendering.
  * Probability is Monte Carlo (worst-case standard error < 0.28 percentage points).
  */
-internal fun bayesianEffect(control: AnalysisMoments, treatment: AnalysisMoments): BayesianEffect? {
+internal fun bayesianEffect(control: AnalysisMoments, treatment: AnalysisMoments,
+                            direction: MetricDirection = MetricDirection.INCREASE): BayesianEffect? {
     if (control.n == 0L || treatment.n == 0L) return null
     val random = Well19937c(0x505249534DL)
     val a = BetaDistribution(random, control.successes + 1.0, control.n - control.successes + 1.0)
     val b = BetaDistribution(random, treatment.successes + 1.0, treatment.n - treatment.successes + 1.0)
     val differences = DoubleArray(32768) { b.sample() - a.sample() }
-    val probability = differences.count { it > 0 }.toDouble() / differences.size
-    val loss = differences.sumOf { max(0.0, -it) } / differences.size
+    val probability = differences.count { direction.improvement(it) > 0 }.toDouble() / differences.size
+    val loss = differences.sumOf { max(0.0, -direction.improvement(it)) } / differences.size
     differences.sort()
     return BayesianEffect(probability, b.numericalMean - a.numericalMean,
         AnalysisInterval(differences[(differences.size * 0.025).toInt()], differences[(differences.size * 0.975).toInt()]),

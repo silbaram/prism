@@ -101,7 +101,7 @@ internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?):
     val metric = review.metric.label
     val unit = review.differenceUnit
     val observations = buildList {
-        add("대조군 ${reference.variant} ${reference.users}명 · 비교군 ${arm.variant} ${arm.users}명 · " +
+        add("$metric ${review.direction.label} 목표 · 대조군 ${reference.variant} ${reference.users}명 · 비교군 ${arm.variant} ${arm.users}명 · " +
             "$metric 차이(비교군 − 대조군) ${String.format(Locale.ROOT, "%+.${review.displayDecimals}f", difference)}$unit")
         if (fields.isNotEmpty()) add("두 변형에서 값이 다른 설정 · " + fields.joinToString())
         if (fields.size > 1) add("여러 설정을 함께 바꿨으므로 개별 설정의 효과를 구분할 수 없습니다.")
@@ -118,7 +118,7 @@ internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?):
         add(Strategy.CLARIFY)
     }
     val payload = mapper.writeValueAsString(mapOf(
-        "metric" to review.metric.name, "planned" to review.planned, "groups" to review.rows.size,
+        "metric" to review.metric.name, "direction" to review.direction.name, "planned" to review.planned, "groups" to review.rows.size,
         "controlUsers" to reference.users, "comparisonUsers" to arm.users, "difference" to difference,
         "exitDifferencePoints" to exit?.delta, "changedFieldCount" to fields.size, "allowed" to allowed
     ))
@@ -131,8 +131,8 @@ internal fun proposeFollowUp(basis: FollowUpBasis, choose: (String) -> String?):
             difference > 0 -> "신규 사용자로 같은 실험을 반복하면 비교군의 $metric 지표가 대조군보다 높을 것이다."
             else -> "신규 사용자로 같은 실험을 반복하면 비교군의 $metric 지표가 대조군보다 낮을 것이다."
         }
-        Strategy.CLARIFY -> "목표 행동 직전의 안내 문구를 한 문장으로 명확히 바꾸면 기존 문구보다 $metric 지표가 상승할 것이다."
-        Strategy.SIMPLIFY -> "종료 비율이 높았던 단계에서 선택 입력 한 개를 제거하면 기존 흐름보다 $metric 지표가 상승할 것이다."
+        Strategy.CLARIFY -> "목표 행동 직전의 안내 문구를 한 문장으로 명확히 바꾸면 기존 문구보다 $metric 지표가 ${review.direction.label}할 것이다."
+        Strategy.SIMPLIFY -> "종료 비율이 높았던 단계에서 선택 입력 한 개를 제거하면 기존 흐름보다 $metric 지표가 ${review.direction.label}할 것이다."
     }
     val notes = if (strategy == Strategy.ISOLATE)
         observations + "설정 이름 순으로 첫 항목을 예시에 넣었습니다. 검증할 항목을 선택하고 나머지는 대조군 값으로 맞추세요."

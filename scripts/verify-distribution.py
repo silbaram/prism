@@ -150,7 +150,8 @@ def verify(directory, stack, options, report, started):
         report["sdk_segments"] = options.with_segments
     preflight = http(admin + detail + "/preflight", client=session)[1]
     version = re.search(r'name="editVersion"[^>]*value="(\d+)"', preflight).group(1)
-    assert submit(detail + "/start", detail + "/preflight", dict(reviewed="true", editVersion=version))[0] == 200
+    launch = re.search(r'name="launchVersion"[^>]*value="([a-f0-9]+)"', preflight).group(1)
+    assert submit(detail + "/start", detail + "/preflight", dict(reviewed="true", editVersion=version, launchVersion=launch))[0] == 200
     assert sql("SELECT status FROM experiments WHERE experiment_key='release-check'").strip() == "ACTIVE"
 
     def event(path, payload):

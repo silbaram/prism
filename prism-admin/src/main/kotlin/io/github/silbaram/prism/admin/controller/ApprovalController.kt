@@ -24,7 +24,7 @@ class ApprovalController(private val deployment: AdminDeployment, private val se
     @PostMapping("/admin/experiments/{id}/approval")
     fun request(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam action: ApprovalAction,
                 @RequestParam(required = false) allocation: Int?): String {
-        requireValidInput(action != ApprovalAction.ADOPT)
+        requireValidInput(action == ApprovalAction.INCREASE || action == ApprovalAction.START)
         service.request(id, editVersion, action, allocation)
         return "redirect:/admin/approvals"
     }

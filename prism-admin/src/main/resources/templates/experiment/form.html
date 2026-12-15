@@ -86,13 +86,18 @@
                             <option value="">기존 변형 이름으로 적용</option>
                             <option th:each="feature : ${featureDefinitions}" th:value="${feature.key}"
                                     th:text="${feature.key + ' · ' + feature.description}" th:selected="${feature.key == experiment.featureKey}"
-                                    th:attr="data-parameters=${feature.parametersJson}"></option>
+                                    th:attr="data-parameters=${feature.parametersJson},data-live=${feature.liveSettingsJson}"></option>
                         </select>
                         <input th:if="${locked}" type="hidden" name="featureKey" th:value="${experiment.featureKey}">
                         <p id="experiment-feature-help" class="form-text mb-0">
-                            기능을 선택하면 변형별 값을 지정할 수 있습니다. 다른 기능으로 바꾸면 해당 기능의 기본값으로 시작합니다.
+                            기능을 선택하면 변형별 값을 지정할 수 있습니다. 새 기능을 선택하면 첫 번째 참여 변형에 현재 운영값을 채우고, 다른 변형은 기능 기본값으로 시작합니다.
                             <a th:href="@{/admin/features}">기능 설정 보기</a>
                         </p>
+                    </div>
+                    <div id="feature-baseline" class="alert alert-info text-break" hidden>
+                        <strong>현재 운영값</strong> <code data-live-values></code>
+                        <p class="small my-1" role="status" data-baseline-status></p>
+                        <button type="button" class="btn btn-sm btn-outline-primary" data-use-live>첫 번째 참여 변형에 운영값 적용</button>
                     </div>
                     <div class="form-text mb-3">각 그룹의 가중치 합계는 100이어야 합니다.</div>
 
@@ -161,7 +166,7 @@
                         <option value="DRAFT" th:disabled="${locked and experiment.status.name() != 'DRAFT'}" th:selected="${experiment.selectedStatus == 'DRAFT'}">DRAFT (작성중)</option>
                         <option value="SCHEDULED" th:disabled="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'SCHEDULED')}" th:selected="${experiment.selectedStatus == 'SCHEDULED'}">SCHEDULED (예약)</option>
                         <option value="ACTIVE" th:disabled="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'ACTIVE')}" th:selected="${experiment.selectedStatus == 'ACTIVE'}">ACTIVE (진행중)</option>
-                        <option value="PAUSED" th:disabled="${experiment.status.name() == 'ENDED'}" th:selected="${experiment.selectedStatus == 'PAUSED'}">PAUSED (일시중지)</option>
+                        <option value="PAUSED" th:disabled="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() == 'DRAFT')}" th:selected="${experiment.selectedStatus == 'PAUSED'}">PAUSED (일시중지)</option>
                         <option th:if="${experiment.status.name() == 'ENDED'}" value="ENDED" selected>ENDED (종료)</option>
                     </select>
                     <div th:if="${experiment.status.name() != 'ENDED'}" class="form-text">
@@ -189,7 +194,7 @@
                                    maxlength="32" placeholder="2030-01-02T00:00:00.123456"
                                    th:value="${experiment.endsAt}" th:readonly="${locked}">
                         </div>
-                        <div class="form-text">생성 후 수정 화면에서 SCHEDULED를 선택하면 예약됩니다. 시작·예약 후 기간은 고정됩니다.</div>
+                        <div class="form-text">미래의 시작 시각을 저장하고 시작 전 점검에서 예약하세요. 시작·예약 후 기간은 고정됩니다.</div>
                         <div class="form-text">마이크로초가 포함된 시각은 정밀도를 유지하도록 UTC 날짜·시간 문자열로 표시합니다.</div>
                     </div>
                     <div class="mb-3">

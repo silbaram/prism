@@ -12,7 +12,7 @@ import io.github.silbaram.prism.admin.exception.requireValidInput as require
 data class AnalysisPlanInput(val controlVariant: String, val outcomeHours: Int = 24, val latenessHours: Int = 24,
     val segments: Map<String, List<String>> = emptyMap(), val cupedEnabled: Boolean = false, val baselineCutoff: LocalDateTime? = null, val baselineMetric: String? = null,
     val sampleDesign: SampleDesignInput? = null, val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
-    val revenueCurrency: String? = null)
+    val revenueCurrency: String? = null, val direction: MetricDirection = MetricDirection.INCREASE)
 
 @Service @Transactional
 class AnalysisPlanService(private val population: PopulationService, private val experiments: ExperimentRepository,
@@ -61,11 +61,11 @@ class AnalysisPlanService(private val population: PopulationService, private val
         val design = input.sampleDesign?.let { calculateSampleDesign(it, groups.map { group -> group.name to group.weight },
             input.controlVariant, input.outcomeHours, input.latenessHours) }
         val plan = plans.saveAndFlush(AnalysisPlanEntity(id, input.controlVariant, hours, input.latenessHours,
-            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString), metric, input.revenueCurrency))
+            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString), metric, input.revenueCurrency, input.direction))
         // Lock the statistical design immediately; start/pause and traffic expansion remain available.
         experiment.configurationLocked = true
         changes.save(ExperimentChangeEntity(experimentId = id, experimentKey = experiment.key, action = "ANALYSIS_PLAN",
-            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("primaryMetric" to input.primaryMetric, "controlVariant" to input.controlVariant, "outcomeHours" to hours, "revenueCurrency" to input.revenueCurrency,
+            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("primaryMetric" to input.primaryMetric, "direction" to input.direction, "controlVariant" to input.controlVariant, "outcomeHours" to hours, "revenueCurrency" to input.revenueCurrency,
                 "latenessHours" to input.latenessHours, "segments" to input.segments, "cupedEnabled" to input.cupedEnabled,
                 "baselineCutoff" to input.baselineCutoff?.toString(), "baselineMetric" to input.baselineMetric, "sampleDesign" to design)),
             actor = SecurityContextHolder.getContext().authentication?.name ?: "system"))

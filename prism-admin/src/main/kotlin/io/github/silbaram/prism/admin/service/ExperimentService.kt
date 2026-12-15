@@ -41,6 +41,7 @@ class ExperimentService(
     private val guardrailRules: GuardrailRuleRepository,
     private val guardrailAlerts: GuardrailAlertRepository,
     private val reviews: ReleaseReviewService,
+    private val launches: LaunchReviewService,
     private val implementationChecks: ImplementationCheckRepository,
     private val qaAssignments: QaAssignmentRepository,
     private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment
@@ -58,7 +59,7 @@ class ExperimentService(
         val rules = dto.targetingRules.map { it.expression }
         validateRules(rules)
 
-        val variants = resolveVariants(dto.featureKey, dto.variants)
+        val variants = resolveVariants(dto.featureKey, dto.variants, creating = true)
         val experiment = ExperimentEntity(
             key = dto.key,
             description = dto.description,
@@ -265,25 +266,32 @@ class ExperimentService(
         }
     }
 
-    fun startExperiment(id: Long, draftVersion: Long? = null): ExperimentEntity {
+    fun startExperiment(id: Long, draftVersion: Long? = null, launchVersion: String? = null,
+                        schedule: Boolean = false): ExperimentEntity {
         deployment.requireApproval()
         population.lock() // Audit IDs must follow commit order for SSE revisions.
         val experiment = findForUpdate(id)
         if (draftVersion != null && (experiment.editVersion != draftVersion || experiment.status != ExperimentStatus.DRAFT))
             throw OptimisticLockingFailureException("Draft changed")
+        if (draftVersion != null) launches.inspect(experiment).verify(launchVersion)
+        if (schedule) require(experiment.status == ExperimentStatus.DRAFT &&
+            experiment.startsAt?.isAfter(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)) == true) {
+            "예약 시각을 확인하고 다시 점검하세요."
+        }
+        val target = if (schedule) ExperimentStatus.SCHEDULED else ExperimentStatus.ACTIVE
         val before = snapshot(experiment)
-        validateTransition(experiment, ExperimentStatus.ACTIVE)
+        validateTransition(experiment, target)
         validateExperimentIdentities(experiment.key, experiment.variants.map { it.name })
         validateWeights(experiment.variants.map { it.weight })
         validateGoal(experiment.goalEventName)
-        validateActivation(ExperimentStatus.ACTIVE, experiment.startsAt, experiment.endsAt)
-        validateFeatureReservation(id, experiment.featureKey, ExperimentStatus.ACTIVE)
+        validateActivation(target, experiment.startsAt, experiment.endsAt)
+        validateFeatureReservation(id, experiment.featureKey, target)
         validateRules(experiment.targetingRules.map { it.expression })
         validateOperations(experiment.description, experiment.trafficAllocation, experiment.startsAt, experiment.endsAt,
             experiment.guardrailEventNames, experiment.goalEventName)
-        changeStatus(experiment, ExperimentStatus.ACTIVE)
+        changeStatus(experiment, target)
         experiment.configurationLocked = true
-        return saveWithHistory(experiment, "START", before)
+        return saveWithHistory(experiment, if (schedule) "SET_SCHEDULE" else "START", before)
     }
 
     fun pauseExperiment(id: Long): ExperimentEntity {
@@ -332,6 +340,9 @@ class ExperimentService(
     private fun validateTransition(experiment: ExperimentEntity, target: ExperimentStatus) {
         require(experiment.status != ExperimentStatus.ENDED || target == ExperimentStatus.ENDED) {
             "종료한 실험은 재시작할 수 없습니다. 새 실험을 생성하세요."
+        }
+        require(!deployment.production || experiment.status != ExperimentStatus.DRAFT || target != ExperimentStatus.PAUSED) {
+            "작성 중인 실험은 일시중지할 수 없습니다. 시작 전 점검에서 승인을 요청하세요."
         }
         // A predeclared analysis plan locks the design while it is still an unexposed DRAFT.
         // Remaining in DRAFT for a description edit is distinct from returning after a start.
@@ -390,12 +401,16 @@ class ExperimentService(
         saveWithHistory(experiment, "SCHEDULE", before, "system:scheduler")
     }
 
-    private fun resolveVariants(featureKey: String?, variants: List<VariantDto>): List<VariantEntity> {
-        val schema = featureKey?.let(features::fields)
+    private fun resolveVariants(featureKey: String?, variants: List<VariantDto>, creating: Boolean = false): List<VariantEntity> {
+        val feature = featureKey?.let(features::definition)
+        val schema = feature?.let { FeatureSettings.fields(it.parametersJson) }
+        val first = if (creating) variants.indexOfFirst { it.weight > 0 } else -1
         require(schema != null || variants.all { it.settingsJson.isBlank() }) { "변형 설정을 입력하려면 기능 키를 선택하세요." }
-        return variants.map { variant ->
+        return variants.mapIndexed { index, variant ->
+            val settings = if (index == first && variant.settingsJson.isBlank()) feature?.liveSettingsJson.orEmpty()
+                else variant.settingsJson
             VariantEntity(name = variant.name, weight = variant.weight,
-                settingsJson = schema?.let { FeatureSettings.write(FeatureSettings.resolve(it, variant.settingsJson)) })
+                settingsJson = schema?.let { FeatureSettings.write(FeatureSettings.resolve(it, settings)) })
         }
     }
 

@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -94,6 +95,16 @@ class FollowUpServiceTest {
         val single = proposeFollowUp(basis.copy(changedFields = listOf("layout"))) { """{"strategy":"ISOLATE"}""" }
         assertFalse(single.assisted)
         assertFalse("copyText" in single.hypothesis!!)
+    }
+
+    @Test fun `a decrease goal guides proposed changes while replication preserves the observed sign`() {
+        val basis = FollowUpBasis(review.copy(direction = MetricDirection.DECREASE, planned = true), test, null)
+        val change = proposeFollowUp(basis) { payload ->
+            assertEquals("DECREASE", jacksonObjectMapper().readTree(payload).path("direction").asText())
+            """{"strategy":"CLARIFY"}"""
+        }
+        assertTrue("감소할 것이다" in change.hypothesis!!)
+        assertTrue("높을 것이다" in proposeFollowUp(basis) { null }.hypothesis!!)
     }
 
     @Test fun `unsupported output and absent provider both fall back to a bounded local draft`() {

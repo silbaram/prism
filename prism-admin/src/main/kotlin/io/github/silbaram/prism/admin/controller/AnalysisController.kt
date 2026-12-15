@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.controller
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
 import io.github.silbaram.prism.admin.service.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import jakarta.servlet.http.HttpServletResponse
@@ -26,7 +27,8 @@ data class AnalysisPlanForm(
     val dailyUsers: Long? = null,
     val minimumDays: Int = 7,
     val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
-    val revenueCurrency: String = ""
+    val revenueCurrency: String = "",
+    val direction: MetricDirection = MetricDirection.INCREASE
 ) {
     fun sampleInput() = SampleDesignInput(hypothesis, baselinePercent, effectPoints, powerPercent, dailyUsers, minimumDays)
 }
@@ -76,7 +78,7 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
         plans.create(id, AnalysisPlanInput(form.controlVariant, form.outcomeHours, form.latenessHours, entries.toMap(),
             form.cupedEnabled, parseCutoff(form.baselineCutoff), form.baselineMetric.takeIf(String::isNotBlank),
             form.sampleInput().takeIf { form.sampleDesignEnabled }, form.primaryMetric,
-            form.revenueCurrency.trim().uppercase().takeIf { it.isNotEmpty() }))
+            form.revenueCurrency.trim().uppercase().takeIf { it.isNotEmpty() }, form.direction))
         return "redirect:/admin/experiments/$id/analysis"
     }
 }

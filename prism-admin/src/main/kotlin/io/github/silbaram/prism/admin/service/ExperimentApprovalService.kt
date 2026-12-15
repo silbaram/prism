@@ -20,7 +20,7 @@ class ExperimentApprovalService(
     private val deployment: AdminDeployment, private val population: PopulationService,
     private val approvals: ExperimentApprovalRepository, private val experiments: ExperimentRepository,
     private val service: ExperimentService, private val reviews: ReleaseReviewService,
-    private val features: FeatureDefinitionService
+    private val features: FeatureDefinitionService, private val launches: LaunchReviewService
 ) {
     private val mapper = jacksonObjectMapper()
 
@@ -39,32 +39,37 @@ class ExperimentApprovalService(
     }
 
     fun request(id: Long, editVersion: Long, action: ApprovalAction, allocation: Int? = null,
-                variantId: Long? = null, releaseVersion: Long? = null, reason: String? = null) {
+                variantId: Long? = null, releaseVersion: Long? = null, reason: String? = null,
+                launchVersion: String? = null) {
         val requester = actor("ROLE_ADMIN")
         population.lock()
         val exp = current(id, editVersion)
         checkInput(!approvals.existsByExperimentIdAndState(id, ApprovalState.PENDING)) {
             "검토 중인 요청이 있습니다. 운영 승인 화면에서 확인하세요."
         }
-        var evidence: String? = null
+        val launch = if (action == ApprovalAction.START || action == ApprovalAction.SCHEDULE) launches.inspect(exp) else null
+        var evidence: String? = launch?.fingerprint()
         val summary = when (action) {
             ApprovalAction.ADOPT -> {
                 val feature = features.definition(requireNotNull(exp.featureKey))
                 if (feature.releaseVersion != releaseVersion) throw OptimisticLockingFailureException("Release changed")
                 checkInput(exp.releaseDecision !in setOf(ReleaseDecision.ADOPT, ReleaseDecision.ROLLBACK))
                 val arm = requireNotNull(exp.variants.find { it.id == variantId })
-                evidence = mapper.writeValueAsString(reviews.review(exp).approve(arm.name, reason))
-                "${feature.key} · ${arm.name} 채택 · ${arm.settingsJson}"
+                val review = reviews.review(exp)
+                evidence = mapper.writeValueAsString(review.approve(arm.name, reason))
+                "${review.adoptionSummary(arm.name)} · ${feature.key} · ${arm.name} 채택 · ${arm.settingsJson}"
             }
             ApprovalAction.START -> {
                 checkInput(exp.status == ExperimentStatus.DRAFT || exp.status == ExperimentStatus.PAUSED)
                 checkInput(exp.startsAt?.isAfter(LocalDateTime.now(ZoneOffset.UTC)) != true) { "시작 시각이 미래입니다. 예약 승인을 요청하세요." }
+                if (exp.status == ExperimentStatus.DRAFT) requireNotNull(launch).verify(launchVersion)
                 "참여 ${exp.trafficAllocation}% · ${exp.goalEventName}"
             }
             ApprovalAction.SCHEDULE -> {
                 checkInput(exp.status == ExperimentStatus.DRAFT && exp.startsAt?.isAfter(LocalDateTime.now(ZoneOffset.UTC)) == true) {
                     "작성 중인 실험에 미래의 시작 시각을 먼저 저장하세요."
                 }
+                requireNotNull(launch).verify(launchVersion)
                 "${exp.startsAt} UTC · 참여 ${exp.trafficAllocation}%"
             }
             ApprovalAction.INCREASE -> {
@@ -74,7 +79,8 @@ class ExperimentApprovalService(
         }
         approvals.save(ExperimentApproval(experimentId = id, experimentKey = exp.key, editVersion = editVersion,
             action = action, allocation = allocation, variantId = variantId, releaseVersion = releaseVersion,
-            reason = reason?.trim()?.takeIf(String::isNotEmpty), evidence = evidence, summary = summary, requestedBy = requester))
+            reason = reason?.trim()?.takeIf(String::isNotEmpty), evidence = evidence,
+            summary = if (launch == null) summary else "$summary · ${launch.summary}", requestedBy = requester))
     }
 
     fun resolve(id: Long, outcome: ApprovalState, comment: String?) {
@@ -99,6 +105,8 @@ class ExperimentApprovalService(
     private fun apply(request: ExperimentApproval) {
         val id = request.experimentId
         val exp = current(id, request.editVersion)
+        if (request.action == ApprovalAction.START || request.action == ApprovalAction.SCHEDULE)
+            launches.inspect(exp).verify(request.evidence)
         when (request.action) {
             ApprovalAction.ADOPT -> {
                 val arm = requireNotNull(exp.variants.find { it.id == request.variantId })
@@ -108,17 +116,13 @@ class ExperimentApprovalService(
                 service.decideRelease(id, ReleaseDecision.ADOPT, arm.id, exp.editVersion,
                     requireNotNull(request.releaseVersion), false, request.reason)
             }
-            ApprovalAction.START -> service.startExperiment(id)
-            ApprovalAction.SCHEDULE, ApprovalAction.INCREASE -> {
-                val scheduling = request.action == ApprovalAction.SCHEDULE
-                if (scheduling) checkInput(exp.startsAt?.isAfter(LocalDateTime.now(ZoneOffset.UTC)) == true) {
-                    "예약 시각이 지났습니다. 새 요청을 등록하세요."
-                }
-                val dto = ExperimentUpdateDto(exp.key, exp.description, exp.goalEventName,
-                    if (scheduling) ExperimentStatus.SCHEDULED else exp.status,
+            ApprovalAction.START, ApprovalAction.SCHEDULE ->
+                service.startExperiment(id, schedule = request.action == ApprovalAction.SCHEDULE)
+            ApprovalAction.INCREASE -> {
+                val dto = ExperimentUpdateDto(exp.key, exp.description, exp.goalEventName, exp.status,
                     exp.variants.map { VariantDto(it.name, it.weight, it.settingsJson.orEmpty()) },
                     exp.targetingRules.map { TargetingRuleDto(it.expression) },
-                    if (scheduling) exp.trafficAllocation else requireNotNull(request.allocation),
+                    requireNotNull(request.allocation),
                     exp.startsAt, exp.endsAt, exp.guardrailEventNames.toSet(), exp.layerKey, exp.layerStart,
                     exp.layerEnd, exp.stickyBucketing, exp.featureKey)
                 service.updateExperiment(id, exp.editVersion, dto)

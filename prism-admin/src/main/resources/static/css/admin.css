@@ -474,6 +474,12 @@
 .prism-back:hover { text-decoration: underline; }
 
 .prism-detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.prism-launch-variants { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
+.prism-launch-variants article { border: 1px solid var(--prism-border); border-radius: 12px; padding: 14px; min-width: 0; }
+.prism-launch-variants h4 { font-size: 1rem; margin: 0; }
+.prism-launch-variants dl > div { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--prism-border); }
+.prism-launch-variants dt { font-size: .8rem; font-weight: 500; color: var(--prism-muted); }
+.prism-launch-variants dd { margin: 2px 0 0; font-weight: 650; white-space: pre-wrap; }
 .prism-detail-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(245px, 1fr); gap: 17px; align-items: start; margin-top: 20px; }
 .prism-detail-grid > * { min-width: 0; }
 .prism-detail-grid .prism-panel + .prism-panel { margin-top: 16px; }

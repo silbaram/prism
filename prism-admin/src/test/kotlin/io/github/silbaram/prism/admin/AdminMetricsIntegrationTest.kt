@@ -95,6 +95,7 @@ class AdminMetricsIntegrationTest {
         return response.body()
     }
     private fun csrf(html: String): String = Regex("name=\"_csrf\"[^>]*value=\"([^\"]+)\"").find(html)!!.groupValues[1]
+    private fun launchVersion(html: String) = Regex("""name="launchVersion"[^>]*value="([a-f0-9]+)"""").find(html)!!.groupValues[1]
     private fun editVersion(html: String) = Regex("""name="editVersion"[^>]*value="([0-9]+)"""").find(html)!!.groupValues[1]
     private fun endConfirmation(path: String) = mapOf("confirmed" to "true", "editVersion" to editVersion(get(path)))
     private fun post(path: String, values: Map<String, String>, accept: String = "text/html"): HttpResponse<String> {
@@ -555,7 +556,8 @@ class AdminMetricsIntegrationTest {
         assertTrue(get(page).contains("1/4개 확인"))
         assertEquals(302, post("$detail/integration/checklist", mapOf("editVersion" to version, "checkVersion" to "-1",
             "implemented" to "true", "fallbackVerified" to "true")).statusCode())
-        assertEquals(302, post("$detail/start", mapOf("editVersion" to version, "reviewed" to "true")).statusCode())
+        assertEquals(302, post("$detail/start", mapOf("editVersion" to version, "reviewed" to "true",
+            "launchVersion" to launchVersion(get("$detail/preflight")))).statusCode())
         val live = get(page)
         assertTrue(live.contains("2/6개 확인"))
         assertFalse(live.contains("data-implementation-qa="))
@@ -1270,8 +1272,14 @@ class AdminMetricsIntegrationTest {
         val experiment = ExperimentEntity(key = "unsampled", description = "", goalEventName = "purchase")
         experiment.addVariant(VariantEntity(name = "A", weight = 100))
         val saved = experiments.save(experiment)
-        val html = get("/admin/experiments/${saved.id}")
-        assertTrue(html.contains("purchase"))
+        val detail = "/admin/experiments/${saved.id}"
+        val draft = get(detail)
+        assertTrue(draft.contains("실험 준비") && draft.contains("purchase"))
+        assertFalse(draft.contains("변형별 전환 성과") || draft.contains("배정 검정에 필요한 표본 부족"))
+        assertFalse(draft.contains("id=\"experiment-explanation\""))
+        service.startExperiment(saved.id!!)
+        val html = get(detail)
+        assertTrue(html.contains("첫 노출 대기") && html.contains("purchase"))
         assertTrue(html.contains("—"))
         assertFalse(html.contains("NaN"))
         assertTrue(get("/admin/experiments/${saved.id}/events").contains("purchase"))
@@ -1688,7 +1696,11 @@ class AdminMetricsIntegrationTest {
         assertEquals(302, post("/admin/experiments", fields).statusCode())
         val id = experiments.findByKey("scheduled")!!.id!!
         assertEquals(400, post("/admin/experiments/$id", fields + ("status" to "ACTIVE")).statusCode())
-        assertEquals(302, post("/admin/experiments/$id", fields + ("status" to "SCHEDULED")).statusCode())
+        val path = "/admin/experiments/$id"
+        val page = get("$path/preflight")
+        assertTrue(page.contains("실험 예약"))
+        assertEquals(302, post("$path/start", mapOf("editVersion" to experiments.findById(id).orElseThrow().editVersion.toString(),
+            "reviewed" to "true", "schedule" to "true", "launchVersion" to launchVersion(page))).statusCode())
         assertFalse(experiments.findScheduleCandidates(start.minusSeconds(1)).contains(id))
         assertTrue(experiments.findScheduleCandidates(start).contains(id))
         service.advanceSchedule(id, start.minusSeconds(1))
@@ -1701,6 +1713,7 @@ class AdminMetricsIntegrationTest {
         service.advanceSchedule(id, end)
         assertEquals(ExperimentStatus.ENDED, experiments.findById(id).orElseThrow().status)
         val history = changes.findTop50ByExperimentIdOrderByIdDesc(id)
+        assertEquals("admin", history.single { it.action == "SET_SCHEDULE" }.actor)
         assertEquals(2, history.count { it.action == "SCHEDULE" })
         assertTrue(history.filter { it.action == "SCHEDULE" }.all { it.actor == "system:scheduler" })
         assertEquals("admin", history.last().actor)
@@ -2007,6 +2020,15 @@ class AdminMetricsIntegrationTest {
         val review = ObjectMapper().readTree(adoption.afterSnapshot).path("releaseEvidence").path("review")
         assertEquals("PASS", review.path("srm").asText())
         assertEquals(50.0, review.path("rows").last().path("difference").asDouble())
+        val fresh = service.createExperiment(ExperimentCreateDto("live-control", "", "purchase",
+            listOf(VariantDto("excluded", 0), VariantDto("base", 50), VariantDto("new", 50, """{"layout":"wide"}""")),
+            featureKey = feature))
+        assertEquals("""{"layout":"standard"}""", fresh.variants.first().settingsJson)
+        assertEquals(current().liveSettingsJson, fresh.variants[1].settingsJson)
+        val freshPage = get("/admin/experiments/${fresh.id}/preflight")
+        assertTrue(freshPage.contains("현재 운영값 일치"))
+        val mismatch = get("$secondPath/preflight")
+        assertTrue(mismatch.contains("현재 운영값 불일치") && mismatch.contains("compact") && mismatch.contains("standard"))
         val oldRollback = form(get(firstPath), "ROLLBACK")
 
         service.startExperiment(second.id!!)
@@ -2018,6 +2040,8 @@ class AdminMetricsIntegrationTest {
         submit(secondPath, form(get(secondPath), second.variants.last().id.toString()), 302)
         assertEquals("""{"layout":"wide"}""", current().liveSettingsJson)
         assertTrue(get("/admin/features").contains("$secondPath#feature-release"))
+        assertEquals(409, post("/admin/experiments/${fresh.id}/start", mapOf("editVersion" to editVersion(freshPage),
+            "reviewed" to "true", "launchVersion" to launchVersion(freshPage))).statusCode())
         submit(firstPath, oldRollback, 409)
         submit(firstPath, oldRollback + ("releaseVersion" to current().releaseVersion.toString()), 400)
         submit(secondPath, form(get(secondPath), "ROLLBACK"), 302)
@@ -2037,7 +2061,7 @@ class AdminMetricsIntegrationTest {
             listOf(VariantDto("A", 50), VariantDto("B", 50, """{"label":"b"}""")), featureKey = key))
         val path = "/admin/experiments/${exp.id}"
         val version = editVersion(get("$path/preflight"))
-        val start = mapOf("editVersion" to version, "reviewed" to "true")
+        val start = mapOf("editVersion" to version, "reviewed" to "true", "launchVersion" to launchVersion(get("$path/preflight")))
         assertEquals(400, post("$path/start", start - "reviewed").statusCode())
         assertEquals(302, post("$path/start", start).statusCode())
         assertEquals(409, post("$path/start", start).statusCode())
@@ -2125,6 +2149,29 @@ class AdminMetricsIntegrationTest {
         service.pauseExperiment(firstId)
         service.startExperiment(secondId)
         assertThrows(IllegalArgumentException::class.java) { service.startExperiment(firstId) }
+    }
+
+    @Test
+    fun `guardrail monitoring is distinct from collection and invalidates previous launch reviews`() {
+        val exp = service.createExperiment(ExperimentCreateDto("watch-check", "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50)), guardrailEventNames = setOf("error", "refund")))
+        val path = "/admin/experiments/${exp.id}"
+        fun page() = get("$path/preflight")
+        fun start(html: String) = post("$path/start", mapOf("editVersion" to editVersion(html),
+            "reviewed" to "true", "launchVersion" to launchVersion(html))).statusCode()
+        val before = page()
+        assertTrue(before.contains("감시 규칙 0/2") && before.contains("집계만") && before.contains("웹훅 미연결"))
+        val rule = GuardrailRuleInput("error", "A", 30, java.math.BigDecimal("1.50"), "owner", true, -1)
+        guardrails.configure(exp.id!!, rule)
+        assertEquals(409, start(before))
+        val partial = page()
+        assertTrue(partial.contains("감시 규칙 1/2") && partial.contains("owner"))
+        guardrails.configure(exp.id!!, rule.copy(eventName = "refund"))
+        val full = page()
+        assertTrue(full.contains("감시 규칙 2/2") && full.contains("자동 점검 꺼짐") && full.contains("외부 알림 미설정"))
+        guardrails.configure(exp.id!!, rule.copy(version = 0, minimumUsers = 50))
+        assertEquals(409, start(full))
+        assertEquals(302, start(page()))
     }
 
     @Test

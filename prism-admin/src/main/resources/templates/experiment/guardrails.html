@@ -60,7 +60,10 @@
                             <input class="form-control" id="threshold" type="number" name="thresholdPoints" min="0.01" max="100" step="0.01" th:value="${rule?.thresholdPoints}" required></div>
                     </div>
                     <label class="my-3 d-block"><input type="checkbox" name="enabled" value="true" th:checked="${rule == null or rule.enabled}"> 감시 사용</label>
+                    <p th:if="${rule == null}" class="form-text">현재는 집계만 합니다. 감시 사용을 선택하고 기준을 저장해야 감시가 시작됩니다.</p>
                     <button class="btn btn-primary" type="submit">감시 기준 저장</button>
+                    <a th:if="${experiment.status.name() == 'DRAFT' or experiment.status.name() == 'SCHEDULED'}"
+                       class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">시작 전 다시 점검</a>
                 </form>
                 <p th:if="${rule != null and (!canManageExperiments or experiment.status.name() == 'ENDED')}"
                    th:text="${'대조군 ' + rule.controlVariant + ' · 변형별 최소 ' + rule.minimumUsers + '명 · 허용 폭 ' + rule.thresholdPoints + '%p · 담당자 ' + rule.recipient}"></p>

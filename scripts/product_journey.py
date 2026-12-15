@@ -12,6 +12,7 @@ from playwright.sync_api import sync_playwright
 
 
 def verify_frontend_brief(page):
+    page.locator("summary").filter(has_text="서비스 적용").click()
     page.get_by_role("link", name="프론트엔드 AI 요청서", exact=True).click()
     page.wait_for_url("**/integration#frontend-brief")
     page.locator("#brief-target").wait_for()
@@ -245,6 +246,8 @@ def verify_journey(admin, api, key, http, sql, started, example):
             if min(counts.values()) == 20:
                 break
         assert counts == {"A": 20, "B": 20}
+        page.reload()
+        assert "목표 전환 확인" in page.locator("#experiment-overview").inner_text()
         verify_frontend_brief(page)
         page.goto(admin + "/admin/experiments")
         row = page.locator(".prism-list-table tr").filter(has_text="journey-first")
@@ -260,6 +263,33 @@ def verify_journey(admin, api, key, http, sql, started, example):
         click("운영 결정 저장")
         user = delayed["userId"]
         assert wait_for_value(user, "LIVE")["values"]["layout"] == "compact"
+        # A fresh control follows LIVE. Copies preserve their settings until the operator opts in.
+        page.goto(admin + "/admin/experiments/new")
+        page.select_option("#experiment-feature", "checkout.summary")
+        assert settings.nth(0).input_value() == "compact"
+        assert settings.nth(1).input_value() == "standard"
+        page.goto(first)
+        page.get_by_role("link", name="복제하여 새 실험").click()
+        assert settings.nth(0).input_value() == "standard"
+        assert "다릅니다" in page.locator("#feature-baseline").inner_text()
+        page.locator("[data-use-live]").click()
+        assert settings.nth(0).input_value() == "compact"
+        settings.nth(1).select_option("wide")
+        page.fill("#experiment-key", "journey-baseline")
+        if not page.locator("#guardrailEvents").is_visible():
+            page.get_by_text("일정·배정·가드레일 설정", exact=True).click()
+        page.fill("#guardrailEvents", "payment_failed")
+        page.locator("#submitBtn").click()
+        page.wait_for_url(re.compile(r"/experiments/\d+/preflight"))
+        assert "현재 운영값 일치" in page.locator("#experiment-preflight").inner_text()
+        assert "감시 규칙 0/1" in page.locator("#preflight-GUARDRAILS").inner_text()
+        page.goto(page.url.removesuffix("/preflight"))
+        assert page.locator("#launch-summary").is_visible() and not page.locator("#experiment-test").count()
+        assert page.locator(".prism-launch-variants dd").all_inner_texts() == ["compact", "wide"]
+        for width in (390, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.goto(first)
         click("이전 운영값으로 복구")
         restored = wait_for_value(user, "DEFAULT")
         assert restored["values"]["layout"] == "standard" and restored["reason"] == "NO_ACTIVE_EXPERIMENT"
@@ -298,5 +328,6 @@ def verify_journey(admin, api, key, http, sql, started, example):
     assert (len(expected), conversions, replays) == (41, 21, 3)
     return dict(first_seconds=first_seconds, repeat_seconds=repeat_seconds, exposures=len(expected),
                 conversions=conversions, replays=replays, rollback=True, follow_up_draft=True,
+                live_control_verified=True, guardrail_preflight_verified=True,
                 primary_metric_verified=True, checkout_verified=True, observation_queue_verified=True,
                 attribution_verified=True)
