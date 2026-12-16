@@ -52,6 +52,12 @@ jobs:
         run: |
           unzip -q build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip -d "$RUNNER_TEMP/prism-demo"
           python3 "$RUNNER_TEMP/prism-demo/quickstart.py" --check
+      - name: Check Node.js, TypeScript and React from the ZIP
+        run: |
+          cd "$RUNNER_TEMP/prism-demo"
+          npm ci --prefix prism-js --ignore-scripts
+          npm test --prefix prism-js
+          python3 quickstart.py --react --check
       - name: Verify packaged services with a fresh database
         if: ${{ inputs.operational_drill != true }}
         run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip
@@ -61,6 +67,15 @@ jobs:
       - name: Restore the last expected transaction from MySQL relay logs
         if: ${{ inputs.operational_drill }}
         run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure recovery --point-in-time --recovery-users 100000 --max-lost-events 0 --report build/distributions/replay.json
+      - name: Verify aggregation and archive boundaries at two history sizes
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure scale --report build/distributions/scale.json
+      - name: Reconcile acknowledged events after a backup during writes
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure recovery --live-recovery --recovery-users 100000 --max-lost-events 0 --report build/distributions/live.json
+      - name: Reconcile A/A purchases and Admin statistics on a fresh installation
+        if: ${{ inputs.operational_drill }}
+        run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure aa --report build/distributions/aa.json
       - name: Check simultaneous HTTP, SDK and analysis work
         if: ${{ inputs.operational_drill }}
         run: python3 scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.${{ github.run_number }}.zip --measure mixed --timings --require-all-scheduled --revisit-percent 30 --with-segments --rates 75 75 150 150 --seconds 15 --report build/distributions/mixed.json
@@ -70,5 +85,8 @@ jobs:
           name: release-measurements
           path: |
             build/distributions/measurements.json
+            build/distributions/aa.json
             build/distributions/mixed.json
             build/distributions/replay.json
+            build/distributions/scale.json
+            build/distributions/live.json

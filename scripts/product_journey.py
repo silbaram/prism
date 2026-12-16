@@ -106,6 +106,85 @@ def verify_checkout(browser, example, api, key, sql):
             worker.join()
 
 
+def verify_guardrail_automation(page, admin, click, start_experiment, call, sql):
+    from quickstart import wait_for
+    page.goto(admin + "/admin/features")
+    click("주문 요약 예시 채우기")
+    page.fill("#feature-key", "checkout.safety")
+    click("기능 등록")
+    page.locator("#start-feature-experiment").click()
+    page.fill("#experiment-key", "guarded")
+    page.fill("#goalEventName", "purchase")
+    page.fill("#experiment-description", "결제 화면의 실패율을 감시합니다.")
+    page.locator("#variantsContainer [data-settings-fields] select").nth(1).select_option("compact")
+    page.fill("#experiment-traffic", "50")
+    if not page.locator("#guardrailEvents").is_visible():
+        page.get_by_text("일정·배정·가드레일 설정", exact=True).click()
+    page.fill("#guardrailEvents", "payment_failed")
+    detail = start_experiment()
+    page.goto(detail + "/guardrails")
+    page.select_option("#control", "A")
+    page.fill("#recipient", "oncall")
+    page.fill("#sample", "1")
+    page.fill("#threshold", "50")
+    click("감시 기준 저장")
+    page.fill("#auto-minutes", "5")
+    page.fill("#auto-steps", "100")
+    page.locator("#automation [name=confirmed]").check()
+    click("자동화 시작")
+    page.get_by_role("button", name="자동화 해제").wait_for()
+    assert "다음 참여 100%" in page.locator("#automation").inner_text()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    def evaluate(user):
+        return call("evaluate", dict(featureKey="checkout.safety", defaults=dict(layout="standard"), userId=user))
+
+    def send(path, decision, **fields):
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        assert call(path, dict(decision=decision, timestamp=now, **fields))["status"] == "ACCEPTED"
+
+    def samples():
+        by_variant = {}
+        excluded = None
+        for index in range(100):
+            user = f"guard-{index}"
+            result = evaluate(user)
+            decision = result.get("decision")
+            if decision:
+                by_variant[decision["variant"]] = decision
+            elif result["reason"] == "NOT_ELIGIBLE":
+                excluded = user
+            if len(by_variant) == 2 and excluded:
+                return by_variant, excluded
+        raise AssertionError("Missing variant or excluded user before expansion")
+
+    # Only the clock boundaries are moved in this disposable DB. Both actions must come from the scheduler.
+    where = "WHERE experiment_key='guarded'"
+    state = "SELECT status,traffic_allocation FROM experiments " + where
+    wait_for(lambda: evaluate("guard-0")["reason"] != "NO_ACTIVE_EXPERIMENT", "guarded experiment", 20)
+    arms, excluded = samples()
+    assert set(arms) == {"A", "B"}
+    for decision in arms.values():
+        send("exposures", decision)
+    assert sql(state).strip() == "ACTIVE\t50"
+    age = "UPDATE experiments SET guardrail_stage_at=UTC_TIMESTAMP(6) - INTERVAL 6 MINUTE " + where
+    sql(age)
+    wait_for(lambda: sql(state).strip() == "ACTIVE\t100", "automatic traffic increase", 25)
+    wait_for(lambda: evaluate(excluded)["source"] == "EXPERIMENT", "newly eligible user", 20)
+    assert all(evaluate(d["userId"])["decision"]["variant"] == v for v, d in arms.items())
+    send("conversions", arms["B"], eventId=str(uuid4()), eventName="payment_failed")
+    wait_for(lambda: sql("SELECT COUNT(*) FROM guardrail_alerts WHERE closed_at IS NULL").strip() == "1",
+             "guardrail alert", 25)
+    assert sql(state).strip() == "ACTIVE\t100"
+    sql(age + "; UPDATE guardrail_alerts SET opened_at=UTC_TIMESTAMP(6) - INTERVAL 6 MINUTE WHERE closed_at IS NULL")
+    wait_for(lambda: sql(state).strip() == "PAUSED\t100", "automatic pause", 25)
+    wait_for(lambda: evaluate(arms["B"]["userId"])["reason"] == "NO_ACTIVE_EXPERIMENT", "assignment stop", 20)
+    actions = sql("SELECT action FROM experiment_changes " + where + " ORDER BY id").splitlines()
+    assert actions[-3:] == ["AUTOMATION_ON", "AUTO_INCREASE", "AUTO_PAUSE"], actions
+    page.goto(detail)
+    assert "실험을 자동으로 일시중지했습니다" in page.locator("#experiment-overview").inner_text()
+
+
 def verify_journey(admin, api, key, http, sql, started, example):
     def call(path, body):
         status, response = http(api + "/v1/features/" + path, json.dumps(body).encode(),
@@ -206,20 +285,19 @@ def verify_journey(admin, api, key, http, sql, started, example):
         page.fill("#username", "admin")
         page.fill("#password", "prism-test-password")
         click("로그인")
-        page.goto(admin + "/admin/features")
-        page.fill("#feature-key", "checkout.summary")
-        page.fill("#feature-description", "Checkout")
-        page.fill("[data-field-key]", "layout")
-        page.fill("[data-field-value]", "standard")
-        page.fill("[data-field-options] input", "standard,compact,wide")
+        page.locator(".prism-empty").get_by_role("link", name="기능 키 등록").click()
+        click("주문 요약 예시 채우기")
+        assert page.input_value("#feature-key") == "checkout.summary"
+        assert page.input_value("[data-field-key]") == "layout"
+        assert page.input_value("[data-field-value]") == "standard"
         click("기능 등록")
-        page.goto(admin + "/admin/experiments/new")
+        page.locator("#start-feature-experiment").click()
+        assert page.input_value("#experiment-feature") == "checkout.summary"
+        assert page.locator('#variantsContainer input[name$=".name"]').evaluate_all(
+            "(items) => items.map(item => item.value)") == ["A", "B"]
         page.fill("#experiment-key", "journey-first")
         page.fill("#goalEventName", "purchase")
         page.fill("#experiment-description", "결제 요약을 간결하게 만들면 구매가 증가할 것이다.")
-        for i, name in enumerate(("A", "B")):
-            page.locator('#variantsContainer input[name$=".name"]').nth(i).fill(name)
-        page.select_option("#experiment-feature", "checkout.summary")
         settings = page.locator("#variantsContainer [data-settings-fields] select")
         settings.nth(1).select_option("compact")
         first = start_experiment()
@@ -249,6 +327,11 @@ def verify_journey(admin, api, key, http, sql, started, example):
         page.reload()
         assert "목표 전환 확인" in page.locator("#experiment-overview").inner_text()
         verify_frontend_brief(page)
+        page.locator("#sdk-node summary").click()
+        node = page.locator("#nodeCode").inner_text()
+        assert '"featureKey":"checkout.summary"' in node and '"defaults":{"layout":"standard"}' in node
+        assert '"eventName":"purchase"' in node and key not in node
+        assert "usePrismExposure" in page.locator("#reactCode").inner_text()
         page.goto(admin + "/admin/experiments")
         row = page.locator(".prism-list-table tr").filter(has_text="journey-first")
         assert "40명" in row.inner_text() and row.locator(".prism-list-status a").is_visible()
@@ -264,8 +347,8 @@ def verify_journey(admin, api, key, http, sql, started, example):
         user = delayed["userId"]
         assert wait_for_value(user, "LIVE")["values"]["layout"] == "compact"
         # A fresh control follows LIVE. Copies preserve their settings until the operator opts in.
-        page.goto(admin + "/admin/experiments/new")
-        page.select_option("#experiment-feature", "checkout.summary")
+        page.goto(admin + "/admin/features")
+        page.get_by_role("link", name="checkout.summary 실험 만들기").click()
         assert settings.nth(0).input_value() == "compact"
         assert settings.nth(1).input_value() == "standard"
         page.goto(first)
@@ -300,13 +383,15 @@ def verify_journey(admin, api, key, http, sql, started, example):
         assert hypothesis and "50.00%p" in evidence and "layout" in evidence
         click("가설로 새 초안 작성")
         assert page.input_value("#experiment-description") == hypothesis and not page.input_value("#experiment-key")
-        page.goto(first)
+        page.goto(admin + "/admin/experiments")
         repeat_start = time.monotonic()
-        page.get_by_role("link", name="복제하여 새 실험").click()
+        page.get_by_role("link", name="journey-first 복제하여 새 실험").click()
         assert page.input_value("#experiment-key") == "" and page.input_value("#goalEventName") == "purchase"
         assert page.input_value("#experiment-feature") == "checkout.summary" and settings.nth(1).input_value() == "compact"
         page.fill("#experiment-key", "journey-second")
         settings.nth(1).select_option("wide")
+        original = page.locator('[data-copied-feature] small[id$="-original"]:visible')
+        assert original.all_inner_texts() == ['복제한 값 · "compact"']
         second_detail = start_experiment(plan_revenue=True)
         assert second_detail != first
         repeat_seconds = round(time.monotonic() - repeat_start, 2)
@@ -323,11 +408,25 @@ def verify_journey(admin, api, key, http, sql, started, example):
             assert "미확정 2명" in queue.inner_text(), queue.inner_text()
             assert queue.locator("dd").all_inner_texts() == ["2명", "0명", "0명", "0명"]
             assert queue.evaluate("(el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth")
+        verify_guardrail_automation(page, admin, click, start_experiment, call, sql)
+        page.goto(admin + "/admin/features")
+        page.fill("#feature-key", "checkout.message")
+        page.fill("#feature-description", "결제 화면 안내")
+        click("JSON 직접 입력")
+        message = "첫 줄\r\n다음 줄"
+        page.fill("#feature-parameters", json.dumps(dict(message=dict(default=message), fee=dict(default=1))))
+        click("기능 등록")
+        page.locator("#start-feature-experiment").click()
+        first_row = page.locator("#variantsContainer .variant-item").first
+        first_row.locator("[data-settings-fields] input[type=number]").fill("2")
+        assert json.loads(first_row.locator("[data-settings-value]").input_value()) == dict(message=message, fee=2)
+        first_row.locator("[data-settings-fields] textarea").fill("한 줄\n두 줄")
+        assert json.loads(first_row.locator("[data-settings-value]").input_value())["message"] == "한 줄\n두 줄"
         assert not errors, errors
         browser.close()
     assert (len(expected), conversions, replays) == (41, 21, 3)
     return dict(first_seconds=first_seconds, repeat_seconds=repeat_seconds, exposures=len(expected),
                 conversions=conversions, replays=replays, rollback=True, follow_up_draft=True,
-                live_control_verified=True, guardrail_preflight_verified=True,
+                live_control_verified=True, guardrail_preflight_verified=True, guardrail_automation_verified=True,
                 primary_metric_verified=True, checkout_verified=True, observation_queue_verified=True,
-                attribution_verified=True)
+                feature_shortcut=True, node_guide=True, list_copy=True, attribution_verified=True)

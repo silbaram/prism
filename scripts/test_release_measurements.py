@@ -1,7 +1,11 @@
 import io
 import json
+import runpy
 import shlex
+import sqlite3
+from contextlib import closing
 import subprocess
+import sys
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,17 +17,77 @@ from recovery_drill import RelayArchive, coordinates
 
 
 class MeasurementTests(unittest.TestCase):
-    def test_probe_checks_the_response_and_uses_the_original_exposure(self):
-        seen = []
+    def test_required_http_load_and_latency_fail_before_report_is_marked_complete(self):
+        finish = runpy.run_path(str(measurements.ROOT / "scripts/verify-distribution.py"))["finish_report"]
+        for data in ({}, {"all_scheduled_verified": False},
+                     {"all_scheduled_verified": True, "assignment_check": {"passed": False, "violations": ["slow"]}}):
+            report = dict(data, completed=False)
+            with self.assertRaises(SystemExit):
+                finish(report, True)
+            self.assertFalse(report["completed"])
+        for strict in (True, False):
+            report = dict(completed=False, all_scheduled_verified=strict)
+            finish(report, strict)
+            self.assertTrue(report["completed"])
+
+    def test_assignment_limits_check_each_stage_and_only_the_initial_cold_second(self):
+        first = dict(stage=1, completed=20, scheduled=20, direct_db_matches=True,
+                     first_second_p95_ms=90, p95_ms=30)
+        second = dict(first, stage=2, first_second_p95_ms=95)
+        self.assertTrue(measurements.assignment_check([first, second], 30, 90)["passed"])
+        check = measurements.assignment_check([first, dict(second, p95_ms=31)], 30, 89)
+        self.assertEqual([(v["stage"], v["reason"]) for v in check["violations"]],
+                         [(1, "first_second_p95_ms"), (2, "p95_ms")])
+        for change in (dict(completed=19), dict(direct_db_matches=False), dict(p95_ms=None)):
+            self.assertFalse(measurements.assignment_check([dict(first, **change)], 30, None)["passed"])
+        self.assertFalse(measurements.assignment_check([], None, 90)["passed"])
+
+    def test_latency_options_reject_warmups_or_nonpositive_limits_before_install(self):
+        for args in (["--measure", "peak", "--max-cold-p95-ms", "100"],
+                     ["--measure", "http", "--max-p95-ms", "0"],
+                     ["--measure", "aa", "--max-p95-ms", "30"],
+                     ["--measure", "aa", "--product"]):
+            result = subprocess.run([sys.executable, measurements.ROOT / "scripts/verify-distribution.py",
+                                     "unused.zip", *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("error:", result.stderr)
+
+    def test_ambiguous_disconnect_does_not_resubmit_the_post(self):
+        requests = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
+                requests.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.close_connection = True
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                probe = measurements.http_probe(server.server_port, "test-only")
+                self.assertEqual(probe(1, 1, 1)["failures"], {"RemoteDisconnected": 1})
+                self.assertEqual(len(requests), 1)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_probe_checks_the_response_and_uses_the_original_exposure(self):
+        seen = []
+        connections = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                connections.append(self.client_address)
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append((self.path, body, self.headers.get("X-Prism-Api-Key")))
+                response = json.dumps(dict(resultCode="0000", userId=body["userId"],
+                                           variant="B", remoteImpressionId=42)).encode()
                 self.send_response(200)
+                self.send_header("Content-Length", str(len(response)))
                 self.end_headers()
-                self.wfile.write(json.dumps(dict(resultCode="0000", userId=body["userId"],
-                                                variant="B", remoteImpressionId=42)).encode())
+                self.wfile.write(response)
 
             def log_message(self, *_):
                 pass
@@ -37,6 +101,7 @@ class MeasurementTests(unittest.TestCase):
                 self.assertEqual(stage["failures"], {})
                 self.assertEqual(stage["done"][0][2:5], [True, "peak-3-1-0", 42])
                 self.assertEqual([p for p, _, _ in seen], ["/v1/assign", "/v1/conversions/exposure"])
+                self.assertEqual(len(set(connections)), 1)
                 self.assertEqual(seen[-1][1]["impressionId"], 42)
                 self.assertEqual([h for _, _, h in seen], ["test-only"] * 2)
             finally:
@@ -90,6 +155,36 @@ class MeasurementTests(unittest.TestCase):
             self.assertEqual(payload["key"], "private-test-value")
             self.assertEqual(payload["workers"], 64)
             self.assertEqual(shlex.split(command[-1])[-1], (measurements.ROOT / "scripts/http_probe.py").read_text())
+
+    def test_unexpected_conversion_cannot_be_hidden_by_a_join_on_identity(self):
+        def probe(*_):
+            return dict(elapsed=1, failures={}, dropped_by_second={},
+                        done=[["A", 3, False, "peak-1-1-0", 4, 1, 2, None, 0]])
+
+        with closing(sqlite3.connect(":memory:")) as db, patch("builtins.print"):
+            db.executescript("""
+                CREATE TABLE log_impression(id, experiment_key, variant, user_id);
+                CREATE TABLE log_conversion(id, impression_id, experiment_key, variant, user_id, event_name);
+                INSERT INTO log_impression VALUES (4,'release-check','A','peak-1-1-0'),(5,'release-check','B','sdk-peak-0');
+            """)
+            def sql(query):
+                if "SHOW GLOBAL" in query:
+                    return ""
+                return "\n".join("\t".join(map(str, row)) for row in db.execute(query))
+
+            def verify():
+                stage, = measurements.peak_traffic(None, sql, [1], 1, warmup=0, probe=probe)
+                return stage["direct_db_matches"]
+
+            self.assertTrue(verify())
+            self.assertEqual(measurements.sdk_db_counts(sql, "peak"), (1, 1, 0))
+            db.executescript("""
+                INSERT INTO log_conversion VALUES (1,4,'release-check','B','peak-1-1-0','purchase'),
+                    (2,5,'wrong-key','B','sdk-peak-0','purchase');
+            """)
+            self.assertFalse(verify())
+            with self.assertRaisesRegex(AssertionError, "Misattributed"):
+                measurements.sdk_db_counts(sql, "peak")
 
     def test_missing_requests_and_misattribution_are_measured_independently(self):
         def probe(stage, rate, seconds):

@@ -1,5 +1,6 @@
 """첫 사용 관찰자가 과제별 소요 시간과 도움 여부를 로컬에 기록합니다."""
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -20,20 +21,40 @@ TASKS = {
 }
 
 
+STEPS = {
+    'install': ('준비 도구', '계정 설정', 'DB 시작', '서비스 시작', 'Admin 로그인'),
+    'integrate': ('기능 등록', '실험 생성', '서비스 코드', '노출 수집', '전환 확인'),
+    'repeat': ('원본 선택', '복제', '변형 변경', '시작 전 점검', '실험 시작'),
+}
+
+
 def observe(task):
+    steps = STEPS.get(task, ())
+    if steps:
+        print('막힌 단계 번호를 h 또는 n 뒤에 입력할 수 있습니다. 예시 h 2')
+        print(' · '.join(f'{index} {label}' for index, label in enumerate(steps, 1)))
     input(f'{TASKS[task][0]}\n시작할 때 Enter를 누르세요. ')
     start = time.monotonic()
     help_at = None
+    blocker = None
     while True:
         try:
             action = input('도움 제공 h / 완료 확인 y / 중단 n  ').strip().lower()
         except (EOFError, KeyboardInterrupt):
             action = 'n'
         elapsed = round(time.monotonic() - start, 2)
-        if action == 'h' and help_at is None:
+        command, _, step = action.partition(' ')
+        if step:
+            if command not in ('h', 'n') or step not in {str(i) for i in range(1, len(steps) + 1)}:
+                print('목록에 있는 단계 번호만 입력하세요.')
+                continue
+            if blocker is None:
+                blocker = steps[int(step) - 1]
+        if command == 'h' and help_at is None:
             help_at = elapsed
-        if action in ('y', 'n'):
-            return dict(task=task, completed=action == 'y', seconds=elapsed, first_help_seconds=help_at)
+        if command in ('y', 'n'):
+            return dict(task=task, completed=command == 'y', seconds=elapsed,
+                        first_help_seconds=help_at, blocker=blocker)
 
 
 def summarize(records):
@@ -44,7 +65,8 @@ def summarize(records):
             continue
         done = [r for r in trials if r['completed']]
         solo = [r['seconds'] for r in done if r['first_help_seconds'] is None]
-        result[task] = dict(attempts=len(trials), stopped=len(trials) - len(done), assisted_completions=len(done) - len(solo),
+        blockers = Counter(r["blocker"] for r in trials if r.get("blocker"))
+        result[task] = dict(target_seconds=target, blockers=dict(blockers), attempts=len(trials), stopped=len(trials) - len(done), assisted_completions=len(done) - len(solo),
                             independent_completions=len(solo), independent_percent=round(100 * len(solo) / len(trials), 1),
                             independent_median_seconds=statistics.median(solo) if solo else None,
                             independent_within_target=sum(s <= target for s in solo) if target else None)
@@ -60,7 +82,7 @@ if __name__ == '__main__':
         if not args.directory.is_dir():
             parser.error('기록 폴더를 찾지 못했습니다.')
         files = args.directory.glob('trial-*.json')
-        print(json.dumps(summarize([json.loads(f.read_text()) for f in files]), indent=2))
+        print(json.dumps(summarize([json.loads(f.read_text()) for f in files]), indent=2, ensure_ascii=False))
     else:
         args.directory.mkdir(mode=0o700, exist_ok=True)
         record = observe(args.task)
