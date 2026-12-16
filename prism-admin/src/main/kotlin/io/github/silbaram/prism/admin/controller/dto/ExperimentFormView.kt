@@ -10,7 +10,8 @@ data class ExperimentFormView(
     val trafficAllocation: String, val minimumAllocation: Int,
     val startsAt: String, val endsAt: String, val guardrailEvents: String,
     val variants: List<VariantInput>, val targetingRules: List<RuleInput>,
-    val layerKey: String, val layerStart: String, val layerEnd: String, val stickyBucketing: Boolean, val featureKey: String
+    val layerKey: String, val layerStart: String, val layerEnd: String, val stickyBucketing: Boolean, val featureKey: String,
+    val automated: Boolean = false
 ) {
     val hasAdvancedSettings: Boolean get() = stickyBucketing ||
         listOf(startsAt, endsAt, layerKey, layerStart, layerEnd, guardrailEvents).any(String::isNotEmpty)
@@ -33,7 +34,7 @@ data class ExperimentFormView(
                 ?: status.name
             return ExperimentFormView(entity?.id, value("editVersion", entity?.editVersion?.toString().orEmpty()), value("key", entity?.key.orEmpty()), value("description", entity?.description.orEmpty()),
                 value("goalEventName", entity?.goalEventName.orEmpty()), status, selectedStatus, locked,
-                if (input == null) allocation.toString() else input["trafficAllocation"] ?: "100",
+                if (input == null || entity?.automation != null) allocation.toString() else input["trafficAllocation"] ?: "100",
                 if (locked) allocation else 0,
                 value("startsAt", entity?.startsAt?.toString().orEmpty()), value("endsAt", entity?.endsAt?.toString().orEmpty()),
                 value("guardrailEvents", entity?.guardrailEventNames.orEmpty().sorted().joinToString("\n")),
@@ -45,7 +46,7 @@ data class ExperimentFormView(
                 value("layerKey", entity?.layerKey.orEmpty()), value("layerStart", entity?.layerStart?.toString().orEmpty()),
                 value("layerEnd", entity?.layerEnd?.toString().orEmpty()),
                 if (input == null) entity?.stickyBucketing == true else input["stickyBucketing"] == "true",
-                value("featureKey", entity?.featureKey.orEmpty()))
+                value("featureKey", entity?.featureKey.orEmpty()), entity?.automation != null)
         }
     }
 }

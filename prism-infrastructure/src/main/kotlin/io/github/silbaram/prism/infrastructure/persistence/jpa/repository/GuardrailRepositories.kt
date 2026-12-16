@@ -25,6 +25,9 @@ interface GuardrailAlertRepository : JpaRepository<GuardrailAlertEntity, Long> {
 
     fun findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id: Long): List<GuardrailAlertEntity>
     fun findTop30ByRuleExperimentIdAndClosedAtIsNotNullOrderByIdDesc(id: Long): List<GuardrailAlertEntity>
+    @Query("select max(a.closedAt) from GuardrailAlertEntity a where a.rule.experiment.id = :id")
+    fun lastRecovery(id: Long): LocalDateTime?
+
     fun findByRuleIdAndClosedAtIsNull(id: Long): List<GuardrailAlertEntity>
 
     fun findByIdAndRuleExperimentId(id: Long, experimentId: Long): GuardrailAlertEntity?

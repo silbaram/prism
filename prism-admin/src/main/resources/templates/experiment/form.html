@@ -12,7 +12,8 @@
             </header>
 
             <p th:if="${copiedKey != null}" class="alert alert-info">
-                <strong th:text="${copiedKey}"></strong>의 설정을 가져왔습니다. 새 실험 키와 일정을 입력하고 레이어, 분석 계획, 가드레일 감시 기준과 QA를 확인하세요.
+                <strong class="text-break" th:text="${copiedKey}"></strong>의 설정을 가져왔습니다. 새 실험 키와 변경할 변형 값을 입력하세요.
+                <br>일정, 레이어, 분석 계획, 가드레일 감시 기준과 QA는 복사되지 않습니다.
             </p>
             <nav th:if="${experiment.id == null}" class="d-flex flex-wrap gap-2 mb-3" aria-label="실험 준비 순서">
                 <a href="#experiment-basics" class="btn btn-outline-primary btn-sm">가설과 목표</a>
@@ -50,7 +51,7 @@
                     <input id="experiment-key" type="text" name="key" class="form-control"
                            th:value="${experiment.key}" th:readonly="${locked}"
                            placeholder="ex) main_banner_test" required>
-                    <div class="form-text">코드에서 사용할 고유 식별자입니다.</div>
+                    <div class="form-text">실험마다 새 키를 사용하세요. 기능 키를 연결한 서비스에서는 코드의 키를 바꿀 필요가 없습니다.</div>
                 </div>
 
                 <div class="mb-3">
@@ -103,7 +104,8 @@
 
                     <div id="variantsContainer">
                         <!-- 입력한 Variants -->
-                        <div class="variant-item card p-3 mb-2" th:each="variant : ${experiment.variants}">
+                        <div class="variant-item card p-3 mb-2" th:each="variant : ${experiment.variants}"
+                             th:attr="data-copied-feature=${copiedKey != null ? experiment.featureKey : null}">
                             <div class="row g-2">
                                 <label class="col-md-5">
                                     <span class="form-label small d-block">Variant 이름</span>
@@ -154,7 +156,9 @@
                     <label class="form-label" for="experiment-traffic">실험 참여 비율 (%)</label>
                     <input id="experiment-traffic" type="number" name="trafficAllocation" class="form-control" th:value="${experiment.trafficAllocation}"
                            th:min="${experiment.minimumAllocation}" max="100" required
-                           th:readonly="${experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'DRAFT')}">
+                           th:readonly="${experiment.automated or experiment.status.name() == 'ENDED' or (production == true and experiment.status.name() != 'DRAFT')}">
+                    <div class="form-text" th:if="${experiment.automated}">참여 비율을 변경하려면
+                        <a th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})} + '#automation'">가드레일 자동화</a>를 먼저 해제하세요.</div>
                     <div class="form-text">전체 사용자 중 참여 비율입니다. 변형 간 가중치와 별개이며 시작 후에는 확대만 가능합니다.</div>
                 </div>
                 <input th:if="${experiment.id == null}" type="hidden" name="status" value="DRAFT">

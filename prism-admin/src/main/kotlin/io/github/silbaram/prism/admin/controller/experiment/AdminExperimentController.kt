@@ -181,17 +181,27 @@ class AdminExperimentController(
 
     // 2. 실험 생성 폼 페이지
     @GetMapping("/new")
-    fun createForm(@RequestParam(required = false) copyFrom: Long?, model: Model): String {
+    fun createForm(@RequestParam(required = false) copyFrom: Long?,
+                   @RequestParam(required = false) featureKey: String?, model: Model): String {
+        require(copyFrom == null || featureKey == null) { "실험 복제와 기능 선택은 한 번에 하나씩 진행하세요." }
+        val definitions = features.list()
         val draft = copyFrom?.let {
             val original = experimentService.getExperimentById(it)
             model.addAttribute("copiedKey", original.key)
             ExperimentFormView.from(original, false).copy(id = null, editVersion = "", key = "",
                 description = model.getAttribute("suggestedHypothesis") as? String ?: original.description,
-                status = ExperimentStatus.DRAFT, selectedStatus = "DRAFT", minimumAllocation = 0,
+                status = ExperimentStatus.DRAFT, selectedStatus = "DRAFT", minimumAllocation = 0, automated = false,
                 startsAt = "", endsAt = "", layerKey = "", layerStart = "", layerEnd = "")
         }
-        model.addAttribute("experiment", draft ?: formView())
-        model.addAttribute("featureDefinitions", features.list())
+        val selected = featureKey?.let { key ->
+            val feature = requireNotNull(definitions.find { it.key == key }) { "등록된 기능 키를 선택하세요." }
+            formView().copy(featureKey = key, variants = listOf(
+                ExperimentFormView.VariantInput("A", "50", feature.liveSettingsJson.orEmpty()),
+                ExperimentFormView.VariantInput("B", "50")
+            ))
+        }
+        model.addAttribute("experiment", draft ?: selected ?: formView())
+        model.addAttribute("featureDefinitions", definitions)
         return "experiment/form"
     }
 
@@ -367,6 +377,7 @@ class AdminExperimentController(
         val experiment = experimentService.getExperimentWithVariants(id)
         model.addAttribute("experiment", experiment)
         model.addAttribute("changes", experimentService.getChangeHistory(id))
+        model.addAttribute("autoPaused", experiment.status == ExperimentStatus.PAUSED && experimentService.wasAutomaticallyPaused(id))
         val preparing = (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) &&
             !analyticsService.hasExposures(experiment.key)
         model.addAttribute("preparing", preparing)

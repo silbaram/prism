@@ -6,6 +6,17 @@ import org.hibernate.annotations.OnDeleteAction
 import java.math.BigDecimal
 import java.time.LocalDateTime
 
+@Embeddable
+data class GuardrailAutomation(
+    @Column(name = "guardrail_minutes") val minutes: Int,
+    @Column(name = "guardrail_steps", length = 64) val steps: String,
+    @Convert(converter = UtcLogTimestampConverter::class)
+    @Column(name = "guardrail_stage_at", columnDefinition = "DATETIME(6)") val stageAt: LocalDateTime
+) {
+    fun next(current: Int): Int? = if (steps.isEmpty()) null else
+        steps.split(',').map(String::toInt).firstOrNull { it > current }
+}
+
 @Entity
 @Table(name = "guardrail_rules", uniqueConstraints = [UniqueConstraint(columnNames = ["experiment_id", "event_name"])])
 class GuardrailRuleEntity(
@@ -41,6 +52,8 @@ class GuardrailAlertEntity(
     @Column(nullable = false, length = 120) val recipient: String,
     @Convert(converter = UtcLogTimestampConverter::class)
     @Column(name = "opened_at", columnDefinition = "DATETIME(6)", nullable = false) val openedAt: LocalDateTime,
+    @Convert(converter = UtcLogTimestampConverter::class)
+    @Column(name = "stage_since", columnDefinition = "DATETIME(6)") val stageSince: LocalDateTime? = null,
     @Convert(converter = UtcLogTimestampConverter::class)
     @Column(name = "closed_at", columnDefinition = "DATETIME(6)") var closedAt: LocalDateTime? = null,
     @Column(name = "close_reason", length = 30) var closeReason: String? = null,

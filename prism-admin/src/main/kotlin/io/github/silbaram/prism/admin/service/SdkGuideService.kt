@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.core.model.FeatureSettings
 import org.springframework.stereotype.Service
 
 data class SdkCodeExamples(val java: String, val kotlin: String)
@@ -51,6 +52,29 @@ class SdkGuideService {
                     experiments.track(exposure, $kotlinEvent)
             }
         """.trimIndent())
+    }
+
+    fun nodeExample(featureKey: String, eventName: String, defaults: Map<String, Any>): String {
+        val feature = FeatureSettings.write(mapOf("featureKey" to featureKey, "defaults" to defaults))
+        val goal = FeatureSettings.write(mapOf("eventName" to eventName))
+        return """
+            import { createPrism, exposure, conversion } from '@silbaram/prism'
+
+            const prism = createPrism({
+              baseUrl: process.env.PRISM_API_URL,
+              apiKey: process.env.PRISM_CLIENT_API_KEY
+            })
+
+            // 주문을 만들 때 한 번 평가하고 decision은 서버에 보관합니다.
+            export function prepare(userId, attributes = {}) {
+              return prism.evaluate({ userId, attributes, ...$feature })
+            }
+
+            // 실제 표시와 목표 달성 시 각각 한 번 생성하고 저장한 이벤트를 그대로 재전송하세요.
+            export const shown = decision => exposure(decision)
+            export const converted = decision => conversion(decision, $goal)
+            export const send = event => prism.send(event)
+        """.trimIndent()
     }
 
     fun featureExamples(featureKey: String, eventName: String, defaults: Map<String, Any>): SdkCodeExamples {

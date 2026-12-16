@@ -3,12 +3,38 @@
 <div id="sdk-guide" class="prism-page prism-form-page">
     <th:block th:replace="~{layout/page :: heading('SDK 적용 가이드', '서비스 연동부터 QA 검증, 이벤트 수집까지 순서대로 확인합니다.', ~{})}"></th:block>
     <nav class="prism-action-group prism-guide-links" aria-label="연동 가이드 바로가기">
-        <a href="#sdk-setup">연결 설정</a>
+        <a href="#sdk-node" th:if="${nodeExample != null}">Node.js · React</a>
+        <a href="#sdk-setup">JVM 연결 설정</a>
         <a href="#qa-preview" th:if="${qaExample != null}">시작 전 QA</a>
         <a href="#sdk-examples">이벤트 코드</a>
         <a href="#sdk-verify">수집 확인</a>
         <a href="#session-tracking">세션 경로</a>
     </nav>
+    <section th:if="${nodeExample != null}" id="sdk-node" class="prism-panel prism-panel-body mb-3">
+        <details>
+            <summary><strong>Node.js · TypeScript · React</strong> · <code class="text-break" th:text="${experiment.featureKey}"></code> 연동 코드</summary>
+            <p class="mt-3">배포 ZIP의 <code>prism-js</code>에서 <code>npm pack</code>을 실행하고 서버와 React 프로젝트에 생성된 tgz를 설치하세요.
+                API 주소와 키는 서버 환경 변수에만 설정합니다.</p>
+            <button type="button" class="btn btn-outline-primary btn-sm" data-copy-code="nodeCode">서버 코드 복사</button>
+            <pre class="prism-code"><code id="nodeCode" th:text="${nodeExample}"></code></pre>
+            <p><code>await prepare(userId)</code> 결과 중 화면에는 <code>values</code>를 전달하고
+                <code>decision</code>은 주문에 저장하세요. 배정이 없으면 노출을 기록하지 않습니다.</p>
+            <button type="button" class="btn btn-outline-primary btn-sm" data-copy-code="reactCode">React 코드 복사</button>
+            <pre class="prism-code"><code id="reactCode">import { usePrismExposure } from '@silbaram/prism/react'
+
+export function ExperimentView({ viewId, reportShown, children }) {
+  const ref = usePrismExposure(viewId, reportShown)
+  return &lt;section ref={ref}&gt;{children}&lt;/section&gt;
+}</code></pre>
+            <p>배정된 주문에만 식별자 <code>viewId</code>를 전달하세요. 그 외에는 <code>null</code>을 사용합니다.
+                실제 표시 시 <code>reportShown(viewId)</code>에서 서비스 서버로 알립니다.</p>
+            <p>서버에서 주문을 확인하고 노출에는 <code>shown(decision)</code>, 목표 달성에는 <code>converted(decision)</code>을 사용하세요.
+                각각의 반환값을 저장한 뒤 <code>await send(event)</code>로 전송합니다. RETRY는 저장한 원본으로 재시도하세요.</p>
+            <p data-copy-status role="status" class="mb-1"></p>
+            <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id},eventName=${eventName})}">노출과 목표 이벤트 확인</a>
+            <a class="ms-2" th:if="${qaExample != null and canManageExperiments}" th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">시작 전 점검으로 돌아가기</a>
+        </details>
+    </section>
     <th:block th:if="${canManageExperiments}">
         <th:block th:if="${implementation != null}">
             <section th:replace="~{experiment/implementation-checklist :: checklist}"></section>

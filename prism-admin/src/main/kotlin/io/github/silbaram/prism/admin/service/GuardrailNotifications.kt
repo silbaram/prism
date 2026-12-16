@@ -25,7 +25,8 @@ internal fun guardrailAlertPath(experimentId: Long, alertId: Long) =
 data class GuardrailNotification(val alertId: Long, val experimentKey: String, val eventName: String,
     val recipient: String, val variant: String, val controlVariant: String, val minimumUsers: Long,
     val thresholdPoints: BigDecimal, val controlUsers: Long, val controlExposed: Long,
-    val variantUsers: Long, val variantExposed: Long, val detectedAt: String, val adminPath: String) {
+    val variantUsers: Long, val variantExposed: Long, val detectedAt: String, val adminPath: String,
+    val stageSince: String? = null) {
     val type = "guardrail.breached"
 }
 
@@ -57,7 +58,8 @@ class GuardrailWebhook(
 
     private fun slackMessage(alert: GuardrailNotification): Map<String, Any> {
         val mention = "<@${alert.recipient}> 가드레일 악화 감지"
-        val details = "${alert.experimentKey} · ${alert.eventName}\n" +
+        val scope = alert.stageSince?.let { " · $it 이후 단계" }.orEmpty()
+        val details = "${alert.experimentKey} · ${alert.eventName}$scope\n" +
             "${alert.controlVariant} (대조군) ${alert.controlUsers}/${alert.controlExposed}명 · " +
             "${alert.variant} ${alert.variantUsers}/${alert.variantExposed}명\n허용 폭 ${alert.thresholdPoints}%p · ${alert.detectedAt}"
         val link = if (adminBaseUrl.isBlank()) "" else " · <${adminBaseUrl.trimEnd('/')}${alert.adminPath}|실험에서 확인>"
@@ -104,7 +106,7 @@ class GuardrailNotifications(private val rules: GuardrailRuleRepository, private
                     GuardrailNotification(id, experiment.key, rule.eventName, alert.recipient, alert.variant,
                         alert.controlVariant, alert.minimumUsers, alert.thresholdPoints, alert.controlUsers, alert.controlExposed,
                         alert.variantUsers, alert.variantExposed, alert.openedAt.toInstant(ZoneOffset.UTC).toString(),
-                        guardrailAlertPath(experiment.id!!, id))
+                        guardrailAlertPath(experiment.id!!, id), alert.stageSince?.toInstant(ZoneOffset.UTC)?.toString())
                 } ?: continue
                 if (webhook.deliver(claimed)) {
                     transaction.executeWithoutResult { alerts.lock(id)?.deliveredAt = LocalDateTime.now(ZoneOffset.UTC) }

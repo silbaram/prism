@@ -1,6 +1,9 @@
 package com.prism.admin.service
 
 import io.github.silbaram.prism.admin.service.*
+import io.github.silbaram.prism.core.model.Experiment
+import io.github.silbaram.prism.core.model.Variant
+import io.github.silbaram.prism.core.splitter.TrafficSplitter
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
@@ -8,6 +11,41 @@ class ReliabilityStatisticsTest {
     private val weights = listOf("A" to 50, "B" to 50)
     private fun srm(a: Long, b: Long) = sampleRatioMismatch(weights, mapOf("A" to a, "B" to b), a + b)
     private fun group(name: String, users: Long, converted: Long) = VariantStats(name, users, converted, null, null)
+
+    @Test
+    fun `repeated fixed horizon AA experiments keep false positives near nominal alpha`() {
+        // Predefined keys and outcomes make this a deterministic regression check on the actual splitter.
+        val users = List(1000) { "aa-$it" }
+        var mismatches = 0
+        var significant = 0
+        repeat(1000) { run ->
+            val experiment = Experiment("aa-run-$run", listOf(Variant("A", 50), Variant("B", 50)))
+            var a = 0L
+            var buyersA = 0L
+            users.forEachIndexed { index, user ->
+                when (checkNotNull(TrafficSplitter.assign(experiment, user)).name) {
+                    "A" -> {
+                        a++
+                        if (index % 5 == 0) buyersA++
+                    }
+                    "B" -> Unit
+                    else -> error("Unknown variant")
+                }
+            }
+            val quality = srm(a, 1000 - a)
+            if (quality.status == SrmStatus.MISMATCH) {
+                mismatches++
+            } else {
+                val groups = listOf(group("A", a, buyersA), group("B", 1000 - a, 200 - buyersA))
+                val result = compareConversionRates(groups, quality, ended = true)
+                assertEquals(ComparisonStatus.AVAILABLE, result.status)
+                if (checkNotNull(result.pValue) < 0.05) significant++
+            }
+        }
+        // At alpha .05, 1000 trials yield about 50 +/- 7 (one standard deviation).
+        assertTrue(significant in 22..78, "A/A false positives: $significant")
+        assertTrue(mismatches <= 5, "A/A sample ratio mismatches: $mismatches")
+    }
 
     @Test
     fun `SRM uses chi square tails for two and multiple unequal weight variants`() {

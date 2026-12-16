@@ -12,6 +12,9 @@ import io.github.silbaram.prism.admin.service.dto.ExperimentUpdateDto
 import io.github.silbaram.prism.admin.service.dto.VariantDto
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ReleaseDecision
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.GuardrailAutomation
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.TargetingRuleEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.VariantEntity
@@ -82,6 +85,9 @@ class ExperimentService(
         population.lock()
         val experiment = findForUpdate(id)
         if (experiment.editVersion != expectedVersion) throw OptimisticLockingFailureException("Experiment changed")
+        require(experiment.automation == null || dto.trafficAllocation == experiment.trafficAllocation) {
+            "자동화를 해제한 다음 참여 비율을 직접 변경하세요."
+        }
         if ((dto.status in reservingStatuses && dto.status != experiment.status) ||
             (experiment.status != ExperimentStatus.DRAFT && dto.trafficAllocation > experiment.trafficAllocation)) {
             deployment.requireApproval()
@@ -294,6 +300,38 @@ class ExperimentService(
         return saveWithHistory(experiment, if (schedule) "SET_SCHEDULE" else "START", before)
     }
 
+    fun configureAutomation(id: Long, editVersion: Long, plan: GuardrailPlan?) {
+        population.lock()
+        val exp = findForUpdate(id)
+        if (exp.editVersion != editVersion) throw OptimisticLockingFailureException("Experiment changed")
+        val before = snapshot(exp)
+        if (plan == null) {
+            require(exp.automation != null) { "실행 중인 자동화가 없습니다." }
+            exp.automation = null
+            saveWithHistory(exp, "AUTOMATION_OFF", before)
+        } else {
+            deployment.requireApproval()
+            plan.review(exp, launches.inspect(exp))
+            exp.automation = GuardrailAutomation(plan.minutes, plan.steps.joinToString(","), LocalDateTime.now(ZoneOffset.UTC))
+            saveWithHistory(exp, "AUTOMATION_ON", before)
+        }
+    }
+
+    // GuardrailService rechecks the data under the population and experiment locks.
+    internal fun applyGuardrail(exp: ExperimentEntity, now: LocalDateTime, alertId: Long?) {
+        val policy = requireNotNull(exp.automation)
+        require(exp.status == ExperimentStatus.ACTIVE && exp.endsAt?.isAfter(now) != false)
+        val before = snapshot(exp)
+        if (alertId != null) {
+            changeStatus(exp, ExperimentStatus.PAUSED, "가드레일 자동 일시중지")
+            saveWithHistory(exp, "AUTO_PAUSE", before, "guardrail#$alertId")
+        } else {
+            exp.trafficAllocation = requireNotNull(policy.next(exp.trafficAllocation))
+            exp.automation = policy.copy(stageAt = now)
+            saveWithHistory(exp, "AUTO_INCREASE", before, "guardrail")
+        }
+    }
+
     fun pauseExperiment(id: Long): ExperimentEntity {
         population.lock() // Audit IDs must follow commit order for SSE revisions.
         val experiment = findForUpdate(id)
@@ -320,6 +358,9 @@ class ExperimentService(
     }
 
     @Transactional(readOnly = true)
+    fun wasAutomaticallyPaused(id: Long): Boolean = changeRepository.lastPauseAction(id) == "AUTO_PAUSE"
+
+    @Transactional(readOnly = true)
     fun getChangeHistory(id: Long): List<ExperimentChangeEntity> =
         changeRepository.findTop50ByExperimentIdOrderByIdDesc(id)
 
@@ -329,9 +370,10 @@ class ExperimentService(
     private fun isLocked(experiment: ExperimentEntity): Boolean = experiment.configurationLocked ||
         experiment.status != ExperimentStatus.DRAFT || impressionRepository.existsByExperimentKey(experiment.key)
 
-    private fun changeStatus(experiment: ExperimentEntity, target: ExperimentStatus) {
+    private fun changeStatus(experiment: ExperimentEntity, target: ExperimentStatus, cause: String? = null) {
         if (experiment.status == ExperimentStatus.ACTIVE && target != ExperimentStatus.ACTIVE) {
-            val reason = if (target == ExperimentStatus.PAUSED) "운영자 일시중지" else "감시 종료"
+            experiment.automation = null
+            val reason = cause ?: if (target == ExperimentStatus.PAUSED) "운영자 일시중지" else "감시 종료"
             guardrailAlerts.closeOpen(experiment.id!!, java.time.LocalDateTime.now(java.time.ZoneOffset.UTC), reason)
         }
         experiment.status = target
@@ -365,7 +407,12 @@ class ExperimentService(
             "previousLiveExperimentId" to experiment.previousLiveExperimentId, "previousLiveSettings" to experiment.previousLiveSettings,
             "variants" to experiment.variants.map { linkedMapOf("name" to it.name, "weight" to it.weight, "settings" to it.settingsJson) },
             "targetingRules" to experiment.targetingRules.map { it.expression }
-        ).apply { if (evidence != null) put("releaseEvidence", evidence) })
+        ).apply {
+            experiment.automation?.let {
+                put("automation", mapOf("minutes" to it.minutes, "steps" to it.steps, "stageAt" to it.stageAt.toString()))
+            }
+            if (evidence != null) put("releaseEvidence", evidence)
+        })
 
     private fun saveWithHistory(experiment: ExperimentEntity, action: String, before: String?, actor: String = currentActor(),
                                 evidence: ReleaseEvidence? = null): ExperimentEntity {

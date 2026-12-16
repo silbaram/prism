@@ -54,6 +54,7 @@ class SdkGuideController(private val experiments: ExperimentService, private val
                 model.addAttribute("httpEvaluation", FeatureSettings.write(mapOf(
                     "userId" to "user-123", "featureKey" to feature, "defaults" to defaults
                 )))
+                model.addAttribute("nodeExample", guide.nodeExample(feature, event, defaults))
                 guide.featureExamples(feature, event, defaults)
             }
         }

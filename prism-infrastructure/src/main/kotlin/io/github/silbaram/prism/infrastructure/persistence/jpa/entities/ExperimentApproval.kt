@@ -5,7 +5,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 
 enum class ApprovalAction(val label: String) {
-    START("시작·재개"), SCHEDULE("예약"), INCREASE("트래픽 확대"), ADOPT("운영값 채택")
+    START("시작·재개"), SCHEDULE("예약"), INCREASE("트래픽 확대"), AUTOMATION("가드레일 자동화"), ADOPT("운영값 채택")
 }
 enum class ApprovalState(val label: String) {
     PENDING("검토 대기"), APPROVED("승인"), REJECTED("반려"), CANCELLED("요청 취소")

@@ -4,11 +4,18 @@
     <header class="prism-page-head">
         <div><h2>기능 설정</h2><p>서비스에 연결한 기능 키와 실험에서 조정할 값을 등록합니다.</p></div>
     </header>
-    <p th:if="${featureNotice != null}" class="alert alert-success" role="status" th:text="${featureNotice}"></p>
+    <div th:if="${registeredKey != null and canManageExperiments}" class="alert alert-success d-flex flex-wrap align-items-center justify-content-between gap-2" role="status">
+        <span><strong class="text-break" th:text="${registeredKey}"></strong> 기능 키를 등록했습니다.</span>
+        <a class="btn btn-primary" id="start-feature-experiment" th:href="@{/admin/experiments/new(featureKey=${registeredKey})}">이 기능으로 실험 만들기</a>
+    </div>
     <section th:if="${canManageExperiments}" class="prism-panel prism-editor-section mb-3" aria-labelledby="register-feature">
         <h3 id="register-feature">기능 키 등록</h3>
         <p th:if="${featureError != null}" th:text="${featureError}" class="alert alert-danger" role="alert"></p>
         <form method="post" th:action="@{/admin/features}">
+            <div class="prism-action-group mb-3" id="feature-example" hidden>
+                <button type="button" class="btn btn-sm btn-outline-primary" id="fill-checkout">주문 요약 예시 채우기</button>
+                <small class="text-muted">결제 예제에서 사용하는 레이아웃 설정을 입력합니다. 등록 전에 수정할 수 있습니다.</small>
+            </div>
             <div class="row mb-3">
                 <div class="col-md">
                     <label class="form-label" for="feature-key">기능 키</label>
@@ -63,7 +70,9 @@
         <header class="prism-panel-head"><h3 id="registered-features">등록된 기능 키</h3></header>
         <p th:if="${features.empty}" class="prism-panel-body mb-0">등록된 기능 키가 없습니다.</p>
         <div th:each="feature : ${features}" class="prism-panel-body border-bottom">
-            <details>
+            <a th:if="${canManageExperiments}" class="btn btn-sm btn-outline-primary float-end ms-2"
+               th:href="@{/admin/experiments/new(featureKey=${feature.key})}" th:aria-label="${feature.key + ' 실험 만들기'}">실험 만들기</a>
+            <details class="text-break">
                 <summary><code th:text="${feature.key}"></code> <span th:text="${feature.description}"></span></summary>
                 <p class="mt-2 mb-1">현재 운영값 <code class="text-break" th:text="${feature.liveSettingsJson ?: '서비스 기본값'}"></code>
                     <a th:if="${feature.liveExperimentId != null}" th:href="@{/admin/experiments/{id}(id=${feature.liveExperimentId})} + '#feature-release'">적용한 실험 보기</a>

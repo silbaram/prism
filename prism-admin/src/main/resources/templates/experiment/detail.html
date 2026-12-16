@@ -28,6 +28,14 @@
         </div>
     </header>
     <p th:if="${experimentNotice != null}" class="alert alert-success" role="status" th:text="${experimentNotice}"></p>
+    <p th:if="${autoPaused}" class="alert alert-warning">
+        가드레일 악화가 지속되어 실험을 자동으로 일시중지했습니다.
+        <a th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">악화 알림과 발생률 확인</a>
+        후 재개하세요. 자동화는 다시 설정해야 합니다.
+    </p>
+    <a th:if="${experiment.automation != null}" class="alert alert-info d-block"
+       th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})} + '#automation'"
+       th:text="${'가드레일 자동화 사용 중 · 현재 참여 ' + experiment.trafficAllocation + '% · 정책 확인'}"></a>
     <section th:if="${production and canManageExperiments and experiment.status.name() != 'ENDED'}" class="prism-panel prism-panel-body mb-3">
         <h3 class="h5">운영 변경 승인</h3>
         <p>시작, 예약, 재개와 트래픽 확대는 다른 담당자의 승인 후 반영됩니다. 일시중지와 종료는 즉시 실행됩니다.</p>
@@ -38,7 +46,7 @@
             <form th:if="${experiment.status.name() != 'DRAFT'}" method="post" th:action="@{/admin/experiments/{id}/approval(id=${experiment.id})}" class="d-flex align-items-center gap-2">
                 <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
                 <button th:if="${experiment.status.name() == 'PAUSED'}" name="action" value="START" class="btn btn-primary">재개 승인 요청</button>
-                <th:block th:if="${experiment.status.name() == 'ACTIVE' and experiment.trafficAllocation < 100}">
+                <th:block th:if="${experiment.status.name() == 'ACTIVE' and experiment.trafficAllocation < 100 and experiment.automation == null}">
                     <label for="increase">새 참여 비율 (%)</label>
                     <input id="increase" type="number" class="form-control w-auto" name="allocation" th:min="${experiment.trafficAllocation + 1}" max="100" required>
                     <button name="action" value="INCREASE" class="btn btn-primary">확대 승인 요청</button>

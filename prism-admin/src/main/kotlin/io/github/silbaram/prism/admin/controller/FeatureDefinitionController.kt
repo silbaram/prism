@@ -33,7 +33,7 @@ class FeatureDefinitionController(private val features: FeatureDefinitionService
             return ModelAndView("experiment/features", mapOf("featureForm" to input, "features" to features.list(),
                 "featureError" to error.message), HttpStatus.BAD_REQUEST)
         }
-        redirect.addFlashAttribute("featureNotice", "기능 키를 등록했습니다.")
+        redirect.addFlashAttribute("registeredKey", input.key)
         return ModelAndView("redirect:/admin/features")
     }
 

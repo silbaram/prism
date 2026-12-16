@@ -12,6 +12,8 @@
             <h4 class="h6"><span th:text="${alert.rule.eventName}"></span> · <span th:text="${alert.variant}"></span>
                 <span class="badge" th:classappend="${alert.closedAt == null ? 'bg-danger' : 'bg-secondary'}"
                       th:text="${alert.closeReason ?: '악화 감지'}"></span></h4>
+            <p th:if="${alert.stageSince != null}" class="small mb-1"
+               th:text="${#temporals.format(alert.stageSince,'yyyy-MM-dd HH:mm:ss') + ' UTC 이후 단계별 노출 기준'}"></p>
             <p class="mb-1"><span th:text="${alert.controlVariant + ' (대조군)'}"></span>
                 <strong th:text="${#numbers.formatDecimal(100.0 * alert.controlUsers / alert.controlExposed,1,2) + '%'}"></strong>
                 <span th:text="${'(' + alert.controlUsers + '/' + alert.controlExposed + '명)'}"></span> ·
@@ -41,7 +43,7 @@
                 <p><strong th:text="${rule?.enabled == true ? '감시 사용' : '감시 꺼짐'}"></strong> ·
                     <span>진행 중인 실험에서 변형과 대조군이 각각 최소 표본을 채우고 이벤트 발생률 차이가 허용 폭 이상이면 담당자에게 알립니다.</span></p>
                 <p th:unless="${webhookConfigured}" class="alert alert-warning">담당자 웹훅이 연결되지 않았습니다. 알림은 이 화면에 기록되며 웹훅 연결 후 전송됩니다.</p>
-                <form th:if="${canManageExperiments and experiment.status.name() != 'ENDED'}" method="post"
+                <form th:if="${canManageExperiments and experiment.status.name() != 'ENDED' and experiment.automation == null}" method="post"
                       th:action="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">
                     <input type="hidden" name="eventName" th:value="${selected}">
                     <input type="hidden" name="version" th:value="${rule?.version ?: -1}">
@@ -65,7 +67,7 @@
                     <a th:if="${experiment.status.name() == 'DRAFT' or experiment.status.name() == 'SCHEDULED'}"
                        class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">시작 전 다시 점검</a>
                 </form>
-                <p th:if="${rule != null and (!canManageExperiments or experiment.status.name() == 'ENDED')}"
+                <p th:if="${rule != null and (!canManageExperiments or experiment.status.name() == 'ENDED' or experiment.automation != null)}"
                    th:text="${'대조군 ' + rule.controlVariant + ' · 변형별 최소 ' + rule.minimumUsers + '명 · 허용 폭 ' + rule.thresholdPoints + '%p · 담당자 ' + rule.recipient}"></p>
                 <table class="table mt-3"><caption>선택한 이벤트의 누적 발생률</caption>
                     <thead><tr><th>변형</th><th>노출 사용자</th><th>발생 사용자</th><th>발생률</th></tr></thead>
@@ -73,6 +75,59 @@
                         <td th:text="${metric.users}"></td><td th:text="${metric.cvr == null ? '—' : #numbers.formatDecimal(metric.cvr,1,2) + '%'}"></td></tr></tbody>
                 </table>
             </th:block>
+        </div>
+    </section>
+    <section id="automation" class="prism-panel mb-3" th:if="${review != null}" aria-labelledby="automation-title">
+        <header class="prism-panel-head">
+            <h3 id="automation-title">자동 일시중지와 단계별 확대</h3>
+            <span class="badge" th:classappend="${experiment.automation == null ? 'text-bg-secondary' : 'text-bg-primary'}"
+                  th:text="${experiment.automation == null ? '수동' : '자동화 사용 중'}"></span>
+        </header>
+        <div class="prism-panel-body">
+            <p class="alert alert-warning" th:unless="${review.scheduling}">이 Admin은 자동 점검이 꺼져 있습니다. 스케줄러를 실행하는 Admin이 있어야 정책을 처리합니다.</p>
+            <p class="mb-2"><strong th:text="${'현재 참여 ' + experiment.trafficAllocation + '%'}"></strong>
+                <span class="ms-2" th:text="${review.monitoringSummary}"></span></p>
+            <p th:if="${review.enabledCount == 0}">위에서 가드레일 감시 기준을 하나 이상 켜면 자동 일시중지를 설정할 수 있습니다.</p>
+            <th:block th:if="${review.enabledCount > 0}">
+                <ul class="small text-break">
+                    <li th:each="item : ${review.monitoring}" th:text="${item.event + ' · ' + item.description}"></li>
+                </ul>
+                <p>누적 또는 현재 단계에서 같은 이벤트와 변형의 악화가 관찰 시간 동안 계속되면 실험 전체를 일시중지합니다.
+                    재개 시 자동화는 꺼져 있습니다.</p>
+                <p class="form-text">확대하려면 모든 가드레일을 감시해야 합니다. 각 단계에서 모든 참여 변형이 최소 표본을 채우고
+                    관찰 시간 동안 악화 경보가 없으면 한 단계만 확대합니다. 해제 시 현재 비율이 유지됩니다.</p>
+            </th:block>
+            <div th:if="${experiment.automation != null}" th:with="policy=${experiment.automation}">
+                <p th:text="${'관찰 ' + policy.minutes + '분 · 단계 시작 ' + #temporals.format(policy.stageAt,'yyyy-MM-dd HH:mm:ss') + ' UTC'}"></p>
+                <p th:if="${nextStep == null}" class="alert alert-info">추가 확대 없이 자동 일시중지만 적용합니다.</p>
+                <div th:if="${nextStep != null}" class="alert alert-info">
+                    <strong th:text="${'다음 참여 ' + nextStep + '% · 계획 ' + policy.steps + ' (%)'}"></strong>
+                    <p class="mb-2" th:text="${'가장 이른 확대 시각 ' + #temporals.format(earliest,'yyyy-MM-dd HH:mm:ss') + ' UTC · 악화 경보 중에는 확대 보류'}"></p>
+                    <span th:each="row : ${stageSamples}" class="badge text-bg-light me-1"
+                          th:text="${row.key + ' ' + row.value + ' / ' + requiredUsers + '명'}"></span>
+                </div>
+                <form th:if="${canManageExperiments}" method="post" th:action="@{/admin/experiments/{id}/guardrails/automation/disable(id=${experiment.id})}">
+                    <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
+                    <button class="btn btn-outline-danger">자동화 해제</button>
+                    <span class="form-text">감시 기준이나 참여 비율을 직접 변경하려면 먼저 해제하세요.</span>
+                </form>
+            </div>
+            <form th:if="${canManageExperiments and experiment.automation == null and review.enabledCount > 0}"
+                  method="post" th:action="@{/admin/experiments/{id}/guardrails/automation(id=${experiment.id})}">
+                <input type="hidden" name="editVersion" th:value="${experiment.editVersion}">
+                <input type="hidden" name="fingerprint" th:value="${review.fingerprint()}">
+                <div class="row g-3">
+                    <div class="col-md-4"><label class="form-label" for="auto-minutes">관찰 시간 (분)</label>
+                        <input id="auto-minutes" type="number" class="form-control" name="minutes" min="1" max="10080" required value="60"></div>
+                    <div class="col-md-8"><label class="form-label" for="auto-steps">다음 참여 비율 (%) · 선택</label>
+                        <input id="auto-steps" class="form-control" name="steps" maxlength="100" aria-describedby="step-help"
+                               th:disabled="${experiment.trafficAllocation == 100 or experiment.trafficAllocation == 0 or review.enabledCount != review.monitoring.size}">
+                        <p id="step-help" class="form-text">비워 두면 자동 일시중지만 적용합니다. 초기 10%라면 25, 50, 100처럼 증가하는 순서로 입력하세요.</p></div>
+                </div>
+                <label class="my-3 d-block"><input type="checkbox" name="confirmed" value="true" required>
+                    자동 일시중지 조건과 참여 비율 변경 범위를 확인했습니다.</label>
+                <button type="submit" class="btn btn-primary" th:text="${production ? '자동화 승인 요청' : '자동화 시작'}"></button>
+            </form>
         </div>
     </section>
 </main>
