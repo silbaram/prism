@@ -1,7 +1,9 @@
 package io.github.silbaram.prism.admin
 
+import io.github.silbaram.prism.infrastructure.analysis.ObservationFinalizationStore
 import io.github.silbaram.prism.admin.service.*
 import io.github.silbaram.prism.admin.service.dto.*
+import io.github.silbaram.prism.api.event.DirectConversionWriter
 import io.github.silbaram.prism.api.event.DirectExposureWriter
 import io.github.silbaram.prism.api.event.EventIngestionService
 import io.github.silbaram.prism.api.pipeline.PipelineConfiguration
@@ -30,7 +32,7 @@ import java.util.concurrent.*
     "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
     "spring.jpa.hibernate.ddl-auto=create-drop", "spring.sql.init.mode=never", "spring.jpa.properties.hibernate.show_sql=false"
 ])
-@Import(EventIngestionService::class, DirectExposureWriter::class, PipelineConfiguration::class)
+@Import(EventIngestionService::class, DirectExposureWriter::class, DirectConversionWriter::class, PipelineConfiguration::class)
 class AdvancedAnalysisIntegrationTest {
     @Autowired lateinit var experiments: ExperimentRepository
     @Autowired lateinit var experimentService: ExperimentService
@@ -41,6 +43,7 @@ class AdvancedAnalysisIntegrationTest {
     @Autowired lateinit var observations: AnalysisObservationRepository
     @org.springframework.test.context.bean.override.mockito.MockitoSpyBean lateinit var snapshotReader: AnalysisSnapshotReader
     @Autowired lateinit var analytics: AdvancedAnalysisService
+    @Autowired lateinit var store: ObservationFinalizationStore
     @Autowired lateinit var finalizer: AnalysisFinalizer
     @Autowired lateinit var ingestion: EventIngestionService
     @Autowired lateinit var impressions: ImpressionLogRepository
@@ -52,10 +55,16 @@ class AdvancedAnalysisIntegrationTest {
     @Autowired lateinit var transactionManager: org.springframework.transaction.PlatformTransactionManager
 
     private fun finalizerWithFailedLookup(id: Long): AnalysisFinalizer {
-        val repository = io.mockk.mockk<ExperimentRepository>()
-        io.mockk.every { repository.findById(any()) } answers { experiments.findById(firstArg()) }
-        io.mockk.every { repository.findById(id) } throws IllegalStateException("Experiment lookup unavailable")
-        return AnalysisFinalizer(observations, repository, conversions, plans, transactionManager, true)
+        val affected = observations.findAll().filter { it.experimentId == id }.map { it.id }.toSet()
+        val failing = io.mockk.mockk<ObservationFinalizationStore>()
+        io.mockk.every { failing.lockDue(any(), any()) } answers { store.lockDue(firstArg(), secondArg()) }
+        io.mockk.every { failing.totals(any()) } answers {
+            val ids = firstArg<List<String>>()
+            check(ids.none { it in affected }) { "Experiment lookup unavailable" }
+            store.totals(ids)
+        }
+        io.mockk.every { failing.complete(any(), any()) } answers { store.complete(firstArg(), secondArg()) }
+        return AnalysisFinalizer(observations, failing, transactionManager, true)
     }
 
     @BeforeEach fun reset() {
@@ -74,7 +83,7 @@ class AdvancedAnalysisIntegrationTest {
             assertTrue(form.contains("value=\"EVENTS_PER_USER\""), form)
             val token = Regex("""name="_csrf"[^>]*value="([^"]+)"""").find(form)!!.groupValues[1]
             val fields = "_csrf=" + URLEncoder.encode(token, Charsets.UTF_8) +
-                "&controlVariant=A&outcomeHours=1&latenessHours=1&primaryMetric=EVENTS_PER_USER"
+                "&controlVariant=A&outcomeHours=1&latenessHours=1&primaryMetric=EVENTS_PER_USER&direction=DECREASE"
             fun save(extra: String) = http.send(HttpRequest.newBuilder(URI.create("$path/plan"))
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(fields + extra)).build(), HttpResponse.BodyHandlers.ofString()).statusCode()
@@ -107,6 +116,11 @@ class AdvancedAnalysisIntegrationTest {
         val reviewed = reviews.review(ended ?: end())
         assertTrue("B" in reviewed.eligible, reviewed.toString())
         assertEquals(1.0, reviewed.rows.single { it.variant == "B" }.difference)
+        assertEquals(MetricDirection.DECREASE, reviewed.direction)
+        assertEquals(listOf("B"), reviewed.deteriorated)
+        assertThrows(IllegalArgumentException::class.java) { reviewed.approve("B", " ") }
+        assertEquals("점검", reviewed.approve("B", " 점검 ").exceptionReason)
+        assertNull(reviewed.approve("A", null).exceptionReason)
         val report = analytics.report(id)
         val control = report.metricResults.single { it.variant == "A" }
         val treatment = report.metricResults.single { it.variant == "B" }
@@ -218,6 +232,43 @@ class AdvancedAnalysisIntegrationTest {
         assertTrue(reviews.review(ended).eligible.isEmpty())
     }
 
+    @Test fun `one batch keeps goals and currencies separate and sums partial refunds once per purchase`() {
+        val salesId = create().id!!
+        val countId = experimentService.createExperiment(ExperimentCreateDto("other", "", "activate",
+            listOf(VariantDto("A", 50), VariantDto("B", 50)))).id!!
+        planService.create(salesId, AnalysisPlanInput("A", primaryMetric = PrimaryMetric.NET_REVENUE_PER_USER,
+            revenueCurrency = "USD"))
+        planService.create(countId, AnalysisPlanInput("A", 1, 0, primaryMetric = PrimaryMetric.EVENTS_PER_USER))
+        experimentService.startExperiment(salesId)
+        experimentService.startExperiment(countId)
+        val users = cohort(Instant.now().plusSeconds(1))
+        val other = users.first().copy(experimentKey = "other", eventId = UUID.randomUUID().toString())
+        val order = goal(users.first(), 1, Revenue(900, "USD"))
+        ingest(users + other + order)
+        ingest(listOf(
+            goal(users.first(), 2, Revenue(100, "USD", order.eventId)),
+            goal(users.first(), 3, Revenue(200, "USD", order.eventId)),
+            goal(users.first(), 4, Revenue(500, "USD")),
+            goal(users[1], 1, Revenue(400, "KRW")),
+            goal(other, 1),
+            goal(other, 2).copy(eventName = "activate"),
+            goal(other, 3).copy(eventName = "activate")
+        ) + users.drop(3).mapIndexed { index, user -> goal(user, 3, Revenue(100L + index, "USD")) })
+        // Even a matching user and variant cannot make a conversion linked to another experiment eligible.
+        val wrong = observations.findAll().single { it.experimentId == countId }
+        conversions.saveAndFlush(ConversionLogEntity(experimentKey = "advanced", variant = "A", userId = other.userId,
+            eventName = "purchase", impressionId = wrong.exposureId, timestamp = wrong.exposedAt.plusSeconds(1)))
+        assertEquals(21, finalizer.finalizeDue(LocalDateTime.now(ZoneOffset.UTC).plusDays(10)))
+        val rows = observations.findAll().associateBy { it.experimentId to it.userId }
+        fun sale(i: Int) = rows.getValue(salesId to users[i].userId)
+        assertEquals(2L, rows.getValue(countId to other.userId).outcomeValue)
+        assertEquals(1100L, sale(0).outcomeValue)
+        assertNull(sale(1).outcomeValue)
+        assertEquals("MISSING_OR_MIXED_CURRENCY", sale(1).invalidReason)
+        assertEquals(0L, sale(2).outcomeValue)
+        for (i in 3..19) assertEquals(100L + i - 3, sale(i).outcomeValue)
+    }
+
     @Test fun `missing and mixed order amounts block revenue decisions`() {
         val id = create().id!!
         planService.create(id, AnalysisPlanInput("A", primaryMetric = PrimaryMetric.NET_REVENUE_PER_USER, revenueCurrency = "KRW"))
@@ -282,6 +333,22 @@ class AdvancedAnalysisIntegrationTest {
         assertEquals(0, finalizer.finalizeDue(retry.minusNanos(1_000)))
         assertEquals(1, finalizer.finalizeDue(retry))
         assertEquals(0L, observations.findAll().single { it.experimentId == broken }.outcomeValue)
+    }
+
+    @Test fun `a lock timeout is attempted only once and leaves every observation ready to recover`() {
+        val id = create().id!!
+        planService.create(id, AnalysisPlanInput("A", 1, 0))
+        experimentService.startExperiment(id)
+        val now = Instant.now().plusSeconds(1)
+        ingest(cohort(now))
+        val failing = io.mockk.mockk<ObservationFinalizationStore>()
+        io.mockk.every { failing.lockDue(any(), any()) } throws org.springframework.dao.CannotAcquireLockException("blocked")
+        val unavailable = AnalysisFinalizer(observations, failing, transactionManager, true)
+        val cutoff = LocalDateTime.ofInstant(now.plusSeconds(3601), ZoneOffset.UTC)
+        assertThrows(org.springframework.dao.CannotAcquireLockException::class.java) { unavailable.finalizeDue(cutoff) }
+        io.mockk.verify(exactly = 1) { failing.lockDue(any(), any()) }
+        assertTrue(observations.findAll().all { it.finalizationAttempts == 0 && it.finalizedAt == null })
+        assertEquals(20, finalizer.finalizeDue(cutoff))
     }
 
     @Test fun `a stale batch cutoff never schedules failed rows for retry in the past`() {
@@ -391,8 +458,10 @@ class AdvancedAnalysisIntegrationTest {
                 fun ready() { gate.countDown(); check(gate.await(10, TimeUnit.SECONDS)) }
                 val first = pool.submit<Int> { ready(); finalizer.finalizeDue(mature) }
                 val second = pool.submit<Int> { ready(); finalizer.finalizeDue(mature) }
-                val writer = pool.submit<EventStatus> { ready(); ingestion.ingest(listOf(goal)).results.single().status }
-                assertEquals(EventStatus.ACCEPTED, writer.get(15, TimeUnit.SECONDS))
+                val events = if (index % 2 == 0) listOf(goal)
+                    else listOf(goal, goal.copy(eventId = UUID.randomUUID().toString(), eventName = "view"))
+                val writer = pool.submit<List<EventStatus>> { ready(); ingestion.ingest(events).results.map { it.status } }
+                assertEquals(List(events.size) { EventStatus.ACCEPTED }, writer.get(15, TimeUnit.SECONDS))
                 assertEquals(1, first.get(15, TimeUnit.SECONDS) + second.get(15, TimeUnit.SECONDS))
                 val row = observations.findAll().single { it.userId == exposure.userId }
                 assertNotNull(row.finalizedAt)
@@ -661,6 +730,7 @@ class AdvancedAnalysisIntegrationTest {
         send(multiple.copy(eventId = UUID.randomUUID().toString(), variant = "B"))
         assertEquals("MULTIPLE_VARIANTS", observations.findAll().single { it.userId == "multiple" }.invalidReason)
         assertEquals(2, finalizer.finalizeDue(LocalDateTime.ofInstant(start.plusSeconds(7200), ZoneOffset.UTC)))
+        assertEquals("MULTIPLE_VARIANTS", observations.findAll().single { it.userId == "multiple" }.invalidReason)
         assertEquals(0L, observations.findAll().single { it.userId == "reordered" }.outcomeValue)
         send(first.copy(eventId = UUID.randomUUID().toString(), type = "conversion", timestamp = start.plusSeconds(3601).toString(),
             eventName = "purchase", exposureEventId = first.eventId, analysis = null))

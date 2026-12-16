@@ -46,7 +46,7 @@ class AdminSecurityConfiguration {
     @Bean fun adminSecurity(http: HttpSecurity): SecurityFilterChain {
         http.authorizeHttpRequests {
             it.requestMatchers("/login", "/error").permitAll()
-                .requestMatchers(HttpMethod.GET, "/livez", "/readyz", "/css/admin.css",
+                .requestMatchers(HttpMethod.GET, "/livez", "/readyz", "/css/admin.css", "/prism.svg",
                     "/webjars/bootstrap/5.3.8/css/bootstrap.min.css").permitAll()
                 .requestMatchers(HttpMethod.POST, "/admin/approvals/*/decision").hasRole("APPROVER")
                 .requestMatchers(HttpMethod.GET, "/admin/approvals").hasAnyRole("ADMIN", "APPROVER")

@@ -1,47 +1,50 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-    <div class="container">
-        <h3 th:text="${experiment.key + ' · 이벤트별 집계'}">이벤트별 집계</h3>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::.prism-page})}">
+<div class="prism-page">
+    <th:block th:replace="~{layout/page :: heading('이벤트별 집계', '변형별 노출과 전환, 반복 발생 횟수를 이벤트 단위로 비교합니다.', ~{::#page-actions})}">
+        <div id="page-actions" class="prism-action-group">
+            <a th:href="@{/admin/experiments/{id}/funnel(id=${experiment.id})}" class="btn btn-outline-secondary">순서형 퍼널 보기</a>
+            <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}" class="btn btn-outline-secondary">SDK 적용 가이드</a>
+        </div>
+    </th:block>
+    <form method="get" th:action="@{/admin/experiments/{id}/events(id=${experiment.id})}" class="prism-search mb-3">
+        <label for="eventFilter" class="visually-hidden">이벤트 이름</label>
+        <input id="eventFilter" name="eventName" class="form-control" maxlength="255" list="eventOptions" data-event-search
+               th:value="${selectedEvent}" placeholder="전체 이벤트 또는 정확한 이벤트 이름">
+        <datalist id="eventOptions"></datalist>
+        <button class="btn btn-primary">조회</button>
+        <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">전체</a>
+    </form>
+    <div class="table-responsive prism-table-wrap prism-panel mb-3"><table class="table">
+        <thead><tr><th scope="col">이벤트</th><th scope="col">변형</th><th scope="col">노출 사용자</th><th scope="col">전환 사용자</th><th scope="col">발생 횟수</th><th scope="col">노출 사용자당 발생 횟수</th><th scope="col">CVR</th><th scope="col">최근 발생 (UTC)</th><th scope="col">SDK 적용</th></tr></thead>
+        <tbody>
+            <tr th:each="event : ${events}">
+                <td data-label="이벤트" class="prism-cell-wide"><span style="white-space: pre-wrap" th:text="${event.eventName}">purchase</span>
+                    <span th:if="${event.kind == 'PRIMARY'}" class="prism-result-count">목표</span>
+                    <span th:if="${event.kind == 'GUARDRAIL'}" class="badge bg-warning text-dark">가드레일</span>
+                    <span th:if="${event.kind == 'SECONDARY'}" class="badge bg-secondary">보조</span></td>
+                <td data-label="변형" th:text="${event.variant}">A</td>
+                <td data-label="노출 사용자" th:text="${event.exposedUsers}">1</td>
+                <td data-label="전환 사용자" th:text="${event.users}">1</td>
+                <td data-label="발생 횟수" th:text="${event.events}">2</td>
+                <td data-label="노출 사용자당 발생 횟수" th:with="mean=${event.eventsPerExposedUser}"
+                    th:text="${mean == null ? '—' : (mean gt 0 and mean lt 0.01 ? '0.01 미만' : #numbers.formatDecimal(mean, 1, 2))}"></td>
+                <td data-label="CVR" th:text="${event.cvr == null ? '—' : #numbers.formatDecimal(event.cvr, 1, 2) + '%'}"></td>
+                <td data-label="최근 발생 (UTC)" th:text="${event.lastOccurredAt == null ? '수집된 이벤트 없음' : event.lastOccurredAt}"></td>
+                <td data-label="SDK 적용"><a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id},eventName=${event.eventName})}">코드 보기</a></td>
+            </tr>
+            <tr th:if="${events.empty}"><td colspan="9" class="text-center text-muted">이벤트 데이터가 없습니다.</td></tr>
+        </tbody>
+    </table></div>
+    <details class="prism-help prism-panel prism-panel-body">
+        <summary>전환율과 발생 횟수 집계 기준</summary>
         <p>이벤트별 CVR은 <strong>해당 이벤트 발생 고유 사용자 / 같은 변형의 노출 고유 사용자</strong>입니다.
             전체 기간의 유효한 노출 귀속을 사용하며 목표·가드레일·보조 이벤트 모두 조회할 수 있습니다.
             노출이 없으면 —, 노출은 있고 이벤트가 없으면 0%입니다.</p>
         <p>노출 사용자당 발생 횟수는 반복 행동을 모두 세고, 이벤트가 0회인 사용자도 포함해 평균을 냅니다.</p>
         <p class="text-muted">이벤트별 사용자는 서로 중복될 수 있어 합산하지 않습니다. 이 조회로 목표 이벤트가 바뀌지 않으며,
             실험 상세 CVR에는 목표 이벤트만 포함됩니다. 단계 순서를 고려한 전환율은 순서형 퍼널에서 확인하세요.</p>
-        <form method="get" th:action="@{/admin/experiments/{id}/events(id=${experiment.id})}" class="d-flex gap-2 mb-3">
-            <label for="eventFilter" class="visually-hidden">이벤트 이름</label>
-            <input id="eventFilter" name="eventName" class="form-control" maxlength="255" list="eventOptions" data-event-search
-                   th:value="${selectedEvent}" placeholder="전체 이벤트 또는 정확한 이벤트 이름">
-            <datalist id="eventOptions"></datalist>
-            <button class="btn btn-primary">조회</button>
-            <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">전체</a>
-        </form>
-        <div class="table-responsive"><table class="table table-striped">
-            <thead><tr><th>이벤트</th><th>변형</th><th>노출 사용자</th><th>전환 사용자</th><th>발생 횟수</th><th>노출 사용자당 발생 횟수</th><th>CVR</th><th>최근 발생 (UTC)</th><th>SDK 적용</th></tr></thead>
-            <tbody>
-                <tr th:each="event : ${events}">
-                    <td><span style="white-space: pre-wrap" th:text="${event.eventName}">purchase</span>
-                        <span th:if="${event.kind == 'PRIMARY'}" class="badge bg-primary">목표</span>
-                        <span th:if="${event.kind == 'GUARDRAIL'}" class="badge bg-warning text-dark">가드레일</span>
-                        <span th:if="${event.kind == 'SECONDARY'}" class="badge bg-secondary">보조</span></td>
-                    <td th:text="${event.variant}">A</td>
-                    <td th:text="${event.exposedUsers}">1</td>
-                    <td th:text="${event.users}">1</td>
-                    <td th:text="${event.events}">2</td>
-                    <td th:with="mean=${event.eventsPerExposedUser}"
-                        th:text="${mean == null ? '—' : (mean gt 0 and mean lt 0.01 ? '0.01 미만' : #numbers.formatDecimal(mean, 1, 2))}"></td>
-                    <td th:text="${event.cvr == null ? '—' : #numbers.formatDecimal(event.cvr, 1, 2) + '%'}"></td>
-                    <td th:text="${event.lastOccurredAt == null ? '수집된 이벤트 없음' : event.lastOccurredAt}"></td>
-                    <td><a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id},eventName=${event.eventName})}">코드 보기</a></td>
-                </tr>
-                <tr th:if="${events.empty}"><td colspan="9" class="text-center text-muted">이벤트 데이터가 없습니다.</td></tr>
-            </tbody>
-        </table></div>
-        <a th:href="@{/admin/experiments/{id}(id=${experiment.id})}" class="btn btn-outline-secondary">실험 통계로 돌아가기</a>
-        <a th:href="@{/admin/experiments/{id}/funnel(id=${experiment.id})}" class="btn btn-outline-secondary">순서형 퍼널 보기</a>
-        <a th:href="@{/admin/experiments/{id}/integration(id=${experiment.id})}" class="btn btn-outline-secondary">SDK 적용 가이드</a>
-        <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
-    </div>
-</th:block>
+    </details>
+    <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
+</div>
 </html>

@@ -36,6 +36,14 @@
                     </div>
                 </div>
             </div>
+            <div class="mb-3">
+                <label class="form-label" for="direction">주 지표의 목표 방향</label>
+                <select class="form-select" th:field="*{direction}">
+                    <option value="INCREASE">증가 · 구매율처럼 높을수록 좋음</option>
+                    <option value="DECREASE">감소 · 실패율처럼 낮을수록 좋음</option>
+                </select>
+                <p class="form-text">베이지안 분석과 운영값 채택에 사용합니다. 계획을 고정하면 변경할 수 없습니다.</p>
+            </div>
             <div class="mb-3"><label class="form-label" for="controlVariant">대조군</label><select th:field="*{controlVariant}" class="form-select">
                 <option th:each="variant : ${experiment.variants}" th:if="${variant.weight > 0}" th:value="${variant.name}" th:text="${variant.name}"></option></select></div>
             <div class="row mb-3"><div class="col"><label class="form-label" for="outcomeHours">첫 노출부터 관측 종료까지 (시간)</label><input class="form-control" th:field="*{outcomeHours}" type="number" min="1" max="720" required></div>
@@ -139,7 +147,7 @@
             </div>
         </section>
         <div th:if="${report.plan.primaryMetric.name() == 'CONVERSION_RATE'}" class="card p-3 mb-3">
-            <p>대조군: <strong th:text="${report.plan.controlVariant}"></strong> · 목표: <strong th:text="${experiment.goalEventName}"></strong></p>
+            <p>목표 방향 <strong th:text="${report.plan.direction.label}"></strong> · 대조군: <strong th:text="${report.plan.controlVariant}"></strong> · 목표: <strong th:text="${experiment.goalEventName}"></strong></p>
             <p class="mb-0">첫 노출 이후 <span th:text="${report.plan.outcomeHours}"></span>시간 관측 + <span th:text="${report.plan.latenessHours}"></span>시간 수집 대기.
                 무효 <strong th:text="${report.invalidUsers}"></strong>명</p>
         </div>
@@ -160,9 +168,9 @@
                 <td th:text="${comparison.difference == null ? '—' : #numbers.formatDecimal(comparison.difference * 100, 1, 3)}"></td>
                 <td th:text="${comparison.sequential == null ? '분석 불가' : #numbers.formatDecimal(comparison.sequential.lower * 100, 1, 3) + ' ~ ' + #numbers.formatDecimal(comparison.sequential.upper * 100, 1, 3)}"></td></tr></tbody></table></div>
         <h3>Bayesian 분석</h3>
-        <p>각 변형에 독립적인 Beta(1,1) 사전분포를 사용합니다. 대조군보다 높을 사후확률은 반복 검정의 위양성률 보장이 아닙니다.
+        <p>각 변형에 독립적인 Beta(1,1) 사전분포를 사용합니다. 목표 방향으로 개선될 사후확률은 반복 검정의 위양성률 보장이 아닙니다.
             32,768회 재현 가능한 표본 추출을 사용하며 확률의 최대 Monte Carlo 표준오차는 약 0.28pp입니다.</p>
-        <div class="table-responsive"><table class="table"><thead><tr><th>변형</th><th>대조군보다 높을 확률</th><th>사후 평균 차이 (pp)</th><th>차이의 95% 사후 구간 (pp)</th><th>선택 시 기대 손실 (pp)</th></tr></thead>
+        <div class="table-responsive"><table class="table"><thead><tr><th>변형</th><th>목표 방향으로 개선될 확률</th><th>사후 평균 차이 (pp)</th><th>차이의 95% 사후 구간 (pp)</th><th>선택 시 기대 손실 (pp)</th></tr></thead>
             <tbody><tr th:each="comparison : ${report.comparisons}"><td th:text="${comparison.variant}"></td>
                 <th:block th:if="${comparison.bayesian != null}">
                     <td th:text="${#numbers.formatDecimal(comparison.bayesian.probabilityBetter * 100, 1, 2) + '%'}"></td>

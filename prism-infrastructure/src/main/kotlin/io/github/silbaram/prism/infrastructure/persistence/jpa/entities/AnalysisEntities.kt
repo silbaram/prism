@@ -4,6 +4,12 @@ import jakarta.persistence.*
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 
+enum class MetricDirection(val label: String) {
+    INCREASE("증가"), DECREASE("감소");
+
+    fun improvement(difference: Double) = if (this == INCREASE) difference else -difference
+}
+
 enum class PrimaryMetric(val label: String, val retentionDay: Int? = null) {
     CONVERSION_RATE("전환율"),
     EVENTS_PER_USER("사용자당 횟수"),
@@ -37,7 +43,9 @@ class AnalysisPlanEntity(
     @Column(name = "sample_design_json", columnDefinition = "TEXT") val sampleDesignJson: String? = null,
     @Enumerated(EnumType.STRING) @Column(name = "primary_metric", nullable = false, length = 32)
     val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
-    @Column(name = "revenue_currency", length = 3) val revenueCurrency: String? = null
+    @Column(name = "revenue_currency", length = 3) val revenueCurrency: String? = null,
+    @Enumerated(EnumType.STRING) @Column(name = "metric_direction", nullable = false, length = 16)
+    val direction: MetricDirection = MetricDirection.INCREASE
 ) {
     val displayUnit: String get() = if (primaryMetric.continuous) primaryMetric.unit(revenueCurrency) + "/명" else "%"
     val differenceUnit: String get() = if (primaryMetric.continuous) displayUnit else "%p"

@@ -6,7 +6,7 @@
     <div class="prism-panel-body">
         <p><code th:text="${goal}"></code> · 첫 노출 후 <span th:text="${report.plan.outcomeHours}"></span>시간 관측
             · 수집 대기 <span th:text="${report.plan.latenessHours}"></span>시간 ·
-            대조군 <strong th:text="${report.plan.controlVariant}"></strong></p>
+            목표 방향 <strong th:text="${report.plan.direction.label}"></strong> · 대조군 <strong th:text="${report.plan.controlVariant}"></strong></p>
         <p th:if="${report.plan.primaryMetric.retentionDay != null}"
            th:text="${'첫 노출 ' + (report.plan.outcomeHours - 24) + '시간 후부터 ' + report.plan.outcomeHours + '시간 전까지 목표 행동을 한 사용자를 한 번만 셉니다.'}"></p>
         <p th:if="${report.plan.revenueCurrency != null}">첫 7일의 목표 주문에서 수집 마감 전 발생한 환불을 차감합니다. 미구매자는 0으로 포함합니다. 마감 이후의 환불은 보조 지표에서 확인하세요.</p>

@@ -27,6 +27,7 @@ import java.time.ZoneOffset
 ])
 class ProductionApprovalIntegrationTest {
     @Autowired lateinit var service: ExperimentService
+    @Autowired lateinit var guardrails: GuardrailService
     @Autowired lateinit var features: FeatureDefinitionService
     @Autowired lateinit var experiments: ExperimentRepository
     @Autowired lateinit var requests: ExperimentApprovalRepository
@@ -72,7 +73,7 @@ class ProductionApprovalIntegrationTest {
                 features.register("checkout.price", "price", """{"mode":{"default":"simple"}}""")
                 val exp = service.createExperiment(ExperimentCreateDto("review", "", "purchase",
                     listOf(VariantDto("A", 50), VariantDto("B", 50, """{"mode":"detail"}""")),
-                    trafficAllocation = 30, featureKey = "checkout.price"))
+                    trafficAllocation = 30, featureKey = "checkout.price", guardrailEventNames = setOf("failure")))
                 val id = exp.id!!
                 val path = "$api/$id"
                 fun current() = service.getExperimentById(id)
@@ -80,11 +81,15 @@ class ProductionApprovalIntegrationTest {
                 fun pending() = requests.findByStateOrderByIdAsc(ApprovalState.PENDING).single()
                 fun decide() = "/admin/approvals/${pending().id}/decision"
                 val approve = mapOf("outcome" to "APPROVED")
-                val start = version() + ("reviewed" to "true")
+                fun startForm() = version() + mapOf("reviewed" to "true", "launchVersion" to
+                    Regex("""name="launchVersion"[^>]*value="([^"]+)"""").find(get(writer, "$path/preflight"))!!.groupValues[1])
+                val start = startForm()
                 assertTrue(get(writer, "$path/preflight").contains("시작 승인 요청"))
-                submit(writer, path, version() + mapOf("key" to exp.key, "status" to "ACTIVE", "goalEventName" to "purchase",
-                    "variants[0].name" to "A", "variants[0].weight" to "50",
-                    "variants[1].name" to "B", "variants[1].weight" to "50"), 400)
+                for (status in listOf("ACTIVE", "PAUSED")) {
+                    submit(writer, path, version() + mapOf("key" to exp.key, "status" to status, "goalEventName" to "purchase",
+                        "variants[0].name" to "A", "variants[0].weight" to "50",
+                        "variants[1].name" to "B", "variants[1].weight" to "50"), 400)
+                }
                 submit(writer, "$path/start", start)
                 submit(writer, "$path/start", start, 400)
                 assertEquals(ExperimentStatus.DRAFT, current().status)
@@ -94,6 +99,12 @@ class ProductionApprovalIntegrationTest {
                 submit(reviewer, decide(), mapOf("outcome" to "REJECTED", "comment" to "검토 필요"))
                 assertEquals(ExperimentStatus.DRAFT, current().status)
                 submit(writer, "$path/start", start)
+                assertTrue(get(reviewer, "/admin/approvals").contains("감시 규칙 0/1"))
+                guardrails.configure(id, GuardrailRuleInput("failure", "A", 5, java.math.BigDecimal("1"), "oncall", true, -1))
+                submit(reviewer, decide(), approve, 409)
+                submit(writer, "/admin/approvals/${pending().id}/cancel", emptyMap())
+                submit(writer, "$path/start", start, 409)
+                submit(writer, "$path/start", startForm())
                 val first = decide()
                 submit(reviewer, first, approve)
                 submit(reviewer, first, approve, 409)
@@ -111,12 +122,21 @@ class ProductionApprovalIntegrationTest {
                 for (v in listOf("A", "B")) repeat(20) { i ->
                     val user = "$v-$i"
                     val imp = impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = user, variant = v, timestamp = now))
-                    if (i < 10) conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = v, userId = user,
+                    if (i < (if (v == "A") 15 else 5)) conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = v, userId = user,
                         impressionId = imp.id!!, eventName = "purchase", timestamp = now))
                 }
                 service.endExperiment(id, current().editVersion)
-                val choose = version() + mapOf("choice" to exp.variants.last().id.toString(), "releaseVersion" to "0")
+                val withoutReason = version() + mapOf("choice" to exp.variants.last().id.toString(), "releaseVersion" to "0")
+                assertTrue(get(writer, path).contains("주 지표 악화"))
+                submit(writer, "$path/release", withoutReason, 400)
+                submit(writer, "$path/release", withoutReason + ("exceptionReason" to "   "), 400)
+                val choose = withoutReason + ("exceptionReason" to "결제 단계 접근성 복구")
                 submit(writer, "$path/release", choose)
+                val summary = get(reviewer, "/admin/approvals")
+                assertTrue(Regex("""<a [^>]*href="/admin/approvals"[^>]*aria-current="location"[^>]*>""").containsMatchIn(summary))
+                assertTrue(summary.contains("<span>운영 승인</span>"))
+                assertTrue(summary.contains("주 지표 악화") && summary.contains("차이 -50.00%p"))
+                assertTrue(summary.contains("결제 단계 접근성 복구"))
                 assertNull(features.definition("checkout.price").liveExperimentId)
                 impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = "late", variant = "B", timestamp = now))
                 submit(reviewer, decide(), approve, 409)
@@ -139,7 +159,17 @@ class ProductionApprovalIntegrationTest {
                 assertNull(draft.startsAt)
                 val next = service.createExperiment(ExperimentCreateDto("later", "", "purchase",
                     listOf(VariantDto("A", 50), VariantDto("B", 50)), startsAt = now.plusDays(1).withNano(0)))
-                submit(writer, "$api/${next.id}/approval", mapOf("editVersion" to next.editVersion.toString(), "action" to "SCHEDULE"))
+                val later = "$api/${next.id}"
+                val schedulePage = get(writer, "$later/preflight")
+                assertTrue(schedulePage.contains("예약 승인 요청"))
+                assertTrue(schedulePage.contains("""name="schedule" value="true""""))
+                val schedule = mapOf("editVersion" to next.editVersion.toString(), "schedule" to "true", "reviewed" to "true",
+                    "launchVersion" to Regex("""name="launchVersion"[^>]*value="([^"]+)"""").find(schedulePage)!!.groupValues[1])
+                submit(writer, "$later/approval", schedule + ("action" to "SCHEDULE"), 400)
+                submit(writer, "$later/start", schedule - "reviewed", 400)
+                submit(writer, "$later/start", schedule + ("launchVersion" to "stale"), 409)
+                submit(writer, "$later/start", schedule)
+                assertEquals(ApprovalAction.SCHEDULE, pending().action)
                 submit(reviewer, decide(), approve)
                 assertEquals(ExperimentStatus.SCHEDULED, service.getExperimentById(next.id!!).status)
                 assertTrue(requests.findAll().all { it.requestedBy == "writer" && (it.state == ApprovalState.CANCELLED || it.decidedBy == "reviewer") })

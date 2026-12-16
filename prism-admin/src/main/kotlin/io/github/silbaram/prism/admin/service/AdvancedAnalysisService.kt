@@ -51,7 +51,7 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
             val treatment = overall.getValue(variant)
             AdvancedComparison(variant, if (control?.rate != null && treatment.rate != null) treatment.rate!! - control.rate!! else null,
                 if (available && control != null) sequentialDifference(control, treatment, variants.size) else null,
-                if (available && control != null) bayesianEffect(control, treatment) else null,
+                if (available && control != null) bayesianEffect(control, treatment, plan.direction) else null,
                 if (available && control != null && plan.cupedEnabled) cupedEffect(control, treatment) else null)
         }
         val segments = segmented.flatMap { (segment, groups) ->

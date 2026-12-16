@@ -74,10 +74,11 @@ def create_checkout(admin, password):
         "variants[1].name": "B", "variants[1].weight": "50", "variants[1].settingsJson": '{"layout":"compact"}'
     }, form="/admin/experiments/new")
     version = re.search(r'name="editVersion"[^>]*value="(\d+)"', html)
-    if not version or not re.fullmatch(r"/admin/experiments/\d+/preflight", review):
+    launch = re.search(r'name="launchVersion"[^>]*value="([a-f0-9]+)"', html)
+    if not version or not launch or not re.fullmatch(r"/admin/experiments/\d+/preflight", review):
         raise RuntimeError("예제 실험을 만들지 못했습니다.")
     detail = review.removesuffix("/preflight")
-    target, _ = submit(detail + "/start", dict(reviewed="true", editVersion=version[1]), form=review)
+    target, _ = submit(detail + "/start", dict(reviewed="true", editVersion=version[1], launchVersion=launch[1]), form=review)
     if target != detail:
         raise RuntimeError("예제 실험을 시작하지 못했습니다.")
     return admin + detail

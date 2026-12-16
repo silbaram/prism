@@ -1,32 +1,38 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::#sdk-guide})}">
-<div id="sdk-guide">
-    <div class="d-flex justify-content-between mb-3">
-        <h2 th:text="${experiment.key + ' · SDK 적용 가이드'}"></h2>
-        <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}(id=${experiment.id})}">실험 상세</a>
-    </div>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#sdk-guide})}">
+<div id="sdk-guide" class="prism-page prism-form-page">
+    <th:block th:replace="~{layout/page :: heading('SDK 적용 가이드', '서비스 연동부터 QA 검증, 이벤트 수집까지 순서대로 확인합니다.', ~{})}"></th:block>
+    <nav class="prism-action-group prism-guide-links" aria-label="연동 가이드 바로가기">
+        <a href="#sdk-setup">연결 설정</a>
+        <a href="#qa-preview" th:if="${qaExample != null}">시작 전 QA</a>
+        <a href="#sdk-examples">이벤트 코드</a>
+        <a href="#sdk-verify">수집 확인</a>
+        <a href="#session-tracking">세션 경로</a>
+    </nav>
     <th:block th:if="${canManageExperiments}">
+        <th:block th:if="${implementation != null}">
+            <section th:replace="~{experiment/implementation-checklist :: checklist}"></section>
+        </th:block>
         <th:block th:replace="~{experiment/frontend-brief :: brief}"></th:block>
         <script type="module" th:src="@{/js/frontend-brief.mjs}"></script>
     </th:block>
     <p>Spring Boot 4 · JDK 21 기준입니다. SDK는 애플리케이션에서 공유하고 사용자 ID는 모든 단계에서 동일하게 전달합니다.</p>
     <p th:if="${qaExample != null}" class="alert alert-info">현재 상태에서 <a href="#qa-preview">실험 시작 전 QA</a>를 실행할 수 있습니다.</p>
     <p th:if="${qaExample == null and experiment.status.name() != 'ACTIVE'}" class="alert alert-info">현재 실험은 ACTIVE 상태가 아닙니다. 새로운 노출을 확인하려면 개발 환경에서 실험을 활성화하고 설정이 동기화될 때까지 기다리세요.</p>
-    <details th:if="${httpEvaluation != null}" class="mb-3">
+    <details th:if="${httpEvaluation != null}" class="prism-help prism-panel prism-panel-body mb-3">
         <summary>Node.js · Python · Go 등 서버에서 HTTP로 연동</summary>
         <p class="mt-2">서버에서 <code>X-Prism-Api-Key</code> 헤더를 설정하고 <code>POST /v1/features/evaluate</code>를 호출합니다. 아래 사용자 ID를 실제 값으로 교체하세요. 타기팅에는 <code>attributes</code>를 추가합니다.</p>
         <button type="button" class="btn btn-outline-secondary" data-copy-code="httpEvaluation">평가 요청 JSON 복사</button>
-        <pre class="border p-2"><code id="httpEvaluation" th:text="${httpEvaluation}"></code></pre>
+        <pre class="prism-code"><code id="httpEvaluation" th:text="${httpEvaluation}"></code></pre>
         <p>응답의 <code>reason</code>이 <code>NO_ACTIVE_EXPERIMENT</code>이면 기능 키와 실험 상태, <code>NOT_ELIGIBLE</code>이면 참여 조건, <code>SETTINGS_MISMATCH</code>이면 설정 항목과 자료형을 확인하세요.</p>
         <p>응답의 <code>values</code>로 화면을 표시합니다. <code>decision</code>이 있으면 서버에 보관하고 실제 노출 시 <code>POST /v1/features/exposures</code>에 원래 decision과 발생 시각(<code>timestamp</code>)을 보냅니다.</p>
         <p>목표 행동이 완료되면 <code>POST /v1/features/conversions</code>에 같은 decision, 이벤트 이름(<code th:text="${eventName}"></code>), 전환 UUID(<code>eventId</code>), 발생 시각(<code>timestamp</code>)을 보냅니다. 재시도에는 처음 보낸 본문을 그대로 사용하세요.</p>
     </details>
-    <section class="card p-3 mb-3">
+    <section id="sdk-setup" class="prism-panel prism-panel-body mb-3">
         <h3>1. JVM SDK 의존성과 연결 설정</h3>
         <p>배포 ZIP의 <code>maven/</code> 디렉터리 절대 경로를 빌드 환경 변수 <code>PRISM_MAVEN_DIR</code>에 지정하고,
             서비스의 <code>build.gradle.kts</code>에 다음 설정을 추가하세요. 사내 Maven 저장소에 배포한 경우 해당 저장소 URL을 사용하세요.</p>
-        <pre class="border p-2"><code th:inline="text">repositories {
+        <pre class="prism-code"><code th:inline="text">repositories {
     maven {
         url = uri(providers.environmentVariable("PRISM_MAVEN_DIR").get())
         content { includeGroup("io.github.silbaram.prism") }
@@ -38,25 +44,25 @@ dependencies {
 }</code></pre>
         <details><summary>소스에서 로컬 개발하는 경우</summary>
             <p>Prism 저장소에서 아래 명령을 실행하고 소비 서비스의 저장소에 <code>mavenLocal()</code>을 추가하세요.</p>
-            <pre class="border p-2"><code th:inline="text">./gradlew -PprismVersion=[[${sdkVersion}]] publishSdkToMavenLocal</code></pre>
+            <pre class="prism-code"><code th:inline="text">./gradlew -PprismVersion=[[${sdkVersion}]] publishSdkToMavenLocal</code></pre>
         </details>
         <p>서비스 백엔드의 <code>application.yml</code>에 Prism API 주소와 서버용 키를 환경 변수로 전달합니다. 브라우저와 모바일 앱에서는 서비스 백엔드를 통해 연동하세요.</p>
-        <pre class="border p-2"><code>prism:
+        <pre class="prism-code"><code>prism:
   client:
     url: ${PRISM_API_URL}
     api-key: ${PRISM_CLIENT_API_KEY}
     evaluation-mode: LOCAL</code></pre>
     </section>
-    <section th:if="${qaExample != null}" id="qa-preview" class="card p-3 mb-3">
+    <section th:if="${qaExample != null}" id="qa-preview" class="prism-panel prism-panel-body mb-3">
         <h3>실험 시작 전 QA</h3>
         <p>QA 배정에 등록한 사용자 ID로 검증 환경에서 호출하세요. 서비스가 사용하는 서버 SDK의 <code>PrismClient</code>를 사용합니다.</p>
         <p>QA 경험을 표시한 뒤 노출을 기록하고, 목표 행동이 성공하면 같은 QA 참조로 전환을 기록하세요.</p>
-        <pre class="border p-2"><code th:text="${qaExample}"></code></pre>
+        <pre class="prism-code"><code th:text="${qaExample}"></code></pre>
         <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">실험 시작 전 점검으로 이동</a>
     </section>
-    <section class="card p-3 mb-3">
+    <section id="sdk-examples" class="prism-panel prism-panel-body mb-3">
         <h3>2. 실험과 이벤트 코드</h3>
-        <form method="get" th:action="@{/admin/experiments/{id}/integration(id=${experiment.id})}" class="d-flex gap-2 mb-3">
+        <form method="get" th:action="@{/admin/experiments/{id}/integration(id=${experiment.id})}" class="prism-search mb-3">
             <label for="guideEvent" class="visually-hidden">추적할 이벤트</label>
             <input id="guideEvent" name="eventName" required maxlength="255" class="form-control" list="guideEventOptions" data-event-search
                    th:value="${eventName}" placeholder="추적할 이벤트 이름">
@@ -66,10 +72,10 @@ dependencies {
         <p th:if="${experiment.featureKey != null}">서비스에는 기능 키 <code th:text="${experiment.featureKey}"></code>를 한 번 연결합니다. 같은 기능 키에서 후속 실험을 시작해도 이 키를 사용합니다.</p>
         <p>처음 적용할 때는 목표 이벤트가 선택됩니다. 다른 이벤트를 조회해도 실험의 목표는 바뀌지 않습니다.</p>
         <div th:if="${examples != null}">
-            <div class="d-flex justify-content-between"><h4>Java</h4><button type="button" class="btn btn-outline-secondary" data-copy-code="javaCode">Java 코드 복사</button></div>
-            <pre class="border p-2"><code id="javaCode" th:text="${examples.java}"></code></pre>
-            <div class="d-flex justify-content-between"><h4>Kotlin</h4><button type="button" class="btn btn-outline-secondary" data-copy-code="kotlinCode">Kotlin 코드 복사</button></div>
-            <pre class="border p-2"><code id="kotlinCode" th:text="${examples.kotlin}"></code></pre>
+            <div class="prism-action-group justify-content-between"><h4>Java</h4><button type="button" class="btn btn-outline-secondary" data-copy-code="javaCode">Java 코드 복사</button></div>
+            <pre class="prism-code"><code id="javaCode" th:text="${examples.java}"></code></pre>
+            <div class="prism-action-group justify-content-between"><h4>Kotlin</h4><button type="button" class="btn btn-outline-secondary" data-copy-code="kotlinCode">Kotlin 코드 복사</button></div>
+            <pre class="prism-code"><code id="kotlinCode" th:text="${examples.kotlin}"></code></pre>
             <p id="copyStatus" role="status" aria-live="polite"></p>
         </div>
         <ul th:if="${experiment.featureKey != null}">
@@ -84,11 +90,11 @@ dependencies {
             <li>LOCAL의 <code>true</code>는 메모리 큐 등록 성공입니다. 실제 수집은 배치 전송 후 확인합니다. <code>false</code>는 노출 없음·큐 포화 등을 포함하므로 SDK 로그와 카운터도 확인하세요.</li>
         </ul>
     </section>
-    <section class="card p-3 mb-3">
+    <section id="sdk-verify" class="prism-panel prism-panel-body mb-3">
         <h3>3. 수집과 결과 확인</h3>
         <p>개발 환경에서 실제 기능과 이벤트를 실행한 뒤 실험 상세의 노출 사용자 수와 이벤트별 집계를 확인하세요.
             이름의 대소문자·공백, 같은 사용자 ID, 선행 노출, SDK 전송 로그를 차례로 확인합니다.</p>
-        <div class="d-flex gap-2">
+        <div class="prism-action-group">
             <a class="btn btn-primary" th:href="@{/admin/experiments/{id}/events(id=${experiment.id},eventName=${eventName})}">이 이벤트 수집 확인</a>
             <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/funnel(id=${experiment.id})}">순서형 퍼널</a>
             <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/journeys(id=${experiment.id})}">사용자 여정 보기</a>
@@ -96,10 +102,10 @@ dependencies {
         <p class="mt-3 mb-0">순서형 퍼널은 제한 시간이 끝나지 않은 사용자를 관측 중으로 분리합니다. 카탈로그 등록이나 코드 복사만으로 데이터가 만들어지지는 않습니다.</p>
         <p class="mt-2 mb-0">사용자 여정에서 SDK에 전달한 사용자 ID로 실제 기록을 확인하세요. 구매 전 경로를 보려면 중간 행동·실패·재시도도 같은 사용자 ID로 기록해야 합니다.</p>
     </section>
-    <section id="session-tracking" class="card p-3 mb-3">
+    <section id="session-tracking" class="prism-panel prism-panel-body mb-3">
         <h3>세션 경로 수집</h3>
         <p>페이지를 실제로 보여준 뒤 기존 LOCAL 노출 참조로 페이지뷰를 기록합니다. 방문마다 분석용 UUID를 만들고, 같은 방문에서는 같은 UUID를 사용하세요.</p>
-        <pre class="border p-2"><code>import io.github.silbaram.prism.common.rest.dto.event.PageViewContext
+        <pre class="prism-code"><code>import io.github.silbaram.prism.common.rest.dto.event.PageViewContext
 
 prism.trackPageView(exposure, PageViewContext(
     sessionId = analyticsSessionId,
@@ -116,5 +122,4 @@ prism.trackPageView(exposure, PageViewContext(
     <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
     <script th:src="@{/js/copy-code.js}" defer></script>
 </div>
-</th:block>
 </html>

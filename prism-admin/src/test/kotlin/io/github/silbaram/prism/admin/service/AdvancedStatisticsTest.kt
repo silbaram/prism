@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.MetricOutcomeGroup
 import java.time.LocalDateTime
 import org.junit.jupiter.api.Assertions.*
@@ -37,6 +38,11 @@ class AdvancedStatisticsTest {
         assertTrue(strong.probabilityBetter > 0.999)
         assertTrue(strong.interval.lower > 0)
         assertTrue(strong.expectedLoss < 1e-6)
+        val decrease = bayesianEffect(sample(1000, 100), sample(1000, 900), MetricDirection.DECREASE)!!
+        assertTrue(decrease.probabilityBetter < 0.001)
+        assertTrue(decrease.expectedLoss > 0.79)
+        assertEquals(strong.interval, decrease.interval)
+        assertEquals(strong.meanDifference, decrease.meanDifference)
         assertNotNull(bayesianEffect(sample(30, 0), sample(30, 30)))
         assertNull(bayesianEffect(sample(0, 0), sample(30, 1)))
     }

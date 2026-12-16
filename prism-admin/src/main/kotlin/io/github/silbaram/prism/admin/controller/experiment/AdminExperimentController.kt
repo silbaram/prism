@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.controller.experiment
 
+import io.github.silbaram.prism.core.model.FeatureSettings
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormDto
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormView
 import io.github.silbaram.prism.admin.controller.dto.ExperimentListContext
@@ -16,6 +17,7 @@ import io.github.silbaram.prism.admin.service.AnalysisPlanService
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentAiClient
+import io.github.silbaram.prism.admin.service.LaunchReviewService
 import io.github.silbaram.prism.admin.service.ExperimentPreflightService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.ExperimentService
@@ -57,6 +59,7 @@ class AdminExperimentController(
     private val deployment: AdminDeployment,
     private val approvals: ExperimentApprovalService,
     private val followUps: FollowUpService,
+    private val launches: LaunchReviewService,
     private val preflight: ExperimentPreflightService
 ) {
 
@@ -336,14 +339,17 @@ class AdminExperimentController(
 
     @PostMapping("/{id}/start")
     fun start(@PathVariable id: Long, @RequestParam editVersion: Long, @RequestParam(defaultValue = "false") reviewed: Boolean,
+              @RequestParam launchVersion: String, @RequestParam(defaultValue = "false") schedule: Boolean,
               redirect: RedirectAttributes): String {
         require(reviewed) { "점검 결과와 시작 후 잠기는 항목을 확인하세요." }
         if (deployment.production) {
-            approvals.request(id, editVersion, ApprovalAction.START)
+            val action = if (schedule) ApprovalAction.SCHEDULE else ApprovalAction.START
+            approvals.request(id, editVersion, action, launchVersion = launchVersion)
             return "redirect:/admin/approvals"
         }
-        experimentService.startExperiment(id, editVersion)
-        redirect.addFlashAttribute("experimentNotice", "실험을 시작했습니다. 첫 노출과 목표 이벤트를 확인하세요.")
+        experimentService.startExperiment(id, editVersion, launchVersion, schedule)
+        redirect.addFlashAttribute("experimentNotice", if (schedule) "실험 시작을 예약했습니다."
+            else "실험을 시작했습니다. 첫 노출과 목표 이벤트를 확인하세요.")
         return "redirect:/admin/experiments/$id"
     }
 
@@ -358,15 +364,37 @@ class AdminExperimentController(
     // 7. 실험 상세 페이지
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long, model: Model): String {
-        val experiment = experimentService.getExperimentById(id)
-        val stats = analyticsService.getExperimentStats(experiment.key)
-
+        val experiment = experimentService.getExperimentWithVariants(id)
         model.addAttribute("experiment", experiment)
+        model.addAttribute("changes", experimentService.getChangeHistory(id))
+        val preparing = (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) &&
+            !analyticsService.hasExposures(experiment.key)
+        model.addAttribute("preparing", preparing)
+        if (preparing) {
+            model.addAttribute("launch", launches.inspect(experiment))
+            model.addAttribute("draftSettings", experiment.variants.associate { variant ->
+                variant.name to try {
+                    variant.settingsJson?.let(FeatureSettings::readValues)
+                } catch (_: IllegalArgumentException) {
+                    null // Preflight provides the detailed validation message.
+                }
+            })
+            model.addAttribute("sampleProgress", sampleProgress.get(id))
+            return "experiment/detail"
+        }
+
+        val stats = analyticsService.getExperimentStats(experiment.key)
         model.addAttribute("stats", stats)
-        if (plans.primaryMetric(id) != PrimaryMetric.CONVERSION_RATE)
+        if (experiment.status != ExperimentStatus.ENDED) {
+            model.addAttribute("hasExposure", stats.stats.any { it.impressions > 0 })
+            model.addAttribute("hasConversion", stats.stats.any { it.conversions > 0 })
+            model.addAttribute("openAlert", experiment.guardrailEventNames.isNotEmpty() && overview.hasOpenAlert(id))
+        }
+        val basis = plans.comparisonBasis(experiment)
+        model.addAttribute("comparisonBasis", basis)
+        if (basis.primaryMetric != PrimaryMetric.CONVERSION_RATE)
             model.addAttribute("metricReport", analysis.report(id))
         else model.addAttribute("sampleProgress", sampleProgress.get(id))
-        model.addAttribute("changes", experimentService.getChangeHistory(id))
         if (experiment.status == ExperimentStatus.ENDED) {
             experiment.featureKey?.let {
                 model.addAttribute("releaseFeature", features.definition(it))

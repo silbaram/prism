@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS feature_definitions (
     release_version BIGINT NOT NULL DEFAULT 0
 );
 
--- MySQL 8.0.17+. Identity strings use exact, case-sensitive, NO PAD comparisons.
+-- MySQL 8.0.19+. Identity strings use exact, case-sensitive, NO PAD comparisons.
 -- 1. 실험 테이블
 CREATE TABLE IF NOT EXISTS experiments (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -54,6 +54,17 @@ CREATE TABLE IF NOT EXISTS experiments (
     INDEX idx_experiment_key (experiment_key),
     INDEX idx_status (status),
     INDEX idx_experiment_schedule (status, starts_at, ends_at)
+);
+
+CREATE TABLE IF NOT EXISTS experiment_implementation_checks (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    experiment_id BIGINT NOT NULL UNIQUE,
+    implemented BOOLEAN NOT NULL,
+    fallback_verified BOOLEAN NOT NULL,
+    updated_by VARCHAR(255) NOT NULL,
+    updated_at DATETIME(6) NOT NULL,
+    version BIGINT NOT NULL,
+    CONSTRAINT fk_implementation_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS population_policy (
@@ -324,6 +335,7 @@ CREATE TABLE IF NOT EXISTS analysis_plans (
     baseline_metric VARCHAR(255) NULL,
     sample_design_json TEXT NULL,
     primary_metric VARCHAR(32) NOT NULL DEFAULT 'CONVERSION_RATE',
+    metric_direction VARCHAR(16) NOT NULL DEFAULT 'INCREASE',
     revenue_currency VARCHAR(3) NULL,
     created_at TIMESTAMP(6) NOT NULL,
     CONSTRAINT fk_analysis_plan_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id)

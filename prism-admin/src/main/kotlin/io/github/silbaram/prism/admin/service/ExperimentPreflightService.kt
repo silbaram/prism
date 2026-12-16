@@ -2,6 +2,7 @@ package io.github.silbaram.prism.admin.service
 
 import io.github.silbaram.prism.admin.exception.ExperimentNotFoundException
 import io.github.silbaram.prism.core.model.FeatureSettings
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.AnalysisPlanEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.VariantEntity
@@ -10,8 +11,6 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.Conver
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.FeatureDefinitionRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ImpressionLogRepository
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QaAssignmentRepository
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QaExposureRepository
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
@@ -22,7 +21,8 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 enum class PreflightArea(val label: String) {
-    VARIANTS("변형 설정"), GOAL_EVENT("목표 이벤트 수집 이력"), QA("이 실험의 QA 수집"), SAMPLE_DESIGN("표본 설계")
+    VARIANTS("변형 설정"), GOAL_EVENT("목표 이벤트 수집 이력"), QA("이 실험의 QA 수집"), SAMPLE_DESIGN("표본 설계"),
+    BASELINE("운영값과 대조군"), GUARDRAILS("가드레일 감시와 알림")
 }
 
 enum class PreflightState(val label: String) {
@@ -30,6 +30,11 @@ enum class PreflightState(val label: String) {
 }
 
 enum class PreflightFinding(val state: PreflightState, val message: String) {
+    CONTROL_DIFFERS(PreflightState.REVIEW, "대조군과 현재 기준이 다릅니다. 의도한 비교인지 확인하세요."),
+    COLLECTION_ONLY(PreflightState.REVIEW, "감시가 꺼진 이벤트는 집계만 합니다. 악화 경보와 채택 차단이 적용되지 않습니다."),
+    NOTIFICATION_MISSING(PreflightState.REVIEW, "감시 규칙은 있지만 외부 알림 설정을 확인해야 합니다. Admin에서 경보를 확인하세요."),
+    MONITORING_PAUSED(PreflightState.REVIEW, "자동 점검이 꺼져 있습니다. Admin 스케줄러를 켜야 악화 감시와 알림 전송이 실행됩니다."),
+    MONITORING_READY(PreflightState.VERIFIED, "모든 이벤트에 감시 규칙과 외부 알림이 설정돼 있습니다. 실제 전달 결과는 감시 이력에서 확인하세요."),
     TOO_FEW_VARIANTS(PreflightState.REVIEW, "비중이 0%보다 큰 변형을 두 개 이상 지정하세요."),
     ZERO_TRAFFIC(PreflightState.REVIEW, "실험 참여 비율이 0%입니다. 노출을 시작할 참여 비율을 확인하세요."),
     CODE_VARIANTS(PreflightState.MANUAL, "운영 서비스에서 각 변형이 서로 다른 경험을 제공하는지 확인하세요."),
@@ -39,7 +44,7 @@ enum class PreflightFinding(val state: PreflightState, val message: String) {
     GOAL_UNSEEN(PreflightState.REVIEW, "목표 이벤트의 귀속된 수집 기록이 없습니다. SDK에서 보내는 이름을 확인하세요."),
     GOAL_QA_CONFIRMED(PreflightState.REVIEW, "운영 수집 이력 없음 · QA 전환 확인됨. 실험 시작 후 운영 수집을 확인하세요."),
     GOAL_OLD(PreflightState.REVIEW, "과거 수집 이력이 있습니다. 최근 30일 내 수집된 기록을 확인하지 못했습니다."),
-    GOAL_RECENT(PreflightState.VERIFIED, "최근 30일 내 이 목표 이벤트의 수집 이력이 있습니다."),
+    GOAL_RECENT(PreflightState.VERIFIED, "최근 30일 내 이 목표 이벤트의 수집 이력이 있습니다. 다른 실험도 포함하므로 이번 연동은 QA에서 확인하세요."),
     QA_NO_ASSIGNMENT(PreflightState.MANUAL, "실험 대상 변형에 만료되지 않은 QA 배정을 등록하세요."),
     QA_INCOMPLETE(PreflightState.REVIEW, "변형별 진단에서 QA를 완료하는 데 필요한 단계를 확인하세요."),
     QA_COMPLETE(PreflightState.VERIFIED, "현재 QA 배정으로 모든 실험 대상 변형의 노출·목표 전환을 확인했습니다."),
@@ -76,7 +81,9 @@ data class PreflightQaCoverage(val variants: List<PreflightQaVariant>) {
 data class PreflightCheck(val area: PreflightArea, val finding: PreflightFinding, val evidence: String? = null,
                           val qaCoverage: PreflightQaCoverage? = null)
 
-data class ExperimentPreflight(val experiment: ExperimentEntity, val checkedAt: LocalDateTime, val checks: List<PreflightCheck>) {
+data class ExperimentPreflight(val experiment: ExperimentEntity, val checkedAt: LocalDateTime, val checks: List<PreflightCheck>,
+                               val launch: LaunchReview) {
+    val futureStart get() = experiment.startsAt?.isAfter(checkedAt) == true
     val verifiedCount: Int get() = checks.count { it.finding.state == PreflightState.VERIFIED }
     val reviewCount: Int get() = checks.count { it.finding.state == PreflightState.REVIEW }
     val manualCount: Int get() = checks.size - verifiedCount - reviewCount
@@ -90,9 +97,9 @@ class ExperimentPreflightService(
     private val features: FeatureDefinitionRepository,
     private val impressions: ImpressionLogRepository,
     private val conversions: ConversionLogRepository,
-    private val qaAssignments: QaAssignmentRepository,
-    private val qaExposures: QaExposureRepository,
-    private val plans: AnalysisPlanRepository
+    private val qaCoverage: QaCoverageService,
+    private val plans: AnalysisPlanRepository,
+    private val launches: LaunchReviewService
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun inspect(experimentId: Long, now: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC)): ExperimentPreflight {
@@ -103,12 +110,28 @@ class ExperimentPreflightService(
         val variants = experiment.variants.filter { it.weight > 0 }
         val goal = experiment.goalEventName
         val since = now.minusDays(LOOKBACK_DAYS)
-        val qa = checkQa(experimentId, variants.map { it.name }, goal, since, now)
+        val qa = checkQa(experimentId, variants.map { it.name }, goal, now)
         val qaGoalConfirmed = qa.qaCoverage?.converted?.let { it > 0 } == true
-        return ExperimentPreflight(experiment, now, listOf(
-            checkVariants(experiment, variants), checkGoal(goal, since, now, qaGoalConfirmed), qa,
-            checkSample(experiment, experimentId, variants.size)
-        ))
+        val plan = plans.findById(experimentId).orElse(null)
+        val launch = launches.inspect(experiment, plan)
+        val checks = buildList {
+            add(checkVariants(experiment, variants))
+            if (launch.differences.isNotEmpty())
+                add(PreflightCheck(PreflightArea.BASELINE, PreflightFinding.CONTROL_DIFFERS, launch.summary))
+            add(checkGoal(goal, since, now, qaGoalConfirmed))
+            add(qa)
+            add(checkSample(experiment, plan, variants.size))
+            if (launch.monitoring.isNotEmpty()) {
+                val finding = when {
+                    launch.enabledCount < launch.monitoring.size -> PreflightFinding.COLLECTION_ONLY
+                    !launch.scheduling -> PreflightFinding.MONITORING_PAUSED
+                    launch.monitoring.any { !it.notificationConfigured } -> PreflightFinding.NOTIFICATION_MISSING
+                    else -> PreflightFinding.MONITORING_READY
+                }
+                add(PreflightCheck(PreflightArea.GUARDRAILS, finding, launch.monitoringSummary))
+            }
+        }
+        return ExperimentPreflight(experiment, now, checks, launch)
     }
 
     private fun checkVariants(experiment: ExperimentEntity, variants: List<VariantEntity>): PreflightCheck {
@@ -145,36 +168,18 @@ class ExperimentPreflightService(
         return PreflightCheck(area, finding, "$goal · 마지막 수집 ${UTC_MINUTES.format(last)}")
     }
 
-    private fun checkQa(id: Long, variants: List<String>, goal: String, since: LocalDateTime, now: LocalDateTime): PreflightCheck {
-        val area = PreflightArea.QA
-        if (variants.isEmpty()) return PreflightCheck(area, PreflightFinding.QA_NO_ASSIGNMENT)
-
-        val assignments = qaAssignments.countActiveByVariant(id, now, variants).associate { it.variant to it.total }
-        val evidence = if (assignments.isEmpty()) emptyMap() else {
-            qaExposures.findCurrentEvidence(id, goal, since, now).associateBy { it.variant }
-        }
-        val rows = variants.map { name ->
-            val count = assignments[name] ?: 0L
-            val observation = evidence[name]
-            val stage = when {
-                count == 0L -> PreflightQaStage.ASSIGNMENT_NEEDED
-                observation?.lastExposureAt == null -> PreflightQaStage.EXPOSURE_PENDING
-                observation.lastConversionAt == null -> PreflightQaStage.CONVERSION_PENDING
-                observation.lastConversionFromRecentExposureAt == null -> PreflightQaStage.RECENT_EXPOSURE_CONVERSION_PENDING
-                else -> PreflightQaStage.COMPLETE
-            }
-            PreflightQaVariant(name, count, observation?.lastExposureAt, observation?.lastConversionAt, stage)
-        }
+    private fun checkQa(id: Long, variants: List<String>, goal: String, now: LocalDateTime): PreflightCheck {
+        if (variants.isEmpty()) return PreflightCheck(PreflightArea.QA, PreflightFinding.QA_NO_ASSIGNMENT)
+        val coverage = qaCoverage.inspect(id, variants, goal, now)
         val finding = when {
-            assignments.isEmpty() -> PreflightFinding.QA_NO_ASSIGNMENT
-            rows.all { it.stage == PreflightQaStage.COMPLETE } -> PreflightFinding.QA_COMPLETE
+            coverage.variants.none { it.assignmentCount > 0 } -> PreflightFinding.QA_NO_ASSIGNMENT
+            coverage.completed == coverage.total -> PreflightFinding.QA_COMPLETE
             else -> PreflightFinding.QA_INCOMPLETE
         }
-        return PreflightCheck(area, finding, qaCoverage = PreflightQaCoverage(rows))
+        return PreflightCheck(PreflightArea.QA, finding, qaCoverage = coverage)
     }
 
-    private fun checkSample(experiment: ExperimentEntity, id: Long, variantCount: Int): PreflightCheck {
-        val plan = plans.findById(id).orElse(null)
+    private fun checkSample(experiment: ExperimentEntity, plan: AnalysisPlanEntity?, variantCount: Int): PreflightCheck {
         val finding = when {
             !plan?.sampleDesignJson.isNullOrBlank() -> PreflightFinding.SAMPLE_FIXED
             plan != null -> PreflightFinding.SAMPLE_FIXED_WITHOUT_DESIGN

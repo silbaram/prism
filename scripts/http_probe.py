@@ -6,7 +6,12 @@ import random
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
+
+
+class AssignmentBusy(Exception):
+    """A documented Prism refusal before any assignment was acknowledged."""
 
 
 def visitors(scheduled, revisit_percent, stage):
@@ -22,7 +27,7 @@ def visitors(scheduled, revisit_percent, stage):
             unique += 1
 
 
-def run(api_port, key, stage, rate, seconds, revisit_percent=0):
+def run(api_port, key, stage, rate, seconds, revisit_percent=0, workers=32):
     prefix = f"peak-{stage}-{rate}-"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -30,12 +35,24 @@ def run(api_port, key, stage, rate, seconds, revisit_percent=0):
         request = urllib.request.Request(f"http://127.0.0.1:{api_port}" + path, json.dumps(payload).encode(),
                                          {"Content-Type": "application/json"})
         request.add_unredirected_header("X-Prism-Api-Key", key)
-        with client.open(request, timeout=8) as response:
+        try:
+            response = client.open(request, timeout=8)
+        except urllib.error.HTTPError as error:
+            with error:
+                if path == "/v1/assign" and error.code == 503 and error.headers.get("Retry-After") == "1":
+                    try:
+                        body = json.load(error)
+                    except (ValueError, UnicodeError):
+                        body = None
+                    if isinstance(body, dict) and body.get("code") == "ASSIGNMENT_BUSY":
+                        raise AssignmentBusy() from error
+            raise
+        with response:
             result = json.load(response)
             assert response.status == 200 and result["resultCode"] == "0000"
             return result
 
-    slots = threading.BoundedSemaphore(32)
+    slots = threading.BoundedSemaphore(workers)
     scheduled = rate * seconds
 
     def visit(i, user, due):
@@ -58,7 +75,7 @@ def run(api_port, key, stage, rate, seconds, revisit_percent=0):
     futures = []
     dropped_by_second = Counter()
     start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=32) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for i, user in enumerate(visitors(scheduled, revisit_percent, stage)):
             due = start + i / rate
             time.sleep(max(0, due - time.monotonic()))

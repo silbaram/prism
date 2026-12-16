@@ -20,6 +20,9 @@ class ExperimentOverviewService(
 ) {
     private val mapper = jacksonObjectMapper()
 
+    @Transactional(readOnly = true)
+    fun hasOpenAlert(id: Long) = id in alerts.openExperimentIds(listOf(id))
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun forPage(experiments: List<ExperimentEntity>): Map<Long, ExperimentOverview> {
         if (experiments.isEmpty()) return emptyMap()

@@ -25,7 +25,7 @@ tasks.register<Test>("kafkaTest") {
 
 // Opt-in: uses disposable databases on the MySQL instance supplied by the caller.
 tasks.register<Test>("mysqlTest") {
-    description = "Validates fresh schema and migrations against a real MySQL 8.0.17+ server"
+    description = "Validates schema and event integrity against a real MySQL 8.0.19+ server"
     group = "verification"
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath

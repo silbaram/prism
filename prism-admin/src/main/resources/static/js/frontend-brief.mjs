@@ -3,6 +3,9 @@ import {
     readExperiment, sameExperiment, undoSuggestion
 } from './frontend-brief-model.mjs';
 
+import {setupAiReview} from './frontend-brief-ai-review.mjs';
+import {matchingSettings, reviewDraft, setupComparison} from './frontend-brief-review.mjs';
+
 const panel = globalThis.document?.getElementById('frontend-brief');
 if (panel) setupBrief(panel);
 
@@ -11,10 +14,14 @@ export function setupBrief(panel, browser = window) {
     const {version, csrf, versionUrl, owner, stage} = panel.dataset;
     const target = get('target'), intent = get('intent'), framework = get('framework');
     const hypothesis = get('hypothesis'), suggest = get('suggest'), notice = get('suggestion-status');
+    const ack = get('ack');
+    ack.checked = false;
+    const checklistDraft = browser.document?.getElementById('implementation-draft');
+    browser.document?.getElementById('implementation-open')?.addEventListener('click', () => { panel.open = true; });
     const preview = get('preview'), status = get('status'), next = get('next');
     const conflict = get('conflict'), original = get('original'), draftStatus = get('draft-status');
     const rows = [...panel.querySelectorAll('[data-variant]')].map(node => ({
-        name: node.dataset.variant,
+        name: node.dataset.variant, weight: node.dataset.weight,
         settings: node.querySelector('code')?.textContent,
         input: node.querySelector('textarea'),
         state: node.querySelector('.prism-brief-state'),
@@ -29,6 +36,9 @@ export function setupBrief(panel, browser = window) {
     } catch {
         status.textContent = '기능 키의 기본값과 변형별 설정을 확인할 수 없습니다. 실험 설정을 확인한 뒤 가이드를 다시 여세요.';
         get('fields').disabled = true;
+        get('quality').hidden = true;
+        if (get('ai-review')) get('ai-review').hidden = true;
+        if (checklistDraft) checklistDraft.textContent = '설정 오류 · 실험 설정을 수정하세요.';
         next.hidden = true;
         return;
     }
@@ -36,10 +46,13 @@ export function setupBrief(panel, browser = window) {
     // The guide's eventName query changes independently of the experiment.
     const key = 'prism.brief:' + JSON.stringify([owner, stage, browser.location.pathname]);
     let draft = newDraft(experiment, version);
+    const groups = matchingSettings(experiment);
+    const compare = setupComparison(get, experiment, rows.map(row => row.weight), () => draft);
     let previous = null;
     let stale = false, invalidDraft = false;
     let revision = 0, contextRevision = 0;
     let suggesting = false, checking = false;
+    const aiReview = setupAiReview({get, experiment, rows, getDraft: () => draft, request, focusField, document: browser.document});
 
     function warnBeforeLeave(event) {
         event.preventDefault();
@@ -93,6 +106,7 @@ export function setupBrief(panel, browser = window) {
     }
 
     function showConflict() {
+        aiReview?.invalidate();
         const source = previous || draft;
         const describe = data => data.key + ' · 목표 ' + (data.goal || '없음') + ' · 변형 ' + data.items.map(item => item.name).join(', ') +
             ' · 기능 키 ' + (data.feature || '없음') + ' · 버전 ' + data.version;
@@ -115,6 +129,7 @@ export function setupBrief(panel, browser = window) {
 
     function updateButtons() {
         const blocked = stale || !!previous;
+        aiReview?.refresh(blocked);
         get('copy').disabled = get('save').disabled = blocked || !preview.value || checking;
         get('clear').disabled = stale || (!invalidDraft && !previous && !hasInput(draft));
         if (hypothesis) hypothesis.disabled = blocked || !!draft.intent.trim();
@@ -122,16 +137,51 @@ export function setupBrief(panel, browser = window) {
             (!experiment.featureKey && !draft.intent.trim());
     }
 
+    function renderReview(blocked, complete) {
+        const findings = blocked ? [] : reviewDraft(draft, groups, experiment.featureKey);
+        const recommendations = findings.filter(finding => !finding.conflict).length;
+        const conflict = findings.length > recommendations;
+        const pending = conflict && !ack.checked;
+        const list = get('findings');
+        get('quality').hidden = blocked;
+        get('ack-label').hidden = !conflict;
+        const result = pending ? '충돌 확인 필요' : recommendations ? '검토 권장 ' + recommendations + '건' :
+            !complete ? '필수 항목 작성 중' : conflict ? '충돌 확인 완료' : '기본 검사 통과';
+        get('quality-count').textContent = result;
+        list.replaceChildren();
+        let firstWarning;
+        for (const finding of findings) {
+            const item = browser.document.createElement('li');
+            item.dataset.conflict = !!finding.conflict && pending;
+            const button = browser.document.createElement('button');
+            if (!finding.conflict) firstWarning ??= button;
+            button.type = 'button';
+            button.textContent = finding.text;
+            button.addEventListener('click', () => focusField(
+                typeof finding.field === 'number' ? rows[finding.field].input : get(finding.field)));
+            item.append(button);
+            list.append(item);
+        }
+        if (checklistDraft) {
+            const definition = complete ? '화면 정의 완료' : '화면 정의 미완료';
+            checklistDraft.textContent = blocked ? '실험 변경 확인 필요' : definition + ' · ' + result;
+        }
+        return {pending, firstWarning, recommendations};
+    }
+
     function render(changedRow) {
-        const {required, count, missing, ready} = briefProgress(experiment, draft);
+        const {required, count, missing, ready: complete} = briefProgress(experiment, draft);
         const blocked = stale || !!previous;
+        const {pending, firstWarning, recommendations} = renderReview(blocked, complete);
+        const ready = complete && !pending;
+        compare();
         get('screen').textContent = draft.target.trim() || '미입력';
         get('meter').max = rows.length;
         get('meter').value = blocked ? 0 : count;
         const label = blocked ? '실험 설정 확인 필요' :
             count + '/' + rows.length + (required ? '개 작성' : '개 설정') + (ready ? ' · 준비 완료' : '');
         if (get('progress').textContent !== label) get('progress').textContent = label;
-        next.hidden = !blocked && ready;
+        next.hidden = !blocked && ready && !firstWarning;
         let destination;
         if (blocked) {
             next.textContent = '변경 내용 보기';
@@ -143,6 +193,12 @@ export function setupBrief(panel, browser = window) {
             const item = draft.items[missing];
             next.textContent = item.name + (item.review ? ' 문구 확인하기' : ' 화면 입력하기');
             destination = rows[missing].input;
+        } else if (pending) {
+            next.textContent = '설정 충돌 확인하기';
+            destination = ack;
+        } else if (firstWarning) {
+            next.textContent = '검토 권장 ' + recommendations + '건';
+            destination = firstWarning;
         }
         next.onclick = destination ? () => focusField(destination) : null;
         rows.forEach((row, i) => {
@@ -163,13 +219,21 @@ export function setupBrief(panel, browser = window) {
         updateButtons();
     }
 
-    function changed(changedRow) {
+    ack.addEventListener('change', () => {
+        revision++;
+        status.textContent = '';
+        render();
+    });
+
+    function changed({row, reviewInputChanged = true} = {}) {
         if (stale || previous) return;
+        if (reviewInputChanged) aiReview?.invalidate();
+        ack.checked = false;
         invalidDraft = false;
         revision++;
         status.textContent = '';
         storeDraft();
-        render(changedRow);
+        render(row);
     }
 
     function fillFields() {
@@ -198,7 +262,7 @@ export function setupBrief(panel, browser = window) {
     intent.addEventListener('input', onContextChange);
     framework.addEventListener('input', () => {
         draft.framework = framework.value;
-        changed();
+        changed({reviewInputChanged: false});
     });
     hypothesis?.addEventListener('click', () => {
         intent.value = hypothesis.dataset.text;
@@ -210,17 +274,17 @@ export function setupBrief(panel, browser = window) {
             const item = draft.items[i];
             item.text = row.input.value;
             if (!item.text.trim()) item.ai = item.review = false;
-            changed(row);
+            changed({row});
         });
         row.review.querySelector('button').addEventListener('click', () => {
             draft.items[i].review = false;
-            changed(row);
+            changed({row, reviewInputChanged: false});
             row.input.focus();
         });
         row.history.querySelector('button').addEventListener('click', () => {
             undoSuggestion(draft.items[i]);
             row.input.value = draft.items[i].text;
-            changed(row);
+            changed({row});
             row.input.focus();
         });
         row.proposal?.querySelector('button').addEventListener('click', () => {
@@ -228,7 +292,7 @@ export function setupBrief(panel, browser = window) {
             row.input.value = draft.items[i].text;
             row.proposal.hidden = true;
             if (rows.every(r => r.proposal.hidden)) notice.textContent = '모든 제안을 반영했습니다. 문구를 검토하고 수정하세요.';
-            changed(row);
+            changed({row});
             row.input.focus();
         });
     });

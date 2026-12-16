@@ -87,6 +87,8 @@ def verify(directory, stack, options, report, started):
 
     def read_metric(name):
         status, body = http(api + "/actuator/metrics/" + name, headers={"X-Prism-Api-Key": key})
+        if status == 404 and name.startswith("http.server.requests?"):
+            return None
         assert status == 200, (name, status)
         return json.loads(body)
 
@@ -147,10 +149,13 @@ def verify(directory, stack, options, report, started):
         if options.with_segments:
             plan["segments"] = "device=mobile,desktop\nchannel=search,direct"
         assert submit(detail + "/analysis/plan", detail + "/analysis", plan)[0] == 200
-        report["sdk_segments"] = options.with_segments
+        report["mixed_background"] = options.mixed_background
+        report["plan_segments"] = options.with_segments
+        report["sdk_segments"] = options.with_segments and options.mixed_background in ("both", "sdk")
     preflight = http(admin + detail + "/preflight", client=session)[1]
     version = re.search(r'name="editVersion"[^>]*value="(\d+)"', preflight).group(1)
-    assert submit(detail + "/start", detail + "/preflight", dict(reviewed="true", editVersion=version))[0] == 200
+    launch = re.search(r'name="launchVersion"[^>]*value="([a-f0-9]+)"', preflight).group(1)
+    assert submit(detail + "/start", detail + "/preflight", dict(reviewed="true", editVersion=version, launchVersion=launch))[0] == 200
     assert sql("SELECT status FROM experiments WHERE experiment_key='release-check'").strip() == "ACTIVE"
 
     def event(path, payload):
@@ -164,9 +169,11 @@ def verify(directory, stack, options, report, started):
     def measure_http(name, warmup):
         from release_measurements import http_probe, peak_traffic
         report["http_generator"] = "ssh" if options.load_host else "local_process"
+        report["http_workers"] = options.http_workers
         report["http_revisit_percent"] = options.revisit_percent
         stages = peak_traffic(event, sql, options.rates, options.seconds, warmup=warmup,
-                              probe=http_probe(api_port, key, options.load_host, options.revisit_percent), metric=metric)
+                              probe=http_probe(api_port, key, options.load_host, options.revisit_percent,
+                                               options.http_workers), metric=metric)
         report[name] = stages
         report["all_scheduled_verified"] = all(
             stage["direct_db_matches"] and stage["scheduled"] == stage["completed"] for stage in stages)
@@ -174,7 +181,10 @@ def verify(directory, stack, options, report, started):
             scheduled = sum(r["scheduled"] for r in stages)
             completed = sum(r["completed"] for r in stages)
             dropped = sum(r["dropped"] for r in stages)
-            print(f"HTTP target not verified: {completed}/{scheduled} completed, {dropped} unsent. Check stage results.",
+            refused = sum(r["overload_rejections"] for r in stages)
+            other_errors = scheduled - completed - dropped - refused
+            print(f"HTTP target not verified: {completed}/{scheduled} completed, {dropped} unsent, "
+                  f"{refused} assignment refusals, {other_errors} other errors. Check stage results.",
                   file=sys.stderr, flush=True)
         if options.measure != "mixed":
             check_http(stages)
@@ -184,33 +194,42 @@ def verify(directory, stack, options, report, started):
         assert all(not r["errors"] for r in stages), "HTTP request errors recorded"
 
     if options.measure == "mixed":
-        from release_measurements import local_peak, measure_analysis, prepare_sdk
-        lib = prepare_sdk(directory)
-        # Start on the same installation only after SDK ingestion and scheduler work are both real.
-        seconds = len(options.rates) * options.seconds + 20
-        ready = threading.Event()
+        from release_measurements import local_peak, measure_analysis, prepare_sdk, verify_mixed_observations
+        # Keep the analysis plan fixed even when removing one or both sources of background work.
+        sdk = analysis = None
         with ThreadPoolExecutor(max_workers=2) as pool:
-            sdk = pool.submit(local_peak, lib, api, key, sql, options.sdk_rate, seconds, True, options.with_segments)
-            wait_for(lambda: sdk.done() or sql("SELECT 1 FROM log_impression WHERE user_id LIKE 'sdk-durable-%' LIMIT 1").strip(), "SDK delivery", 30)
-            if sdk.done():
-                sdk.result()
-                raise RuntimeError("SDK traffic ended before the HTTP probe")
-            analysis = pool.submit(measure_analysis, sql, ready=ready)
-            wait_for(lambda: ready.is_set() or analysis.done(), "matured observations", 30)
-            if analysis.done():
-                analysis.result()
-                raise RuntimeError("No overlapping analysis work")
+            if options.mixed_background in ("both", "sdk"):
+                lib = prepare_sdk(directory)
+                seconds = len(options.rates) * options.seconds + 20
+                sdk = pool.submit(local_peak, lib, api, key, sql, options.sdk_rate, seconds, True, options.with_segments)
+                wait_for(lambda: sdk.done() or sql("SELECT 1 FROM log_impression WHERE user_id LIKE 'sdk-durable-%' LIMIT 1").strip(),
+                         "SDK delivery", 30)
+                if sdk.done():
+                    sdk.result()
+                    raise RuntimeError("SDK traffic ended before the HTTP probe")
+            if options.mixed_background in ("both", "analysis"):
+                ready = threading.Event()
+                analysis = pool.submit(measure_analysis, sql, ready=ready)
+                wait_for(lambda: ready.is_set() or analysis.done(), "matured observations", 30)
+                if analysis.done():
+                    analysis.result()
+                    raise RuntimeError("No overlapping analysis work")
             measure_http("http", warmup=0)
-            report["analysis"] = analysis.result()
-            local = report["persistent_peak"] = sdk.result()
-        # Keep simultaneous SDK and analysis diagnostics even when HTTP requests fail.
+            if analysis is not None:
+                report["analysis"] = analysis.result()
+            if sdk is not None:
+                report["persistent_peak"] = sdk.result()
+        # Keep simultaneous diagnostics even when HTTP requests fail.
         check_http(report["http"])
-        assert local["db_matches_admitted"] and local["assigned"] == local["attempted"]
-        assert local["purchases"] == (local["attempted"] + 4) // 5
-        assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"]
-        assert not any(local[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
-        from release_measurements import verify_mixed_observations
-        report["enrollment"] = verify_mixed_observations(sql, report["http"], local["assigned"], options.with_segments)
+        sdk_users = 0
+        if sdk is not None:
+            local = report["persistent_peak"]
+            assert local["db_matches_admitted"] and local["assigned"] == local["attempted"]
+            assert local["purchases"] == (local["attempted"] + 4) // 5
+            assert local["accepted"] + local["duplicate_acks"] == local["assigned"] + local["purchases"]
+            assert not any(local[k] for k in ("terminal_rejected", "queue_rejected", "pending_after_drain"))
+            sdk_users = local["assigned"]
+        report["enrollment"] = verify_mixed_observations(sql, report["http"], sdk_users, report["sdk_segments"])
         return
     if options.measure == "http":
         measure_http("http", warmup=0)
@@ -243,7 +262,7 @@ def verify(directory, stack, options, report, started):
         exposures = list(visits.values()).count(variant)
         metrics = [exposures, exposures, "1.00", "100.00%"] if variant == "A" else [0, 0, "0.00", "0.00%"]
         cells = [variant, exposures, *metrics]
-        row = r"\s*".join(f"<td>{re.escape(str(cell))}</td>" for cell in cells)
+        row = r"\s*".join(rf"<td(?:\s+[^>]*)?>{re.escape(str(cell))}</td>" for cell in cells)
         assert re.search(row, html), f"Restored metrics differ for variant {variant}"
 
     # Restore the logical backup into a second, empty schema and verify the original attribution.
@@ -407,8 +426,13 @@ if __name__ == "__main__":
                         help="Run all operational drills or repeat one independently")
     parser.add_argument("--timings", action="store_true",
                         help="Collect API connection and MySQL statement timers before and after each HTTP stage")
+    parser.add_argument("--require-all-scheduled", action="store_true",
+                        help="Fail after saving the report if any scheduled HTTP visits were not sent")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
+    parser.add_argument("--http-workers", type=int, default=32, help="Concurrent HTTP visits per load generator (1–128)")
     parser.add_argument("--load-host", help="Trusted SSH alias for the HTTP generator (requires Python 3.11+)")
+    parser.add_argument("--mixed-background", choices=("both", "sdk", "analysis", "none"),
+                        help="Concurrent work during mixed HTTP stages, keeping the same plan (default: both)")
     parser.add_argument("--sdk-rate", type=int, default=120, help="Concurrent disk-backed LOCAL users per second in mixed mode")
     parser.add_argument("--revisit-percent", type=int, default=0, help="Fraction of HTTP visits returning within each stage (0–99 percent)")
     parser.add_argument("--with-segments", action="store_true", help="Attach and verify device and channel on mixed SDK traffic")
@@ -435,12 +459,19 @@ if __name__ == "__main__":
     if options.load_host is not None and (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", options.load_host)
                                           or options.measure not in ("http", "mixed", "peak", "all")):
         parser.error("--load-host requires a trusted SSH alias and --measure http, mixed, peak, or all")
+    if options.mixed_background and options.measure != "mixed":
+        parser.error("--mixed-background requires --measure mixed")
+    options.mixed_background = options.mixed_background or "both"
     if options.with_segments and options.measure != "mixed":
         parser.error("--with-segments requires --measure mixed")
     if not 0 <= options.revisit_percent <= 99 or (options.revisit_percent and options.measure not in ("http", "mixed", "peak", "all")):
         parser.error("--revisit-percent requires HTTP traffic and a percentage from 0 through 99")
+    if options.require_all_scheduled and options.measure not in ("http", "mixed", "peak", "all"):
+        parser.error("--require-all-scheduled requires --measure http, mixed, peak, or all")
     if options.timings and options.measure not in ("http", "mixed", "peak", "all"):
         parser.error("--timings requires --measure http, mixed, peak, or all")
+    if not 1 <= options.http_workers <= 128:
+        parser.error("--http-workers must be between 1 and 128")
     if min(options.rates) <= 0 or options.seconds <= 0 or options.sdk_rate <= 0:
         parser.error("rates must be positive integers and seconds must be positive")
     archive = options.archive.resolve(strict=True)
@@ -462,6 +493,8 @@ if __name__ == "__main__":
             if options.report:
                 options.report.write_text(json.dumps(report, indent=2) + "\n")
     if report.get("all_scheduled_verified") is False:
+        if options.require_all_scheduled:
+            raise SystemExit("HTTP target failed: not all scheduled requests were sent.")
         print("Measurement completed with unsent HTTP requests.")
     else:
         print("Selected release checks completed")

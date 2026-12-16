@@ -17,7 +17,7 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 
 ```bash
 python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.zip \
-  --measure mixed --timings --rates 75 75 150 150 --seconds 15 --sdk-rate 120 --revisit-percent 30 --with-segments \
+  --measure mixed --timings --require-all-scheduled --rates 75 75 150 150 --seconds 15 --sdk-rate 120 --revisit-percent 30 --with-segments \
   --report build/mixed.json
 ```
 
@@ -28,6 +28,21 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 - `http`에는 구간별 완료와 미발송, `persistent_peak`에는 SDK 거절과 대기, `analysis`에는 기존 관측 확정 시간과 오차, `enrollment`에는 새 사용자 등록과 마지막 노출 시각 차이가 기록됩니다. 같은 DB에서 동시에 측정하므로 HTTP와 SDK의 `mysql_delta`에는 서로의 작업도 들어갑니다. 두 값을 합산하지 마세요.
 - 기본 HTTP 발생기는 로컬의 별도 Python 프로세스입니다. 배정과 구매를 처리하는 작업자 한도는 32개입니다. `--load-host prism-load`를 명시하면 신뢰하는 전용 SSH 호스트에서 실행합니다. 미리 등록한 호스트 키, 비대화형 SSH 로그인, 루프백 포트 전달 권한, Python 3.11 이상이 필요합니다. API와 같은 번호의 포트가 원격 호스트에서 사용 가능해야 합니다.
 - 원격 실행은 테스트용 API만 SSH로 전달합니다. 원격에서 이 저장소의 `scripts/http_probe.py`를 실행하고 일회용 SDK 키를 표준 입력으로 전송하므로 직접 관리하는 호스트만 지정하세요. DB와 Admin의 접속 정보는 제공하지 않습니다. 측정에는 SSH 터널의 전송 시간도 포함됩니다. 운영 서비스의 직접 연결 지연과 구분하세요.
+
+### 분석 계획을 유지하고 부하 원인 분리하기
+
+위 명령에 `--mixed-background`를 추가하면 실험의 전환율 계획과 HTTP 발송 일정을 유지한 채 함께 실행할 작업을 선택할 수 있습니다. 각 조건은 새 설치에서 실행하고 `--report` 경로를 구분하세요. 기존 `--measure http`는 분석 계획을 등록하지 않습니다.
+
+| `--mixed-background` | LOCAL SDK 수집 | 기존 관측 1만 건 확정 |
+| --- | --- | --- |
+| `none` | 끔 | 끔 |
+| `sdk` | 켬 | 끔 |
+| `analysis` | 끔 | 켬 |
+| `both` (기본값) | 켬 | 켬 |
+
+- `--with-segments`를 유지하면 네 조건 모두 같은 분석 속성을 등록합니다. 보고서의 `mixed_background`, `plan_segments`, `sdk_segments`에서 실행 조건을 확인할 수 있습니다.
+- 모든 조건에서 HTTP 재방문자의 첫 노출과 구매가 올바르게 연결됐는지 검사합니다. SDK를 끄면 `enrollment.sdk_tail_ms`는 `null`이고 SDK 사용자가 섞이면 검증에 실패합니다.
+- `first_second_purchases`와 `first_second_purchase_p95_ms`는 각 구간의 첫 1초에 방문이 예정된 사용자의 성공한 구매 건수와 구매 요청 지연입니다. 구매가 없으면 지연은 `null`입니다. 구매 지연에는 앞선 배정 시간이 포함되지 않습니다.
 
 ## 첫 요청과 집계 속도 비교
 
@@ -41,10 +56,23 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 ```
 
 - `http`는 API와 Admin 준비 및 실험 시작 직후 첫 배정부터 측정합니다. `peak`는 DB 재기동과 복원 확인, 준비 요청 40건을 거친 뒤 측정합니다. 같은 초당 요청 수를 반복해도 구간마다 사용자 ID가 구분됩니다. 각 구간의 DB 귀속을 대조합니다.
-- 보고서의 `completed`는 검증 절차의 종료 여부입니다. HTTP 목표 달성은 `all_scheduled_verified`로 판단하세요. 이 값은 모든 구간에서 예정한 요청을 전부 처리했고 DB 귀속이 일치할 때만 참입니다. 발생기의 미발송은 경고와 함께 기록합니다. 발송 후 요청 오류 또는 귀속 불일치가 있으면 검증이 실패합니다.
-- `first_second_p95_ms`는 시작 후 첫 1초에 예약한 배정의 p95입니다. `dispatch_p95_ms`는 예정 시각부터 작업 시작까지, `request_p95_ms`는 작업 시작부터 배정 응답까지, `purchase_p95_ms`는 구매를 보낸 요청의 후속 처리 시간입니다. 각 분위수는 따로 계산하므로 더해서 전체 p95를 구할 수 없습니다.
-- `dropped_by_second`는 0부터 시작하는 구간 내 초별 미발송 수입니다. 동시 작업 32개가 모두 사용 중이면 해당 요청은 발송되지 않습니다. 미발송과 전송 실패는 p95에 포함되지 않으므로 `completed`, `dropped`, `errors`를 함께 확인하세요. `mysql_delta`는 테스트 중 MySQL 전체의 조회·삽입·커밋 횟수, 버퍼 풀 디스크 읽기, 로그 대기 횟수와 행 잠금 대기 밀리초 차이입니다. Admin의 백그라운드 작업도 포함됩니다.
+- 보고서의 `completed`는 검증 절차의 종료 여부입니다. HTTP 목표 달성은 `all_scheduled_verified`로 판단하세요. 이 값은 모든 구간에서 예정한 요청을 전부 처리했고 DB 귀속이 일치할 때만 참입니다. 발생기의 미발송은 경고와 함께 기록합니다. `--require-all-scheduled`를 지정하면 미발송이 한 건이라도 있을 때 DB 대조와 보고서 저장을 마친 뒤 실패 코드로 종료합니다. GitHub Actions에서 수동으로 실행하는 혼합 부하 검증도 이 기준을 사용합니다. 발송 후 요청 오류 또는 귀속 불일치가 있으면 검증이 실패합니다.
+- `host_cpu_steal_percent`는 검증 명령을 실행하는 Linux 호스트의 `/proc/stat`에서 구간별로 집계한 가상 CPU의 실행 대기 비율입니다. 값이 높으면 하이퍼바이저가 해당 시간 동안 가상 CPU를 실행시킬 수 없었습니다. 값을 읽을 수 없으면 `null`입니다. SSH 부하 호스트의 CPU 상태나 컨테이너 자체의 CPU 할당량 대기는 포함하지 않습니다.
+- 각 구간의 첫 1초에 예약한 방문 중 성공한 수는 `first_second_completed`입니다. 같은 방문에서 발송 예정 시각부터 배정 응답까지의 p95는 `first_second_p95_ms`, 실제 작업 시작부터 배정 응답까지의 p95는 `first_second_request_p95_ms`입니다. 첫 구간의 값을 서버 시작 직후 성능 비교에 사용하세요. 처리하지 못한 방문은 p95에서 제외되므로 초당 목표 건수와 성공 수를 함께 확인하세요. `dispatch_p95_ms`는 예정 시각부터 작업 시작까지, `request_p95_ms`는 작업 시작부터 배정 응답까지, `purchase_p95_ms`는 구매를 보낸 요청의 후속 처리 시간입니다. 각 분위수는 따로 계산하므로 더해서 전체 p95를 구할 수 없습니다.
+- `overload_rejections`는 배정 API가 HTTP 503, `Retry-After: 1`, `code=ASSIGNMENT_BUSY`로 응답한 횟수입니다. 이미 전송된 요청으로 `errors.AssignmentBusy`와 오류율에 포함됩니다. 미발송과 구분하고 다른 오류에 중복 합산하지 마세요. 과부하 보호가 동작해도 목표 부하 검증은 실패합니다.
+- `dropped_by_second`는 0부터 시작하는 구간 내 초별 미발송 수입니다. 동시 작업 한도(`--http-workers`, 기본 32, 범위 1~128)에 도달하면 해당 요청은 발송되지 않습니다. 미발송과 전송 실패는 p95에 포함되지 않으므로 `completed`, `dropped`, `errors`를 함께 확인하세요. `mysql_delta`는 테스트 중 MySQL 전체의 조회·삽입·수정·커밋 횟수, 버퍼 풀 디스크 읽기, 로그 대기 횟수와 행 잠금 대기 밀리초 차이입니다. Admin의 백그라운드 작업도 포함됩니다.
 - `analysis`는 실제 Admin의 작업 간격을 두 버전 모두 1초로 설정합니다. 테스트 DB에 관측 기간이 끝난 전환율·횟수·순매출·D1 리텐션 사용자를 각각 2,500명씩 넣습니다. 5명당 한 명은 목표 행동을 세 번, 그중 하루 뒤 두 번 수행하며 첫 주문에 부분 환불이 있습니다. 사용자별로 0건, 3건, 순매출 4,300센트, 리텐션 1 여부를 대조합니다. 소요 시간에는 작업 간격과 0.5초 단위 완료 확인이 포함됩니다. 테스트 데이터 생성, 실제 관측 기간과 보고서 렌더링은 제외합니다.
+
+### 배정 과부하와 회복 확인
+
+기본 부하 발생기의 동시 작업 수는 API의 기본 동시 배정 한도 36보다 작습니다. 과부하 시험에서는 작업 수를 늘리고 높은 요청률 뒤에 낮은 요청률을 이어서 측정하세요. 아래 명령은 임시 설치에만 요청합니다.
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-perf.5.zip \
+  --measure http --timings --http-workers 72 --rates 600 20 --seconds 10 --report build/overload.json
+```
+
+과부하 거절이 한 건이라도 있으면 두 구간을 모두 기록하고 실패 코드로 종료합니다. 보고서에서 첫 구간의 `overload_rejections`와 미발송을 구분하고, 다음 구간은 `completed == scheduled`이며 두 구간 모두 `direct_db_matches`가 참인지 확인하세요. 거절이 없으면 해당 부하로는 보호 동작을 검증할 수 없습니다. 성능 비교 시에는 같은 `http_workers`로 실행한 결과를 사용하세요.
 
 ### DB 연결과 쓰기 지연
 
@@ -56,8 +84,9 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 `--timings`는 `http`, `mixed`, `peak`, 전체 실행에서 선택할 수 있습니다. 이 옵션을 사용할 때만 임시 API의 루프백 주소에 인증이 필요한 Actuator 메트릭을 추가로 노출합니다. 운영 패키지의 기본 노출 설정은 변경하지 않습니다. 첫 배정 전에 메트릭 요청이 있으므로 예열 없는 HTTP 시험과 별도로 실행하세요.
 
 - `timings`의 각 항목은 해당 구간의 호출 횟수(`count`)와 호출당 평균 밀리초(`mean_ms`)입니다. 표본이 없으면 평균은 `null`입니다.
+- `api_assignment`와 `api_purchase`는 Spring이 배정과 구매 경로에서 각각 기록한 HTTP 처리 시간입니다. `dispatch_mean_ms`는 발생기의 발송 대기, `request_mean_ms`는 배정 발송 시작부터 응답 확인까지의 평균입니다. 내부 처리 시간에는 클라이언트와 네트워크, 요청이 Spring에 도착하기 전 대기가 빠집니다. 오류가 있는 구간에서는 서버와 완료된 클라이언트 요청의 표본 수가 다를 수 있습니다.
 - `api_connection_acquire`와 `api_connection_usage`는 API의 HikariCP가 연결을 얻는 데 걸린 시간과 빌린 연결을 반환하기까지 걸린 시간입니다. 후자에는 여러 SQL과 애플리케이션 처리가 포함될 수 있습니다.
-- `mysql_insert`, `mysql_commit`, `mysql_select`는 MySQL Performance Schema에 기록된 `prism` 계정의 문장별 실행 시간입니다. API와 Admin을 포함하며 명시적 COMMIT만 커밋 항목으로 집계합니다. 호출 단위가 다른 평균을 합산하거나 HTTP p95와 직접 비교할 수 없습니다.
+- `mysql_insert`, `mysql_update`, `mysql_commit`, `mysql_select`는 MySQL Performance Schema에 기록된 `prism` 계정의 문장별 실행 시간입니다. API와 Admin을 포함하며 명시적 COMMIT만 커밋 항목으로 집계합니다. 호출 단위가 다른 평균을 합산하거나 HTTP p95와 직접 비교할 수 없습니다.
 
 ## 2026년 12월 12일 작업공간 재측정
 

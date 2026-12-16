@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
 import io.github.silbaram.prism.admin.exception.requireValidInput
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
@@ -24,17 +25,35 @@ data class GuardrailObservation(val variant: String, val users: Long, val expose
 data class ReleaseReview(
     val metric: PrimaryMetric, val control: String, val planned: Boolean, val rows: List<ReleaseArm>,
     val srm: SrmStatus, val pending: Long, val issues: List<String>, val guardrails: List<ReleaseGuardrail>,
-    val comparison: GroupComparison?, val manualOnly: Boolean, val revenueCurrency: String? = null
+    val comparison: GroupComparison?, val manualOnly: Boolean, val revenueCurrency: String? = null,
+    val direction: MetricDirection = MetricDirection.INCREASE
 ) {
     val displayDecimals get() = if (metric.continuous) 3 else 2
     val valueUnit get() = metric.unit(revenueCurrency)
     val differenceUnit get() = if (metric.continuous) valueUnit else "%p"
     val eligible get() = if (issues.isEmpty()) rows.filter { it.blocked.isEmpty() }.map { it.variant } else emptyList()
 
+    val deteriorated get() = rows.filter { row ->
+        row.variant != control && row.difference != null && direction.improvement(row.difference) < 0
+    }.map { it.variant }
+
+    fun adoptionSummary(variant: String): String {
+        val chosen = rows.single { it.variant == variant }
+        val reference = rows.single { it.variant == control }
+        fun format(value: Double?) = String.format(java.util.Locale.ROOT, "%.${displayDecimals}f", requireNotNull(value))
+        val warning = if (variant in deteriorated) "주 지표 악화 · " else ""
+        return "$warning${metric.label} ${direction.label} 목표 · 대조군 $control ${format(reference.value)}$valueUnit " +
+            "(${reference.users}명) → $variant ${format(chosen.value)}$valueUnit (${chosen.users}명) · " +
+            "차이 ${format(chosen.difference)}$differenceUnit"
+    }
+
     fun approve(variant: String, exceptionReason: String?): ReleaseEvidence {
         requireValidInput(variant in eligible) { "채택 조건을 충족하지 않습니다. 실험 상세에서 최신 판단 근거를 확인하세요." }
         val reason = exceptionReason?.trim()?.takeIf { it.isNotBlank() }
         requireValidInput(!manualOnly || reason != null) { "검정 표본이 부족합니다. 긴급 변경 시 운영 사유를 입력하세요." }
+        requireValidInput(variant !in deteriorated || reason != null) {
+            "대조군 대비 주 지표가 목표 방향과 반대로 변했습니다. 예외 채택 사유를 입력하세요."
+        }
         requireValidInput(reason == null || reason.length <= 500) { "운영 사유는 500자 이내로 입력하세요." }
         return ReleaseEvidence(this, reason)
     }
@@ -130,6 +149,7 @@ class ReleaseReviewService(
                 GuardrailObservation(name, guards.users(rule.eventName, name), guards.exposed(name))
             })
         }
-        return ReleaseReview(metric, control, plan != null, rows, stats.srm.status, pending, issues, guardrails, comparison, manualOnly, plan?.revenueCurrency)
+        return ReleaseReview(metric, control, plan != null, rows, stats.srm.status, pending, issues, guardrails, comparison, manualOnly,
+            plan?.revenueCurrency, plan?.direction ?: MetricDirection.INCREASE)
     }
 }

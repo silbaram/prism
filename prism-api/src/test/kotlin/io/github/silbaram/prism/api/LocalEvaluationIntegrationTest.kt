@@ -2,6 +2,10 @@ package io.github.silbaram.prism.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import io.github.silbaram.prism.api.conversion.application.port.`in`.ExposureReference
+import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionCommand
+import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionResult
+import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConversionUseCase
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.dto.config.ConfigResponse
 import io.github.silbaram.prism.common.rest.dto.event.*
@@ -36,6 +40,7 @@ class LocalEvaluationIntegrationTest {
     @Autowired lateinit var plans: AnalysisPlanRepository
     @Autowired lateinit var observations: AnalysisObservationRepository
     @Autowired lateinit var conversions: ConversionLogRepository
+    @Autowired lateinit var tracking: TrackConversionUseCase
     @Autowired lateinit var pageViews: PageViewRepository
     @Autowired lateinit var changes: ExperimentChangeRepository
     @Autowired lateinit var qaAssignments: QaAssignmentRepository
@@ -81,6 +86,50 @@ class LocalEvaluationIntegrationTest {
     private fun conversion(exposure: ClientEvent) = ClientEvent(UUID.randomUUID().toString(), "conversion",
         exposure.userId, exposure.experimentKey, exposure.variant, Instant.now().toString(), exposure.configVersion,
         "purchase", exposure.eventId)
+
+    @Test fun `remote conversions distinguish the referenced exposure from the latest and reject mismatches after pause`() {
+        val first = impressions.saveAndFlush(ImpressionLogEntity(experimentKey = "checkout", userId = "u", variant = "A"))
+        val latest = impressions.saveAndFlush(ImpressionLogEntity(experimentKey = "checkout", userId = "u", variant = "Z"))
+        experiments.saveAndFlush(experiments.findByKey("checkout")!!.apply { status = ExperimentStatus.PAUSED })
+        val command = TrackConversionCommand("u", "checkout", "purchase", setOf("A", "Z"),
+            ExposureReference(first.id!!, "A"))
+        for (wrong in listOf(command.copy(userId = "U"), command.copy(experimentKey = "other", supportedVariants = null),
+            command.copy(exposure = ExposureReference(latest.id!!, "A")), command.copy(supportedVariants = setOf("A")))) {
+            assertEquals(TrackConversionResult.Rejected(wrong), tracking.trackConversion(wrong))
+        }
+        assertEquals(0L, conversions.count())
+        assertEquals(TrackConversionResult.Recorded(command, "A"), tracking.trackConversion(command))
+        val byUser = command.copy(exposure = null)
+        assertEquals(TrackConversionResult.Recorded(byUser, "Z"), tracking.trackConversion(byUser))
+        assertEquals(mapOf(first.id to "A", latest.id to "Z"), conversions.findAll().associate { it.impressionId to it.variant })
+    }
+
+    @Test fun `remote goal conversion takes the pending lock and applies late checks only to matching finalized outcomes`() {
+        val id = experiments.findByKey("checkout")!!.id!!
+        plans.saveAndFlush(AnalysisPlanEntity(id, "Z", 24, 2, createdAt = LocalDateTime.now(ZoneOffset.UTC).minusDays(2)))
+        val events = listOf(exposure("open"), exposure("closed").copy(timestamp = Instant.now().minusSeconds(100000).toString()))
+        assertTrue(post(events).results.all { it.status == EventStatus.ACCEPTED })
+        val rows = observations.findAll().associateBy { it.userId }
+        fun track(user: String, name: String) {
+            val row = rows.getValue(user)
+            val cmd = TrackConversionCommand(user, "checkout", name, exposure = ExposureReference(row.exposureId, row.variant))
+            assertEquals(TrackConversionResult.Recorded(cmd, row.variant), tracking.trackConversion(cmd))
+        }
+        track("open", "purchase")
+        assertNull(observations.findById(rows.getValue("open").id).orElseThrow().invalidReason)
+        for (row in rows.values) {
+            row.outcomeValue = 0
+            row.finalizedAt = row.maturesAt
+            observations.saveAndFlush(row)
+        }
+        track("open", "failure")
+        track("closed", "purchase")
+        assertTrue(observations.findAll().all { it.invalidReason == null })
+        track("open", "purchase")
+        assertEquals("LATE_CONVERSION_AFTER_FINALIZATION",
+            observations.findById(rows.getValue("open").id).orElseThrow().invalidReason)
+        assertEquals(4L, conversions.count())
+    }
 
     @Test fun `planned batches preserve first exposure and individual metadata across duplicate and conflicting visits`() {
         val start = LocalDateTime.of(2026, 8, 1, 0, 0)
@@ -137,6 +186,37 @@ class LocalEvaluationIntegrationTest {
         assertEquals(listOf(good.eventId), receipts.findAll().map { it.eventId })
         assertEquals(listOf(EventStatus.DUPLICATE, EventStatus.REJECTED, EventStatus.ACCEPTED),
             post(listOf(good, exposure("unknown").copy(experimentKey = "missing"), exposure("other"))).results.map { it.status })
+    }
+
+    @Test fun `direct conversions preserve order attribution and replay across batches`() {
+        val visits = List(103) { exposure("buyer-$it") }
+        val purchases = visits.map(::conversion) + conversion(visits.first())
+        val request = purchases + visits
+        val result = post(request).results
+        assertEquals(request.map { it.eventId }, result.map { it.eventId })
+        assertTrue(result.all { it.status == EventStatus.ACCEPTED })
+        val links = impressions.findAll().associate { it.eventId to it.id }
+        assertEquals(purchases.associate { it.eventId to links.getValue(it.exposureEventId) },
+            conversions.findAll().associate { it.eventId to it.impressionId })
+
+        val replay = listOf(purchases.first(), purchases.last().copy(eventName = "changed"), conversion(visits.last()))
+        assertEquals(listOf(EventStatus.DUPLICATE, EventStatus.REJECTED, EventStatus.ACCEPTED),
+            post(replay).results.map { it.status })
+        assertEquals(105L, conversions.count())
+    }
+
+    @Test fun `a missing or mismatched reference never reserves the ID or drops valid conversions`() {
+        val visit = exposure()
+        val missing = exposure("other")
+        val purchases = listOf(conversion(visit), conversion(missing), conversion(visit).copy(userId = "u "),
+            conversion(visit).copy(variant = "Z"), conversion(visit).copy(experimentKey = "other"),
+            conversion(visit).copy(configVersion = "b".repeat(64)), conversion(visit))
+        assertEquals(listOf(EventStatus.ACCEPTED, EventStatus.RETRY, EventStatus.REJECTED, EventStatus.REJECTED,
+            EventStatus.REJECTED, EventStatus.REJECTED, EventStatus.ACCEPTED, EventStatus.ACCEPTED),
+            post(purchases + visit).results.map { it.status })
+        assertEquals(3L, receipts.count())
+        assertTrue(post(listOf(missing, purchases[1], conversion(visit))).results.all { it.status == EventStatus.ACCEPTED })
+        assertEquals(4L, conversions.count())
     }
 
     @Test fun `monetary conversions and refunds are atomic replayable and exposure bound`() {

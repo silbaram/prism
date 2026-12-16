@@ -4,6 +4,11 @@ import io.github.silbaram.prism.api.traffic.application.port.`in`.AssignVariantC
 import io.github.silbaram.prism.api.traffic.application.port.`in`.AssignVariantUseCase
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.ResponseCode
+import io.github.silbaram.prism.api.traffic.AssignmentAdmission
+import io.github.silbaram.prism.api.traffic.AssignmentBusy
+import org.springframework.http.CacheControl
+import org.springframework.http.HttpHeaders
+import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.bind.annotation.PostMapping
@@ -31,7 +36,8 @@ import io.github.silbaram.prism.common.rest.dto.assign.AssignmentRequest
 @RestController
 @RequestMapping("/v1/assign")
 class TrafficController(
-    private val assignVariantUseCase: AssignVariantUseCase
+    private val assignVariantUseCase: AssignVariantUseCase,
+    private val admission: AssignmentAdmission
 ) {
 
     @PostMapping
@@ -39,7 +45,7 @@ class TrafficController(
         assign(AssignVariantCommand(request.userId, request.experimentKey, request.supportedVariants))
 
     private fun assign(command: AssignVariantCommand): AssignmentResponse {
-        val result = assignVariantUseCase.assignVariant(command)
+        val result = admission.execute { assignVariantUseCase.assignVariant(command) }
 
         // 3단계: 도메인 결과를 REST 응답으로 변환
         return if (result.success) {
@@ -61,6 +67,13 @@ class TrafficController(
             )
         }
     }
+
+    @ExceptionHandler(AssignmentBusy::class)
+    fun overloaded(): ResponseEntity<Map<String, String>> =
+        ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+            .header(HttpHeaders.RETRY_AFTER, "1")
+            .cacheControl(CacheControl.noStore())
+            .body(mapOf("code" to "ASSIGNMENT_BUSY", "message" to "Assignment temporarily unavailable"))
 
     @ExceptionHandler(IllegalArgumentException::class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)

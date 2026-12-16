@@ -14,6 +14,31 @@
     const rows = () => Array.from(variants.querySelectorAll('.variant-item'));
     const schema = () => JSON.parse(feature.selectedOptions[0]?.dataset.parameters || '{}');
 
+    const baseline = document.getElementById('feature-baseline');
+    const useLive = baseline.querySelector('[data-use-live]');
+    const live = () => feature.selectedOptions[0]?.dataset.live;
+    const firstParticipant = () => rows().find(row => row.querySelector('.variant-weight').valueAsNumber > 0);
+
+    function updateBaseline() {
+        const current = live();
+        baseline.hidden = !current;
+        if (!current) return;
+        const row = firstParticipant();
+        const existing = row?.querySelector('[data-settings-value]').value;
+        let same = false;
+        try {
+            const values = JSON.parse(existing);
+            same = Object.entries(JSON.parse(current)).every(([key, value]) => values[key] === value);
+        } catch {
+            // Preserve invalid form input so it can be corrected by the user.
+        }
+        baseline.querySelector('[data-live-values]').textContent = current;
+        baseline.querySelector('[data-baseline-status]').textContent = !row ? '참여할 변형의 가중치를 확인하세요.'
+            : same ? '첫 번째 참여 변형이 운영값과 같습니다.'
+                : '첫 번째 참여 변형이 운영값과 다릅니다. 실제 대조군은 분석 계획에서 확인하세요.';
+        useLive.hidden = !row || same || feature.disabled;
+    }
+
     function inputFor(field, value) {
         if (field.options || typeof field.default === 'boolean') {
             const select = document.createElement('select');
@@ -49,7 +74,7 @@
         const controls = panel.querySelector('[data-settings-fields]');
         panel.hidden = feature.value === '';
         controls.replaceChildren();
-        if (reset) raw.value = '';
+        if (reset) raw.value = row === firstParticipant() ? live() || '' : '';
         if (panel.hidden) return;
 
         let overrides;
@@ -94,7 +119,16 @@
         }
     }
 
+    useLive.addEventListener('click', () => {
+        const row = firstParticipant();
+        if (!row || !live() || feature.disabled) return;
+        row.querySelector('[data-settings-value]').value = live();
+        renderRow(row, schema());
+        clearPreview();
+    });
+
     function clearPreview() {
+        updateBaseline();
         pending?.abort();
         pending = undefined;
         previewButton.disabled = false;

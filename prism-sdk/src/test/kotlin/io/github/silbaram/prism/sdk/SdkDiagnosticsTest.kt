@@ -119,7 +119,11 @@ class SdkDiagnosticsTest {
     @Test fun `incomplete config neither initializes the SDK nor replaces or confirms a valid snapshot`() {
         val options = options().copy(initializationTimeout = Duration.ZERO)
         rawConfig.set("""{"version":"${"b".repeat(64)}","experiments":[]}""")
+        // Let the automatic first fetch acquire the fetch lock while the fixture is still incomplete.
+        configGate = CountDownLatch(1)
         val client = create(options, initialized = false)
+        assertTrue(configEntered.await(5, TimeUnit.SECONDS))
+        configGate!!.countDown()
         assertFalse(client.refreshConfig())
         assertNull(client.assign("cold", "checkout", emptyMap()).variant)
         assertNull(client.diagnostics.configuration!!.lastSuccessAt)

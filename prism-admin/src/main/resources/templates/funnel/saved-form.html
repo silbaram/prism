@@ -1,17 +1,16 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-<div class="container">
-    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
-        <h3 th:text="${formHeading}">새 퍼널 저장</h3>
-        <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}">저장된 퍼널</a>
-    </div>
-    <p class="text-break">실험: <strong th:text="${experiment.key}"></strong></p>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::.prism-page})}">
+<div class="prism-page prism-form-page">
+    <th:block th:replace="~{layout/page :: heading(${formHeading}, '이벤트 순서와 제한 시간, 조회 기간을 저장해 같은 조건으로 다시 분석합니다.', ~{::#page-actions})}">
+        <div id="page-actions" class="prism-action-group">
+            <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}">저장된 퍼널</a>
+        </div>
+    </th:block>
     <div th:if="${formError != null}" class="alert alert-danger" role="alert">
         <p class="mb-1" th:text="${formError}"></p>
         <a th:if="${editing}" th:href="@{/admin/experiments/{id}/funnels/{funnelId}/edit(id=${experiment.id},funnelId=${funnelId})}">저장된 최신 조건 다시 불러오기</a>
     </div>
-    <form th:if="${canManageExperiments}" method="post" id="savedFunnelForm" class="card p-3 p-md-4"
+    <form th:if="${canManageExperiments}" method="post" id="savedFunnelForm" class="prism-panel prism-panel-body"
           th:action="${editing} ? @{/admin/experiments/{id}/funnels/{funnelId}(id=${experiment.id},funnelId=${funnelId})} : @{/admin/experiments/{id}/funnels(id=${experiment.id})}">
         <input th:if="${editing}" type="hidden" name="version" th:value="${form.version}">
         <div class="mb-3">
@@ -64,7 +63,7 @@
             <div class="form-text">고정 기간을 선택했을 때만 사용합니다. 종료는 현재 시각 이전이어야 합니다. 마이크로초가 포함된 시각은 정밀도를 유지하도록 UTC 날짜·시간 문자열로 표시합니다.</div>
         </fieldset>
         <p class="small text-muted">저장된 조건으로 조회하면 사용자·변형별 최초 첫 단계를 기준으로 순서와 제한 시간을 적용합니다. 최근 기간을 조회한 뒤 사용자 목록으로 이동해도 해당 조회의 실제 시작·종료 시각을 유지합니다.</p>
-        <div class="d-flex flex-wrap gap-2">
+        <div class="prism-action-group">
             <button type="submit" class="btn btn-primary" th:text="${editing ? '변경 저장' : '퍼널 저장'}">퍼널 저장</button>
             <a class="btn btn-outline-secondary" th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}">취소</a>
         </div>
@@ -72,5 +71,4 @@
     <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
     <script th:src="@{/js/saved-funnel-form.js}" defer></script>
 </div>
-</th:block>
 </html>
