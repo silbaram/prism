@@ -11,7 +11,20 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 
 원본 ZIP을 만든 소스 체크아웃에서 실행합니다. 명령은 임의 루프백 포트, 별도 Compose 프로젝트와 빈 볼륨을 사용합니다. 기존 고객의 DB나 알림 주소를 입력할 필요가 없습니다. GitHub Actions에서는 **Release verification → Run workflow → operational_drill**로 같은 검증을 실행하고 JSON 결과를 받을 수 있습니다.
 
-한 항목만 반복하려면 `--measure mixed`, `--measure http`, `--measure analysis`, `--measure peak`, `--measure sdk`, `--measure restart`, `--measure recovery`, `--measure endurance` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. `restart`는 SDK 검증에서 메모리 10만 명 한도 시험을 제외하고 정상 종료·강제 종료·디스크 복구·REMOTE를 실행합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
+한 항목만 반복하려면 `--measure aa`, `--measure mixed`, `--measure http`, `--measure analysis`, `--measure peak`, `--measure sdk`, `--measure restart`, `--measure recovery`, `--measure endurance` 중 하나를 지정하세요. 각 실행은 새 DB에서 시작합니다. `restart`는 SDK 검증에서 메모리 10만 명 한도 시험을 제외하고 정상 종료·강제 종료·디스크 복구·REMOTE를 실행합니다. 실제로 설치된 트래픽과 사용자 수에 따라 백업 크기와 복구 시간도 달라집니다.
+
+## 동일한 조건의 A/A 실험 검증
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.7.zip \
+  --measure aa --report build/aa.json
+```
+
+실제 빌드한 ZIP 경로로 바꿔 실행하세요. 빈 DB에서 50 대 50 실험을 시작하고 변형에 관계없이 같은 규칙으로 1,000명의 행동을 생성합니다. 사용자 번호가 7의 배수이면 두 번 방문하고 5의 배수이면 방문할 때마다 구매합니다. 총 노출 1,143건, 구매자 200명, 구매 229건입니다. 각 응답의 사용자·변형·노출 ID를 DB와 대조하고 재방문 시 변형이 유지되는지 확인합니다.
+
+Admin에서 실험을 종료하고 이벤트별 고유 노출자·구매자·구매 횟수를 대조합니다. 배정 비율 검사(SRM)와 전체 전환율 검정의 p값은 두 그룹에 적용되는 독립적인 정규분포 공식으로 다시 계산합니다. SRM 경고나 집계·검정 불일치는 실패합니다. 한 번의 A/A에서 전환율 p값이 0.05 미만일 수 있으므로 이 값만으로 실패 처리하지 않습니다. `ReliabilityStatisticsTest`는 1,000개 고정 실험 키로 반복했을 때의 오류율도 검사합니다.
+
+독립 설치가 필요하므로 `--measure aa`는 `--product`와 함께 실행할 수 없습니다. 수동 운영 검증 워크플로에서는 별도 단계로 실행해 `aa.json`을 보관합니다. 실제 고객 환경에서는 두 변형이 동일한 화면을 표시하는지, 실제 노출과 결제가 원장과 일치하는지도 확인해야 합니다.
 
 ## HTTP와 SDK, 관측 확정을 동시에 검증하기
 
@@ -56,12 +69,24 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 ```
 
 - `http`는 API와 Admin 준비 및 실험 시작 직후 첫 배정부터 측정합니다. `peak`는 DB 재기동과 복원 확인, 준비 요청 40건을 거친 뒤 측정합니다. 같은 초당 요청 수를 반복해도 구간마다 사용자 ID가 구분됩니다. 각 구간의 DB 귀속을 대조합니다.
-- 보고서의 `completed`는 검증 절차의 종료 여부입니다. HTTP 목표 달성은 `all_scheduled_verified`로 판단하세요. 이 값은 모든 구간에서 예정한 요청을 전부 처리했고 DB 귀속이 일치할 때만 참입니다. 발생기의 미발송은 경고와 함께 기록합니다. `--require-all-scheduled`를 지정하면 미발송이 한 건이라도 있을 때 DB 대조와 보고서 저장을 마친 뒤 실패 코드로 종료합니다. GitHub Actions에서 수동으로 실행하는 혼합 부하 검증도 이 기준을 사용합니다. 발송 후 요청 오류 또는 귀속 불일치가 있으면 검증이 실패합니다.
+- 보고서의 `completed`는 지정한 필수 검사를 통과했는지 나타냅니다. HTTP 목표 달성은 `all_scheduled_verified`로 판단하세요. 이 값은 모든 구간에서 예정한 요청을 전부 처리했고 DB 귀속이 일치할 때만 참입니다. 발생기의 미발송은 경고와 함께 기록합니다. `--require-all-scheduled`를 지정하면 미발송이 한 건이라도 있을 때 DB 대조 후 보고서에 `completed: false`를 기록하고 실패 코드로 종료합니다. GitHub Actions에서 수동으로 실행하는 혼합 부하 검증도 이 기준을 사용합니다. 발송 후 요청 오류 또는 귀속 불일치가 있으면 검증이 실패합니다.
 - `host_cpu_steal_percent`는 검증 명령을 실행하는 Linux 호스트의 `/proc/stat`에서 구간별로 집계한 가상 CPU의 실행 대기 비율입니다. 값이 높으면 하이퍼바이저가 해당 시간 동안 가상 CPU를 실행시킬 수 없었습니다. 값을 읽을 수 없으면 `null`입니다. SSH 부하 호스트의 CPU 상태나 컨테이너 자체의 CPU 할당량 대기는 포함하지 않습니다.
 - 각 구간의 첫 1초에 예약한 방문 중 성공한 수는 `first_second_completed`입니다. 같은 방문에서 발송 예정 시각부터 배정 응답까지의 p95는 `first_second_p95_ms`, 실제 작업 시작부터 배정 응답까지의 p95는 `first_second_request_p95_ms`입니다. 첫 구간의 값을 서버 시작 직후 성능 비교에 사용하세요. 처리하지 못한 방문은 p95에서 제외되므로 초당 목표 건수와 성공 수를 함께 확인하세요. `dispatch_p95_ms`는 예정 시각부터 작업 시작까지, `request_p95_ms`는 작업 시작부터 배정 응답까지, `purchase_p95_ms`는 구매를 보낸 요청의 후속 처리 시간입니다. 각 분위수는 따로 계산하므로 더해서 전체 p95를 구할 수 없습니다.
 - `overload_rejections`는 배정 API가 HTTP 503, `Retry-After: 1`, `code=ASSIGNMENT_BUSY`로 응답한 횟수입니다. 이미 전송된 요청으로 `errors.AssignmentBusy`와 오류율에 포함됩니다. 미발송과 구분하고 다른 오류에 중복 합산하지 마세요. 과부하 보호가 동작해도 목표 부하 검증은 실패합니다.
 - `dropped_by_second`는 0부터 시작하는 구간 내 초별 미발송 수입니다. 동시 작업 한도(`--http-workers`, 기본 32, 범위 1~128)에 도달하면 해당 요청은 발송되지 않습니다. 미발송과 전송 실패는 p95에 포함되지 않으므로 `completed`, `dropped`, `errors`를 함께 확인하세요. `mysql_delta`는 테스트 중 MySQL 전체의 조회·삽입·수정·커밋 횟수, 버퍼 풀 디스크 읽기, 로그 대기 횟수와 행 잠금 대기 밀리초 차이입니다. Admin의 백그라운드 작업도 포함됩니다.
 - `analysis`는 실제 Admin의 작업 간격을 두 버전 모두 1초로 설정합니다. 테스트 DB에 관측 기간이 끝난 전환율·횟수·순매출·D1 리텐션 사용자를 각각 2,500명씩 넣습니다. 5명당 한 명은 목표 행동을 세 번, 그중 하루 뒤 두 번 수행하며 첫 주문에 부분 환불이 있습니다. 사용자별로 0건, 3건, 순매출 4,300센트, 리텐션 1 여부를 대조합니다. 소요 시간에는 작업 간격과 0.5초 단위 완료 확인이 포함됩니다. 테스트 데이터 생성, 실제 관측 기간과 보고서 렌더링은 제외합니다.
+
+### 배정 지연 상한 검사
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-ci.7.zip \
+  --measure mixed --timings --rates 75 75 150 150 --seconds 15 --revisit-percent 30 --with-segments \
+  --max-cold-p95-ms 300 --max-p95-ms 200 --report build/mixed.json
+```
+
+- 숫자는 검사 예시입니다. 고객과 합의한 밀리초 단위 상한을 사용하세요. 처음 1초 상한은 준비 요청이 없는 `http`와 `mixed`의 첫 구간에만 적용합니다. 전체 상한은 각 구간에 따로 적용하며 `peak`와 `all`에서도 쓸 수 있습니다.
+- 예정 시각부터 배정 응답까지의 p95를 보고서와 같은 소수 둘째 자리 기준으로 판정합니다. 상한을 하나라도 지정하면 미발송·거절·오류·DB 불일치·필수 지연값 누락도 실패입니다. `assignment_check.violations`에서 실패한 구간과 원인을 확인하세요. SDK와 관측 검증 결과는 별도로 확인합니다.
+- `http_connection=keep_alive_per_worker`인 보고서는 각 작업자가 같은 구간 안에서 HTTP/1.1 연결을 재사용합니다. 결과가 불분명한 POST 요청은 재시도하지 않습니다. 이전 연결 방식과의 차이에는 부하 발생기 비용도 포함됩니다. 비교 시 ZIP 해시, 연결 방식, 작업자 수, 부하 호스트와 재방문율을 맞추세요.
 
 ### 배정 과부하와 회복 확인
 
@@ -102,7 +127,7 @@ RC.8 재시험에서 최대 대기 340건, 대기열 거절 0건, 최종 대기 
 
 ## 운영자 흐름 검증
 
-Python Playwright와 Chromium을 준비하고 위 명령에서 `--measure --rates 25 75 150 --seconds 30` 대신 `--product`를 지정하면 새 설치에서 기능 키 등록, 시작 전 점검, 배정, 노출·전환, 구매·환불과 순매출, 운영값 채택, 복구, 후속 가설 초안, 실험 복제, 리텐션 관측 기간과 순매출 주 지표 고정, 지연 전환 귀속을 검증합니다. ZIP의 결제 예제를 별도로 띄워 노출과 구매 후 같은 주문을 재전송하고 DB에서 한 번만 집계됐는지도 확인합니다. Playwright가 설치한 Chromium 또는 PATH의 `chromium`을 사용합니다. 설치 시간에는 ZIP 해제, DB와 두 프로세스의 준비, 관리자 로그인이 포함됩니다. 자동화 측정의 한계와 합격 조건은 [제품 목표](../plans/2026-12-12-prism-product-goals.md)를 참고하세요.
+Python Playwright와 Chromium을 준비하고 위 명령에서 `--measure --rates 25 75 150 --seconds 30` 대신 `--product`를 지정하면 새 설치에서 기능 키 등록, 시작 전 점검, 배정, 노출·전환, 구매·환불과 순매출, 운영값 채택, 복구, 후속 가설 초안, 실험 복제, 리텐션 관측 기간과 순매출 주 지표 고정, 지연 전환 귀속을 검증합니다. ZIP의 결제 예제를 별도로 띄워 노출과 구매 후 같은 주문을 재전송하고 DB에서 한 번만 집계됐는지도 확인합니다. 별도 실험에서는 가드레일 자동화 설정 후 50%에서 100%로 한 단계 확대하고 결제 실패로 자동 일시중지한 뒤 평가 응답과 변경 이력을 검사합니다. 이 시험은 임시 MySQL에서 단계 시작과 경보 시각을 앞당기고 스케줄러 주기를 1초로 설정합니다. 실제 5분의 관찰 지연을 측정하지 않습니다. Playwright가 설치한 Chromium 또는 PATH의 `chromium`을 사용합니다. 설치 시간에는 ZIP 해제, DB와 두 프로세스의 준비, 관리자 로그인이 포함됩니다. 자동화 측정의 한계와 합격 조건은 [제품 목표](../plans/2026-12-12-prism-product-goals.md)를 참고하세요.
 
 ## 1. 배정 요청과 전환 처리량
 
@@ -128,6 +153,17 @@ ZIP의 Maven 저장소를 참조하는 독립 Java 프로세스를 실행합니�
 RC.5의 `--measure restart`에서는 메모리 모드의 강제 종료 직전 대기 80건이 모두 유실됐습니다. 디스크 모드에서는 새 JVM에서 80건을 복원하고 DB에 노출 40건과 구매 40건을 확인했습니다. LOCAL을 사용하는 Spring 서비스에서 디스크 저장이 필수라면 `prism.client.require-durable-events=true`와 인스턴스 전용 `prism.client.event-store-directory`를 함께 설정하고 [선택 의존성](../prism-spring-boot-starter/README.md)을 추가하세요. 저장 경로 설정을 생략하면 이 옵션이 기동을 차단합니다.
 
 정상 종료에 허용하는 시간과 프로세스 강제 종료 빈도는 고객의 배포 방식에 따라 달라집니다. 강제 종료 시 유실된 비율은 그 순간 메모리에 남아 있던 이벤트에 대한 측정값입니다.
+
+### 데이터 증가와 보관 경계
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-history.1.zip \
+  --measure scale --scale-users 10000 100000 --report build/scale.json
+```
+
+새 설치에 크기별로 종료 실험을 하나씩 추가합니다. 10명부터 100만 명까지 서로 다른 크기를 두 개 이상 오름차순으로 지정하세요. 실험마다 다섯 명 중 한 명은 구매하고 25명 중 한 명은 부분 환불합니다. `scale`에는 각 실험의 Admin 이벤트별 집계와 매출·리텐션 페이지의 최초 응답 시간, 이어지는 세 번의 원시 측정값과 중앙값(ms)이 기록됩니다. HTTP 처리와 화면 HTML 생성 시간이 포함됩니다. `data_bytes`와 `index_bytes`는 각 단계까지 누적한 전체 Prism 스키마에 대해 MySQL이 보고한 할당량입니다. `database_bytes`는 둘의 합이며 바이너리 로그와 백업 파일을 포함하지 않습니다.
+
+가장 큰 실험에서 환불 시각과 보관 기준을 같게 놓고 내보내기가 거부되는지 확인합니다. 기준을 1마이크로초 늦춰 보관한 뒤 노출·전환 귀속, 매출·환불과 확정 관측을 대조합니다. `retention`에 파일 크기와 해시, 테이블별 행 수를 저장하고 시험용 파일은 독립 설치와 함께 정리합니다. 실제 보관은 [종료 실험의 분석 자료 보관](self-hosted.md#종료-실험의-분석-자료-보관)을 따르세요.
 
 ## 3. 장애 통보와 새 DB 복구
 
@@ -162,6 +198,22 @@ python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-rc.10.
 `point_in_time`의 `start`, `cutoff`, `received_through`는 각각 백업, 목표 거래, 수신 종료 시점의 파일명과 바이트 위치입니다. `--max-lost-events`는 선택한 복구 범위에서 시험용 거래의 허용 손실 건수이며 의도적으로 제외한 거래는 세지 않습니다. `--max-recovery-seconds`는 원본 중단 명령부터 배정·구매·관리자 로그인 확인까지의 허용 시간입니다. 기준을 넘으면 보고서를 남기고 실패합니다.
 
 대기 DB 기동은 이 시험의 장애 시간에 포함되지 않습니다. 두 DB가 같은 호스트에 있어 호스트 전체 장애, 별도 지역으로의 복제 지연과 실제 운영 중의 연속 백업을 검증하려면 별도 훈련이 필요합니다.
+
+### 쓰기 중 백업과 복구
+
+```bash
+python3 -u scripts/verify-distribution.py build/distributions/prism-1.0.0-history.1.zip \
+  --measure recovery --live-recovery --recovery-users 100000 --max-lost-events 0 \
+  --report build/live.json
+```
+
+시험 전용 MySQL에서 `mysqldump --single-transaction --source-data=2`로 백업합니다. 백업 명령이 실행되는 동안 별도 작업자가 배정과 구매를 순서대로 요청합니다. 백업에 기록된 파일과 위치에서 복제를 시작한 뒤 로그를 교체하고 20건의 추가 방문을 처리합니다. 마지막 거래의 수신을 기다리지 않고 복제 수신을 끊습니다. `--tail-visits 2`를 추가하면 연결이 끊긴 동안 노출 2건과 구매 2건을 더 접수합니다. 보고서의 손실 검출을 시험할 때 사용하세요.
+
+복원한 백업의 전체 해시를 대조한 뒤 대기 DB가 받은 위치까지 로그를 재생합니다. `live_recovery`의 `during_backup`은 백업 명령과 겹친 응답 수, `acknowledged`는 시험 작업자가 확인한 전체 노출·구매 수입니다. `restored`와 `lost`는 복구한 수와 누락된 수이고 `lost_purchases`는 누락된 구매 수입니다. 중간 누락, 중복과 귀속 오류는 허용 손실량과 관계없이 실패합니다. `source_end`와 `relay.received_through`로 원본의 마지막 로그 위치와 실제 수신 위치를 확인하세요. 별도의 고정 시점 시험인 `--point-in-time`과는 함께 사용할 수 없습니다.
+
+기본은 같은 호스트의 별도 볼륨입니다. 다른 장애 영역의 **전용 Linux 훈련 호스트**를 사용할 때에는 위 명령에 `--standby-host prism-drill`을 추가하세요. SSH 별칭은 사전에 호스트 키를 검증하고 비대화식으로 접속할 수 있어야 합니다. 원격 Docker의 MySQL 8.4 이미지, SSH 양방향 포트 전달과 서버의 `GatewayPorts no`가 필요합니다. 호스트 네트워크에서 루프백으로만 열리는 시험 컨테이너를 새로 만듭니다. 종료 시 해당 컨테이너와 익명 볼륨을 정리합니다. 강제 종료나 SSH 단절 시에는 원격 호스트에 잔여 시험 리소스가 있는지 확인하세요.
+
+원본 DB 장애를 모의하며 API·Admin, 감시기와 백업 파일은 시험 실행 호스트에 남습니다. 호스트 전체 소실에 대비하려면 별도의 외부 백업과 애플리케이션 전환 시험이 필요합니다. 고객이 정한 시간과 손실량을 각각 `--max-recovery-seconds`, `--max-lost-events`로 지정하세요. 시간은 원본 DB 중단 명령부터 새 배정·구매와 관리자 로그인 확인까지입니다. 별도 호스트 지정만으로 두 서버가 독립된 장애 영역에 있는지 확인할 수 없으므로 실행 기록에 실제 인프라 구성을 함께 남기세요.
 
 ### 외부 감시 설정
 
