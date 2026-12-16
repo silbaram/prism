@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<th:block th:fragment="steps(groups)">
+    <th:block th:each="actions, position : ${groups}">
+        <span th:if="${!position.first}" class="prism-step-arrow" aria-label="다음 시각"> → </span>
+        <span class="prism-step">
+            <small th:if="${actions.size() > 1}" class="d-block text-muted">동일 시각 · 순서 없음</small>
+            <th:block th:each="action, actionPosition : ${actions}">
+                <span th:if="${!actionPosition.first}"> + </span><span class="prism-step-label" th:text="${action}"></span>
+            </th:block>
+        </span>
+    </th:block>
+</th:block>
+</html>

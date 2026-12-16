@@ -26,6 +26,8 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.webjars:bootstrap:5.3.8")
+    // The browser bundle in dist/echarts.min.js includes zrender and tslib.
+    runtimeOnly("org.webjars.npm:echarts:6.1.0") { isTransitive = false }
     implementation("org.springframework.boot:spring-boot-starter-security")
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-thymeleaf")

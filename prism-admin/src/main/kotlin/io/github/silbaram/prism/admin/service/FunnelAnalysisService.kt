@@ -23,7 +23,7 @@ data class FunnelQuery(val steps: List<String>, val from: LocalDateTime, val unt
 
 data class FunnelStage(val eventName: String, val users: Long, val fromPreviousPercent: Double?, val fromFirstPercent: Double?)
 data class FunnelGroup(val variant: String, val stages: List<FunnelStage>, val pendingUsers: Long)
-data class FunnelReport(val query: FunnelQuery, val groups: List<FunnelGroup>)
+data class FunnelReport(val query: FunnelQuery, val groups: List<FunnelGroup>, val basis: ComparisonBasis)
 
 enum class FunnelSelection { REACHED, MISSING, PENDING }
 data class FunnelUser(val userId: String, val variant: String, val firstAt: LocalDateTime,
@@ -33,7 +33,11 @@ data class FunnelUsers(val items: List<FunnelUser>, val nextUser: String?)
 /** Both aggregates and user drill-down consume this same bounded, ordered scan. */
 @Service
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-class FunnelAnalysisService(private val experiments: ExperimentRepository, private val conversions: ConversionLogRepository) {
+class FunnelAnalysisService(
+    private val experiments: ExperimentRepository,
+    private val conversions: ConversionLogRepository,
+    private val plans: AnalysisPlanService
+) {
     fun report(experimentId: Long, query: FunnelQuery): FunnelReport {
         query.validate()
         val experiment = experiments.findById(experimentId).orElseThrow { ExperimentNotFoundException(experimentId) }
@@ -54,7 +58,7 @@ class FunnelAnalysisService(private val experiments: ExperimentRepository, priva
                 fun percent(denominator: Long) = if (denominator == 0L) null else group[index].toDouble() / denominator * 100
                 FunnelStage(name, group[index], if (index == 0) null else percent(group[index - 1]), percent(group[0]))
             }, pending[variant] ?: 0L)
-        })
+        }, plans.comparisonBasis(experiment))
     }
 
     fun users(experimentId: Long, query: FunnelQuery, variant: String, stage: Int,

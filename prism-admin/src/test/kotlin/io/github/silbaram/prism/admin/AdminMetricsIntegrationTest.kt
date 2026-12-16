@@ -16,6 +16,9 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.annotation.Import
 import org.springframework.core.env.Environment
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+import org.springframework.test.web.servlet.setup.MockMvcBuilders
+import org.springframework.web.context.WebApplicationContext
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
@@ -30,6 +33,8 @@ import io.github.silbaram.prism.admin.service.GuardrailService
 import io.github.silbaram.prism.admin.service.GuardrailWebhook
 import io.github.silbaram.prism.admin.service.GuardrailNotifications
 import io.github.silbaram.prism.admin.service.ExperimentService
+import io.github.silbaram.prism.admin.service.AnalysisPlanInput
+import io.github.silbaram.prism.admin.service.AnalysisPlanService
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.EventCatalogService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
@@ -66,6 +71,7 @@ class AdminMetricsIntegrationTest {
     @Autowired lateinit var changes: ExperimentChangeRepository
     @Autowired lateinit var service: ExperimentService
     @Autowired lateinit var businessMetrics: io.github.silbaram.prism.admin.service.BusinessMetricsService
+    @Autowired lateinit var plans: AnalysisPlanService
     @Autowired lateinit var funnels: FunnelAnalysisService
     @Autowired lateinit var analytics: AnalyticsService
     @Autowired lateinit var catalog: EventCatalogService
@@ -670,8 +676,8 @@ class AdminMetricsIntegrationTest {
             analytics.getEventStats(experiment.key, "purchase").single { it.variant == "A" }.cvr)
         val page = get("/admin/experiments/${experiment.id}/events?eventName=cart")
         assertTrue(page.contains("50.00%"))
-        assertTrue(page.contains("<td>1.50</td>"))
-        assertTrue(page.contains("<td>0.00</td>"))
+        assertTrue(page.contains("""<td data-label="노출 사용자당 발생 횟수">1.50</td>"""))
+        assertTrue(page.contains("""<td data-label="노출 사용자당 발생 횟수">0.00</td>"""))
         assertEquals("purchase", experiments.findByKey(experiment.key)!!.goalEventName)
     }
 
@@ -727,6 +733,30 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `conversion charts and funnels use the planned control even when it is second`() {
+        val experiment = funnelExperiment("planned-control")
+        val id = experiment.id!!
+        plans.create(id, AnalysisPlanInput("B"))
+        service.startExperiment(id)
+        funnelEvent(experiment, "visitor", "cart", funnelStart)
+        funnelEvent(experiment, "visitor", "purchase", funnelStart.plusHours(1))
+        funnelEvent(experiment, "control-user", "cart", funnelStart, "B")
+
+        val report = funnels.report(id, funnelQuery())
+        assertEquals("B", report.basis.control)
+        assertTrue(report.basis.planned)
+        assertEquals(0.0, report.groups.single { it.variant == "B" }.stages.last().fromFirstPercent)
+        val detail = get("/admin/experiments/$id")
+        val funnel = get("/admin/experiments/$id/funnel?steps=cart%0Apurchase&from=$funnelStart&until=${funnelStart.plusDays(2)}&windowHours=24")
+        for (page in listOf(detail, funnel)) {
+            assertTrue(page.contains("data-planned=\"true\""))
+            assertEquals(listOf("false", "true"), Regex("data-control=\"(true|false)\"").findAll(page).map { it.groupValues[1] }.toList())
+        }
+        assertTrue(funnel.contains("data-previous=\"0.0\""))
+        assertTrue(funnel.contains("data-first=\"100.0\""))
+    }
+
+    @Test
     fun `ordered funnel deduplicates users and ignores skipped and out of order stages`() {
         val experiment = funnelExperiment()
         fun event(user: String, name: String, hours: Long, variant: String = "A") =
@@ -742,6 +772,8 @@ class AdminMetricsIntegrationTest {
         val report = funnels.report(experiment.id!!, FunnelQuery(listOf("cart", "checkout", "purchase"),
             funnelStart, funnelStart.plusDays(2), 24))
         val a = report.groups.single { it.variant == "A" }
+        assertEquals("A", report.basis.control)
+        assertFalse(report.basis.planned)
         assertEquals(listOf(5L, 3L, 2L), a.stages.map { it.users })
         assertEquals(60.0, a.stages[1].fromPreviousPercent)
         assertEquals(40.0, a.stages[2].fromFirstPercent)
@@ -1127,7 +1159,7 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
-    fun `viewer can read funnels and event names are escaped in the form and report`() {
+    fun `viewer can read conversion trends and funnels with escaped event names`() {
         val experiment = funnelExperiment()
         val name = "</textarea><script>alert('event')</script>"
         funnelEvent(experiment, "u", name, funnelStart)
@@ -1137,6 +1169,10 @@ class AdminMetricsIntegrationTest {
             val page = viewer.send(HttpRequest.newBuilder(uri("/login")).GET().build(), HttpResponse.BodyHandlers.ofString())
             assertEquals(302, postRaw(viewer, "/login", mapOf("username" to "viewer", "password" to "prism-test-password",
                 "_csrf" to csrf(page.body()))).statusCode())
+            val trends = viewer.send(HttpRequest.newBuilder(uri("/admin/experiments/${experiment.id}/conversion-trends"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(200, trends.statusCode())
+            assertTrue(trends.headers().firstValue("Cache-Control").orElse("").contains("no-store"))
             val query = mapOf("steps" to "$name\npurchase", "from" to funnelStart.toString(),
                 "until" to funnelStart.plusDays(2).toString(), "windowHours" to "24").entries.joinToString("&") {
                 URLEncoder.encode(it.key, StandardCharsets.UTF_8) + "=" + URLEncoder.encode(it.value, StandardCharsets.UTF_8)
@@ -1164,6 +1200,11 @@ class AdminMetricsIntegrationTest {
                 eventName = if (amount == null) "visit" else "purchase", amountMinor = amount, currency = currency,
                 refundedMinor = refunded))
         }
+        activity(customer("b-0", "B"), 0, 1500)
+        val beforeControl = get("/admin/experiments/$id/business?activity=visit")
+        assertTrue(beforeControl.contains("<span>비교 불가</span>"))
+        assertFalse(beforeControl.contains("<span>기준</span>"))
+
         val user = customer("a", "A")
         customer("a", "A", funnelStart.plusDays(2))
         activity(user, 0, 7000, 2000)
@@ -1174,7 +1215,7 @@ class AdminMetricsIntegrationTest {
         val other = customer("a2", "A")
         activity(other, 48)
         repeat(8) { customer("zero-$it", "A") }
-        repeat(10) { activity(customer("b-$it", "B"), 0, 1500) }
+        for (i in 1..9) activity(customer("b-$i", "B"), 0, 1500)
         service.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
         fun report(day: Long) = businessMetrics.report(id, "visit", funnelStart.plusDays(day).toInstant(ZoneOffset.UTC))
         val early = report(1)
@@ -1190,7 +1231,58 @@ class AdminMetricsIntegrationTest {
         assertEquals(1.99, result.revenue.single { it.currency == "USD" && it.variant == "A" }.net.toDouble())
         assertNotNull(result.revenue.single { it.currency == "KRW" && it.variant == "B" }.interval)
         val html = get("/admin/experiments/$id/business?activity=visit")
+        assertTrue(html.contains("<span>기준</span>"))
         assertTrue(html.contains("사용자당 순매출") && html.contains("10.00%"), html.take(300))
+    }
+
+    @Test
+    fun `conversion trends distinguish exposure cohorts from the actual first conversion day`() {
+        val exp = funnelExperiment("trend")
+        service.startExperiment(exp.id!!)
+        val detail = "/admin/experiments/${exp.id}"
+        val path = "$detail/conversion-trends"
+        assertEquals("[]", get(path))
+        assertFalse(get(detail).contains("id=\"conversion-charts\""))
+        fun see(user: String, day: Long, variant: String = "A") = impressions.save(ImpressionLogEntity(
+            experimentKey = exp.key, variant = variant, userId = user, timestamp = funnelStart.plusDays(day)))
+        fun goal(seen: ImpressionLogEntity, day: Long, user: String = seen.userId, variant: String = seen.variant,
+                 event: String = "purchase") {
+            conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = variant, userId = user,
+                impressionId = seen.id!!, timestamp = funnelStart.plusDays(day), eventName = event))
+        }
+        see("repeat-user", 0)
+        val repeat = see("repeat-user", 1)
+        goal(repeat, 4)
+        goal(repeat, 2)
+        val unconverted = see("no-goal", 0)
+        goal(unconverted, 0, event = "purchase ")
+        goal(repeat, 1, user = unconverted.userId)
+        goal(repeat, 1, variant = "B")
+        goal(see("repeat-user", 1, "B"), 0) // clock skew
+        funnelEvent(funnelExperiment("unrelated"), "other-user", "purchase", funnelStart)
+
+        val page = get(detail)
+        assertTrue(page.contains("id=\"conversion-charts\""))
+        assertTrue(page.contains("data-url=\"$path\""))
+        assertTrue(page.contains("data-rate=\"50.0\""))
+        val json = get(path)
+        assertFalse(json.contains("repeat-user"))
+        val data = ObjectMapper().readTree(json).associate { it["variant"].asText() to it["points"] }
+        val a = data.getValue("A")
+        assertEquals(listOf("2026-01-01", "2026-01-03"), a.map { it["day"].asText() })
+        assertEquals(2, a[0]["exposed"].asInt())
+        assertEquals(1, a[0]["cohortConverted"].asInt())
+        assertEquals(0, a[0]["cumulativeConverted"].asInt())
+        assertEquals(0, a[1]["exposed"].asInt())
+        assertEquals(1, a[1]["cumulativeConverted"].asInt())
+        val b = data.getValue("B").single()
+        assertEquals("2026-01-02", b["day"].asText())
+        assertEquals(1, b["cohortConverted"].asInt())
+        analytics.getExperimentStats(exp.key).stats.forEach { stats ->
+            val last = data.getValue(stats.variant).last()
+            assertEquals(stats.impressions, last["cumulativeExposed"].asLong())
+            assertEquals(stats.conversions, last["cumulativeConverted"].asLong())
+        }
     }
 
     private val funnelStart = java.time.LocalDateTime.of(2026, 1, 1, 0, 0)
@@ -1618,6 +1710,52 @@ class AdminMetricsIntegrationTest {
         assertFalse(invalid.body().contains("배정 완료!"))
         assertEquals(0L, impressions.count())
         assertEquals(0L, conversions.count())
+    }
+
+    @Test
+    fun `the logo is public while experiment charts require a session`() {
+        HttpClient.newHttpClient().use { guest ->
+            fun fetch(path: String) = guest.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString())
+            assertTrue(fetch("/login").body().contains("href=\"/prism.svg\""))
+            val logo = fetch("/prism.svg")
+            assertEquals(200, logo.statusCode())
+            assertTrue(logo.headers().firstValue("Content-Type").orElse("").startsWith("image/svg+xml"))
+            assertEquals(302, fetch("/admin/experiments/1/conversion-trends").statusCode())
+        }
+    }
+
+    @Test
+    fun `admin pages render one heading and mark the matching navigation link`() {
+        for (section in listOf("events", "simulator", "targeting", "pipeline", "population", "environments")) {
+            val page = get("/admin/$section")
+            assertEquals(1, Regex("""<header class="prism-page-head">""").findAll(page).count(), section)
+            assertEquals(1, Regex("aria-current=\"location\"").findAll(page).count(), section)
+            assertTrue(Regex("""<a [^>]*href="/admin/$section"[^>]*aria-current="location"[^>]*>""").containsMatchIn(page), section)
+        }
+    }
+
+    @Test
+    fun `unmapped admin paths render a styled 404 with a way back`() {
+        val request = HttpRequest.newBuilder(uri("/admin/missing-page")).header("Accept", "text/html").GET().build()
+        val response = http.send(request, HttpResponse.BodyHandlers.ofString())
+        assertEquals(404, response.statusCode())
+        val html = response.body()
+        assertTrue(html.contains("/css/admin.css"))
+        assertTrue(html.contains("오류 404"))
+        assertTrue(html.contains("""href="/admin/experiments">실험 목록으로 돌아가기"""))
+    }
+
+    @Test
+    fun `server failures render the styled fallback without exposing exception details`(@Autowired context: WebApplicationContext) {
+        val request = MockMvcRequestBuilders.get("/error").accept("text/html")
+            .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_STATUS_CODE, 500)
+            .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_MESSAGE, "internal details")
+        val response = MockMvcBuilders.webAppContextSetup(context).build().perform(request).andReturn().response
+        assertEquals(500, response.status)
+        val html = response.getContentAsString(StandardCharsets.UTF_8)
+        assertTrue(html.contains("/css/admin.css") && html.contains("오류 500"))
+        assertTrue(html.contains("잠시 후 다시 시도하세요."))
+        assertFalse(html.contains("internal details"))
     }
 
     @Test

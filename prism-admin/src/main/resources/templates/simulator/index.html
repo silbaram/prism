@@ -1,101 +1,77 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-    <div class="container">
-        <div class="mb-4">
-            <h2>실험 시뮬레이터</h2>
-            <p class="text-muted">특정 User ID가 어떤 그룹(Variant)에 배정되는지 테스트할 수 있습니다.</p>
-        </div>
-
-        <!-- 시뮬레이터 폼 -->
-        <div class="card shadow-sm mb-4">
-            <div class="card-body">
-                <form method="post" th:action="@{/admin/simulator/test}">
-                    <div class="row g-3">
-                        <div class="col-md-5">
-                            <label class="form-label fw-bold">실험 선택</label>
-                            <select name="experimentId" class="form-select" required
-                                    th:attr="data-selected=${selectedExperimentId}">
-                                <option value="">실험을 선택하세요</option>
-                                <option th:each="exp : ${experiments}"
-                                        th:value="${exp.id}"
-                                        th:text="${exp.key + ' (' + exp.status + ')'}"
-                                        th:selected="${selectedExperimentId != null && selectedExperimentId == exp.id}">
-                                    main_btn_color (ACTIVE)
-                                </option>
-                            </select>
-                        </div>
-                        <div class="col-md-5">
-                            <label class="form-label fw-bold">User ID</label>
-                            <input type="text" name="userId" class="form-control"
-                                   th:value="${userId}"
-                                   placeholder="예: user_12345"
-                                   required>
-                        </div>
-                        <div class="col-md-2 d-flex align-items-end">
-                            <button type="submit" class="btn btn-primary w-100">확인</button>
-                        </div>
-                        <div class="col-md-4">
-                            <label for="previewMode" class="form-label">점검 방식</label>
-                            <select id="previewMode" name="previewMode" class="form-select">
-                                <option value="CURRENT" th:selected="${previewMode != 'DRAFT'}">현재 상태 점검 (ACTIVE만 참여)</option>
-                                <option value="DRAFT" th:selected="${previewMode == 'DRAFT'}">설계 미리보기 (상태만 제외)</option>
-                            </select>
-                        </div>
-                        <div class="col-md-8">
-                            <label for="sampleAttributes" class="form-label">샘플 사용자 속성 (JSON)</label>
-                            <textarea id="sampleAttributes" name="attributes" class="form-control font-monospace" rows="4" maxlength="16000" th:text="${attributes == null ? '{}' : attributes}" placeholder='{"age":25,"country":"KR","premium":true}'></textarea>
-                            <div class="form-text">문자열·숫자·불리언·null을 지원합니다. 속성 누락과 자료형 불일치는 실제 평가기와 동일하게 판정합니다.</div>
-                        </div>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::.prism-page})}">
+<div class="prism-page prism-form-page">
+    <th:block th:replace="~{layout/page :: heading('실험 시뮬레이터', '사용자 ID와 속성으로 배정 결과를 미리 확인합니다. 노출과 전환은 기록되지 않습니다.', ~{})}"></th:block>
+    <!-- 시뮬레이터 폼 -->
+    <div class="prism-panel mb-4">
+        <header class="prism-panel-head"><h3>배정 조건</h3></header>
+        <div class="prism-panel-body">
+            <form method="post" th:action="@{/admin/simulator/test}">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label class="form-label" for="experimentId">실험 선택</label>
+                        <select id="experimentId" name="experimentId" class="form-select" required
+                                th:attr="data-selected=${selectedExperimentId}">
+                            <option value="">실험을 선택하세요</option>
+                            <option th:each="exp : ${experiments}"
+                                    th:value="${exp.id}"
+                                    th:text="${exp.key + ' (' + exp.status + ')'}"
+                                    th:selected="${selectedExperimentId != null && selectedExperimentId == exp.id}">
+                                main_btn_color (ACTIVE)
+                            </option>
+                        </select>
                     </div>
-                </form>
-            </div>
-        </div>
-
-        <!-- 결과 표시 -->
-        <div th:if="${simulationError != null}" class="alert alert-danger" th:text="${simulationError}"></div>
-        <div th:if="${simulation != null}" class="card card-body mb-3">
-            <p class="mb-1">타기팅: <strong th:text="${simulation.targetingMatched ? '일치' : '불일치'}"></strong> · <span th:text="${simulation.reason}"></span></p>
-            <p class="mb-1" th:each="match, stat : ${simulation.ruleMatches}">규칙 <span th:text="${stat.count}"></span>: <span th:text="${match ? '일치' : '불일치'}"></span></p>
-            <p class="mb-0 text-muted" th:if="${simulation.stickyBucketing}">배정 유지 사용 중: 저장된 최초 배정은 조회하지 않으므로 실제 유지 변형과 다를 수 있습니다.</p>
-        </div>
-        <div th:if="${simulationCompleted == true and result == null}" class="alert alert-info">
-            <strong>미참여</strong>: <span th:text="${simulation.reason}"></span>
-        </div>
-        <div th:if="${result != null}" class="card shadow-sm border-success">
-            <div class="card-header bg-success text-white">
-                <h5 class="mb-0">🎯 배정 결과</h5>
-            </div>
-            <div class="card-body">
-                <div class="alert alert-success mb-0">
-                    <h4 class="alert-heading">배정 완료!</h4>
-                    <p class="mb-0" style="font-size: 1.1rem;">
-                        User <strong th:text="${userId}">user_12345</strong>님은
-                        <span class="badge bg-primary" style="font-size: 1rem;" th:text="${result}">variant_a</span>
-                        그룹에 배정됩니다.
-                    </p>
+                    <div class="col-md-6">
+                        <label class="form-label" for="userId">사용자 ID</label>
+                        <input id="userId" type="text" name="userId" class="form-control"
+                               th:value="${userId}"
+                               placeholder="예: user_12345"
+                               required>
+                    </div>
+                    <div class="col-md-4">
+                        <label for="previewMode" class="form-label">점검 방식</label>
+                        <select id="previewMode" name="previewMode" class="form-select">
+                            <option value="CURRENT" th:selected="${previewMode != 'DRAFT'}">현재 상태 점검 (ACTIVE만 참여)</option>
+                            <option value="DRAFT" th:selected="${previewMode == 'DRAFT'}">설계 미리보기 (상태만 제외)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-8">
+                        <label for="sampleAttributes" class="form-label">샘플 사용자 속성 (JSON)</label>
+                        <textarea id="sampleAttributes" name="attributes" class="form-control font-monospace" rows="4" maxlength="16000" th:text="${attributes == null ? '{}' : attributes}" placeholder='{"age":25,"country":"KR","premium":true}'></textarea>
+                        <div class="form-text">문자열·숫자·불리언·null을 지원합니다. 속성 누락과 자료형 불일치는 실제 평가기와 동일하게 판정합니다.</div>
+                    </div>
                 </div>
-            </div>
-        </div>
-
-        <!-- 사용 안내 -->
-        <div class="mt-4">
-            <div class="card shadow-sm border-info">
-                <div class="card-header bg-info text-white">
-                    <h6 class="mb-0">💡 사용 안내</h6>
+                <div class="prism-action-group mt-3">
+                    <button type="submit" class="btn btn-primary">배정 결과 확인</button>
                 </div>
-                <div class="card-body">
-                    <ul class="mb-0">
-                        <li>참여 비율, 실험 기간, 레이어와 전역 홀드아웃을 확인합니다. 저장된 최초 배정은 조회하지 않는 미리보기입니다.</li>
-                        <li>참여 사용자는 동일한 User ID와 변형 설정에서 같은 그룹에 배정됩니다.</li>
-                        <li>User ID를 변경하면 다른 그룹에 배정될 수 있습니다.</li>
-                        <li>실제 코어 평가기로 사용자 속성과 타기팅 규칙을 확인합니다. 현재 상태 점검은 ACTIVE만 참여하며, 설계 미리보기는 상태만 제외하고 기간 등 나머지 조건을 적용합니다.</li>
-                        <li>시뮬레이션은 노출·전환을 기록하지 않습니다.</li>
-                        <li>각 Variant의 가중치(weight)에 따라 배정 확률이 결정됩니다.</li>
-                    </ul>
-                </div>
-            </div>
+            </form>
         </div>
     </div>
-</th:block>
+
+    <!-- 결과 표시 -->
+    <div th:if="${simulationError != null}" class="alert alert-danger" th:text="${simulationError}"></div>
+    <div th:if="${simulation != null}" class="card card-body mb-3">
+        <p class="mb-1">타기팅: <strong th:text="${simulation.targetingMatched ? '일치' : '불일치'}"></strong> · <span th:text="${simulation.reason}"></span></p>
+        <p class="mb-1" th:each="match, stat : ${simulation.ruleMatches}">규칙 <span th:text="${stat.count}"></span>: <span th:text="${match ? '일치' : '불일치'}"></span></p>
+        <p class="mb-0 text-muted" th:if="${simulation.stickyBucketing}">배정 유지 사용 중: 저장된 최초 배정은 조회하지 않으므로 실제 유지 변형과 다를 수 있습니다.</p>
+    </div>
+    <div th:if="${simulationCompleted == true and result == null}" class="alert alert-info">
+        <strong>미참여</strong>: <span th:text="${simulation.reason}"></span>
+    </div>
+    <section th:if="${result != null}" class="prism-panel prism-panel-body mb-3" role="status">
+        <h3>배정 결과 <span class="prism-status prism-status-active">배정 완료!</span></h3>
+        <p>사용자 <strong th:text="${userId}"></strong>에게 <strong class="prism-result-count" th:text="${result}"></strong> 변형이 표시됩니다.</p>
+    </section>
+    <details class="prism-panel prism-panel-body prism-help">
+        <summary>시뮬레이터 사용 안내</summary>
+        <ul class="mb-0 mt-2">
+            <li>참여 비율, 실험 기간, 레이어와 전역 홀드아웃을 확인합니다. 저장된 최초 배정은 조회하지 않는 미리보기입니다.</li>
+            <li>참여 사용자는 동일한 User ID와 변형 설정에서 같은 그룹에 배정됩니다.</li>
+            <li>User ID를 변경하면 다른 그룹에 배정될 수 있습니다.</li>
+            <li>실제 코어 평가기로 사용자 속성과 타기팅 규칙을 확인합니다. 현재 상태 점검은 ACTIVE만 참여하며, 설계 미리보기는 상태만 제외하고 기간 등 나머지 조건을 적용합니다.</li>
+            <li>시뮬레이션은 노출·전환을 기록하지 않습니다.</li>
+            <li>각 Variant의 가중치(weight)에 따라 배정 확률이 결정됩니다.</li>
+        </ul>
+    </details>
+</div>
 </html>

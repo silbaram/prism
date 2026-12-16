@@ -156,13 +156,25 @@
             <th:block th:if="${metricReport != null}">
                 <section th:replace="~{experiment/metric-results :: results(${metricReport}, ${experiment.goalEventName})}"></section>
             </th:block>
-            <section class="prism-panel">
-                <header class="prism-panel-head"><h3>변형별 전환 성과</h3></header>
-                <div class="prism-panel-body">
-                    <p class="mb-1"><span class="text-muted me-1">목표 이벤트</span>
-                        <code th:text="${stats.goalEventName}"></code>
-                    </p>
-                    <p class="small text-muted mb-0">전환율은 노출 사용자 중 목표 이벤트를 기록한 사용자의 비율입니다. 사용자는 변형마다 한 번씩 집계하며, 신뢰구간은 95% Wilson 구간입니다.</p>
+            <section id="conversion-performance" class="prism-panel">
+                <header class="prism-panel-head prism-performance-head">
+                    <h3>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 15v-3m5 3V6m5 9V9"/></svg>
+                        변형별 전환 성과
+                    </h3>
+                    <span class="prism-chart-goal">목표 이벤트 <code th:text="${stats.goalEventName}"></code></span>
+                </header>
+                <th:block th:if="${!stats.stats.?[impressions > 0].empty}">
+                    <div th:replace="~{experiment/conversion-charts :: charts}"></div>
+                </th:block>
+                <div class="prism-result-heading">
+                    <h4>전체 기간 요약</h4>
+                    <details class="prism-help">
+                        <summary>집계 기준</summary>
+                        <p>전환율은 노출 사용자 중 목표 이벤트를 기록한 사용자의 비율입니다. 사용자는 변형마다 한 번씩 집계합니다. 그래프에서 기간을 변경해도 아래 표는 전체 기간을 표시합니다.</p>
+                        <p>큰 점은 각 변형의 전환율이고 색 띠는 95% Wilson 신뢰구간입니다. 변형 간 차이의 유의성은 실험 검정에서 확인하세요.</p>
+                        <p>날짜는 UTC 기준입니다. 일별 전환율은 첫 노출일에, 누적 전환은 첫 목표 달성일에 반영합니다. 노출보다 이른 전환 기록은 첫 노출일에 포함합니다.</p>
+                    </details>
                 </div>
                 <div class="table-responsive" tabindex="0" role="region" aria-label="변형별 전환 성과 표">
                     <table class="table table-hover prism-results-table" role="table" aria-label="변형별 전환 성과">
@@ -174,7 +186,10 @@
                             <th scope="col" role="columnheader" class="text-end">95% 신뢰구간</th>
                         </tr></thead>
                         <tbody role="rowgroup">
-                        <tr role="row" th:each="stat : ${stats.stats}">
+                        <tr role="row" th:each="stat : ${stats.stats}"
+                            th:data-control="${stat.variant == comparisonBasis.control}"
+                            th:attr="data-exposed=${stat.impressions},data-converted=${stat.conversions},data-rate=${stat.cvr},
+                                     data-lower=${stat.confidenceInterval?.lower},data-upper=${stat.confidenceInterval?.upper}">
                             <th scope="row" role="rowheader" th:text="${stat.variant}"></th>
                             <td class="text-end" role="cell">
                                 <span class="prism-mobile-label" aria-hidden="true">노출 사용자</span>

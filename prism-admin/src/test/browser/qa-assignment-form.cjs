@@ -131,3 +131,31 @@ test('a millisecond QA expiry can be changed to a whole second in Chromium', opt
         assert.equal(await expiry.inputValue(), minute);
     });
 });
+
+test('QA assignments keep labels and actions on narrow screens', options, async t => {
+    await withDraft(t, async (page, qaUrl) => {
+        await open(page, qaUrl);
+        const userId = 'qa-' + 'long-id-'.repeat(23);
+        const created = await page.request.post(qaUrl, {maxRedirects: 0, form: {
+            userId, variant: 'A', expiresAt: tomorrow(), _csrf: await csrf(page)
+        }});
+        assert.equal(created.status(), 302);
+        await open(page, qaUrl);
+        const table = page.locator('main table');
+        for (const width of [1440, 768, 390]) {
+            await page.setViewportSize({width, height: 850});
+            const layout = await table.evaluate(el => ({
+                fits: el.parentElement.scrollWidth <= el.parentElement.clientWidth &&
+                    document.documentElement.scrollWidth <= window.innerWidth,
+                labels: Array.from(el.tBodies[0].rows[0].cells, cell => getComputedStyle(cell, '::before').content),
+                columns: Array.from(el.tHead.rows[0].cells, cell => cell.textContent.trim())
+            }));
+            assert.ok(layout.fits, 'overflow at ' + width);
+            if (width === 390) {
+                layout.columns.forEach((column, i) => assert.ok(layout.labels[i].includes(column), column));
+                await table.getByRole('link', {name: '수정'}).click();
+                assert.equal(await page.locator('#qa-user-id').inputValue(), userId);
+            }
+        }
+    });
+});

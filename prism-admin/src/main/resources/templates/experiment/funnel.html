@@ -1,21 +1,18 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-<div class="container">
-    <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
-        <h3 class="text-break" th:text="${experiment.key + ' · 순서형 퍼널'}">순서형 퍼널</h3>
-        <div class="d-flex flex-wrap gap-2">
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::.prism-page})}">
+<div class="prism-page">
+    <th:block th:replace="~{layout/page :: heading('순서형 퍼널', '이벤트의 순서와 제한 시간을 정해 단계별 전환과 이탈을 비교합니다.', ~{::#page-actions})}">
+        <div id="page-actions" class="prism-action-group">
             <a th:href="@{/admin/experiments/{id}/funnels(id=${experiment.id})}" class="btn btn-outline-primary">저장된 퍼널</a>
-            <a th:href="@{/admin/experiments/{id}(id=${experiment.id})}" class="btn btn-outline-secondary">실험 상세</a>
         </div>
-    </div>
+    </th:block>
     <div th:if="${savedFunnel != null}" class="alert alert-info">
         <strong style="white-space: pre-wrap; overflow-wrap: anywhere" th:text="${savedFunnel.name}"></strong>
         <span th:text="${' · ' + savedFunnel.periodLabel}"></span>
         <p class="small mb-1">아래에는 이번 조회에 적용한 실제 기간을 표시합니다. 사용자 목록에서도 이 기간을 유지합니다. 조회 조건을 바꾸어도 저장된 조건은 수정되지 않습니다.</p>
         <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/funnels/{funnelId}/edit(id=${experiment.id},funnelId=${savedFunnel.id})}">저장된 조건 수정</a>
     </div>
-    <form method="get" th:action="@{/admin/experiments/{id}/funnel(id=${experiment.id})}" class="card p-3 mb-3">
+    <form method="get" th:action="@{/admin/experiments/{id}/funnel(id=${experiment.id})}" class="prism-panel prism-panel-body mb-3">
         <div class="mb-3">
             <label for="steps" class="form-label">이벤트 순서 (한 줄에 하나, 2–8개)</label>
             <textarea id="steps" name="steps" class="form-control" rows="3" maxlength="4096" required
@@ -28,41 +25,73 @@
             </div>
             <div class="form-text">다른 실험에서 발견한 이름도 검색됩니다. 현재 실험의 수집 여부는 <a th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계</a>에서 확인하세요.</div>
         </div>
-        <div class="row mb-3">
-            <div class="col"><label for="from">조회 시작 (UTC, 포함)</label>
+        <div class="row g-3 mb-3">
+            <div class="col-lg-4"><label class="form-label" for="from">조회 시작 (UTC, 포함)</label>
                 <input id="from" name="from" th:type="${fromInputType}" step="0.001" maxlength="32" placeholder="2026-01-01T00:00:00.123456" class="form-control" th:value="${from}" required></div>
-            <div class="col"><label for="until">조회 종료 (UTC, 제외)</label>
+            <div class="col-lg-4"><label class="form-label" for="until">조회 종료 (UTC, 제외)</label>
                 <input id="until" name="until" th:type="${untilInputType}" step="0.001" maxlength="32" placeholder="2026-01-01T00:00:00.123456" class="form-control" th:value="${until}" required></div>
-            <div class="col"><label for="windowHours">첫 단계 이후 제한 시간</label>
+            <div class="col-lg-4"><label class="form-label" for="windowHours">첫 단계 이후 제한 시간</label>
                 <div class="input-group"><input id="windowHours" name="windowHours" type="number" min="1" max="720"
                     class="form-control" th:value="${windowHours}" required><span class="input-group-text">시간</span></div></div>
         </div>
         <div class="form-text mb-3">마이크로초가 포함된 시각은 정밀도를 유지하도록 UTC 날짜·시간 문자열로 표시합니다.</div>
-        <div class="d-flex flex-wrap gap-2">
+        <div class="prism-action-group">
             <button type="submit" class="btn btn-primary">퍼널 조회</button>
             <button th:if="${canManageExperiments}" type="submit" class="btn btn-outline-primary"
                     th:formaction="@{/admin/experiments/{id}/funnels/new(id=${experiment.id})}" name="periodMode" value="FIXED">현재 조건 저장</button>
         </div>
     </form>
-    <p>조회 기간 안의 최초 1단계 이벤트를 기준으로 사용자·변형별 한 번 집계합니다. 이후 단계는 앞 단계보다 늦고,
-        첫 단계부터 제한 시간 미만이어야 합니다. 중간에 다른 이벤트가 있어도 괜찮지만 단계 건너뛰기는 인정하지 않습니다.
-        1단계 반복으로 제한 시간을 다시 시작하지 않으며, 같은 시각의 이벤트로는 다음 단계로 진행하지 않습니다.</p>
-    <p>제한 시간이 조회 종료까지 끝나지 않은 사용자는 관측 중으로 따로 표시하고 아래 전환율에서 제외합니다.
-        분모는 실험 전체 노출자가 아닌 1단계 수행자입니다. 동일 사용자가 여러 변형에 노출되면 각 변형에 집계될 수 있습니다.
-        기술 통계이며 승자·유의성·인과 효과를 판정하지 않습니다. 늦게 수집된 이벤트로 결과가 달라질 수 있습니다.</p>
+    <details class="prism-help mb-3">
+        <summary>퍼널 전환율과 관측 중 사용자 집계 기준</summary>
+        <p>조회 기간 안의 최초 1단계 이벤트를 기준으로 사용자·변형별 한 번 집계합니다. 이후 단계는 앞 단계보다 늦고,
+            첫 단계부터 제한 시간 미만이어야 합니다. 중간에 다른 이벤트가 있어도 괜찮지만 단계 건너뛰기는 인정하지 않습니다.
+            1단계 반복으로 제한 시간을 다시 시작하지 않으며, 같은 시각의 이벤트로는 다음 단계로 진행하지 않습니다.</p>
+        <p>제한 시간이 조회 종료까지 끝나지 않은 사용자는 관측 중으로 따로 표시하고 아래 전환율에서 제외합니다.
+            분모는 실험 전체 노출자가 아닌 1단계 수행자입니다. 동일 사용자가 여러 변형에 노출되면 각 변형에 집계될 수 있습니다.
+            기술 통계이며 승자·유의성·인과 효과를 판정하지 않습니다. 늦게 수집된 이벤트로 결과가 달라질 수 있습니다.</p>
+    </details>
     <p th:if="${report == null}" class="text-muted">분석할 이벤트 순서와 기간을 입력하세요. 기존 이벤트별 집계나 목표 CVR과 집계 기준이 다릅니다.</p>
     <div th:if="${report != null}">
-        <section th:each="group : ${report.groups}" class="card p-3 mb-3">
-            <h4 th:text="${group.variant}">A</h4>
+        <section class="prism-panel prism-panel-body prism-funnel mb-3" id="funnel-comparison" hidden
+                 th:data-planned="${report.basis.planned}" aria-labelledby="funnel-chart-title">
+            <header>
+                <h3 id="funnel-chart-title">단계별 전환과 이탈</h3>
+                <div class="prism-chart-ranges" role="group" aria-label="퍼널 전환율 기준">
+                    <button type="button" data-base="first" aria-pressed="true">첫 단계 대비</button>
+                    <button type="button" data-base="previous" aria-pressed="false">이전 단계 대비</button>
+                </div>
+            </header>
+            <p class="prism-funnel-note"></p>
+            <div class="prism-funnel-steps"></div>
+            <p class="prism-funnel-foot">이탈률은 직전 단계 도달자 기준입니다. 관측 중인 사용자는 제외합니다.</p>
+            <template>
+                <div class="prism-funnel-row">
+                    <strong class="prism-variant-tag"></strong>
+                    <a class="prism-reached"></a>
+                    <progress max="100" aria-hidden="true"></progress>
+                    <strong class="prism-funnel-rate"></strong>
+                    <span class="prism-gap"></span>
+                    <a class="prism-lost"></a>
+                </div>
+            </template>
+        </section>
+        <script type="module" th:src="@{/js/funnel-comparison.mjs}"></script>
+        <section th:each="group : ${report.groups}" class="prism-panel prism-panel-body mb-3"
+                 th:data-control="${group.variant == report.basis.control}" data-funnel-group>
+            <h3 th:text="${group.variant}">A</h3>
             <p>관측 중 사용자: <a th:text="${group.pendingUsers}" th:href="@{/admin/experiments/{id}/funnel/users(id=${experiment.id},steps=${steps},from=${from},until=${until},windowHours=${windowHours},variant=${group.variant},stage=1,selection='PENDING')}">0</a>명</p>
-            <div class="table-responsive"><table class="table">
-                <thead><tr><th>단계</th><th>이벤트</th><th>고유 사용자</th><th>이전 단계 대비</th><th>첫 단계 대비</th><th>다음 단계 미도달</th></tr></thead>
-                <tbody><tr th:each="stage, state : ${group.stages}">
-                    <td th:text="${state.count}">1</td><td th:text="${stage.eventName}">purchase</td>
-                    <td><a th:text="${stage.users}" th:href="@{/admin/experiments/{id}/funnel/users(id=${experiment.id},steps=${steps},from=${from},until=${until},windowHours=${windowHours},variant=${group.variant},stage=${state.count},selection='REACHED')}">0</a></td>
-                    <td th:text="${stage.fromPreviousPercent == null ? '—' : #numbers.formatDecimal(stage.fromPreviousPercent, 1, 2) + '%'}">—</td>
-                    <td th:text="${stage.fromFirstPercent == null ? '—' : #numbers.formatDecimal(stage.fromFirstPercent, 1, 2) + '%'}">—</td>
-                    <td><a th:if="${!state.last}" th:text="${stage.users - group.stages[state.index + 1].users}" th:href="@{/admin/experiments/{id}/funnel/users(id=${experiment.id},steps=${steps},from=${from},until=${until},windowHours=${windowHours},variant=${group.variant},stage=${state.count + 1},selection='MISSING')}"></a><span th:if="${state.last}">—</span></td>
+            <div class="table-responsive prism-table-wrap"><table class="table">
+                <thead><tr><th scope="col">단계</th><th scope="col">이벤트</th><th scope="col">고유 사용자</th><th scope="col">이전 단계 대비</th><th scope="col">첫 단계 대비</th><th scope="col">다음 단계 미도달</th></tr></thead>
+                <tbody><tr th:each="stage, state : ${group.stages}"
+                           th:attr="data-users=${stage.users},data-first=${stage.fromFirstPercent},data-previous=${stage.fromPreviousPercent}">
+                    <td data-label="단계" th:text="${state.count}">1</td><td data-label="이벤트" data-step-name th:text="${stage.eventName}">purchase</td>
+                    <td data-label="고유 사용자"><a data-reached th:text="${stage.users}" th:href="@{/admin/experiments/{id}/funnel/users(id=${experiment.id},steps=${steps},from=${from},until=${until},windowHours=${windowHours},variant=${group.variant},stage=${state.count},selection='REACHED')}">0</a></td>
+                    <td data-label="이전 단계 대비" th:text="${stage.fromPreviousPercent == null ? '—' : #numbers.formatDecimal(stage.fromPreviousPercent, 1, 2) + '%'}">—</td>
+                    <td data-label="첫 단계 대비">
+                        <span th:text="${stage.fromFirstPercent == null ? '—' : #numbers.formatDecimal(stage.fromFirstPercent, 1, 2) + '%'}">—</span>
+                        <progress th:if="${stage.fromFirstPercent != null}" class="prism-share" max="100" th:value="${stage.fromFirstPercent}" aria-hidden="true"></progress>
+                    </td>
+                    <td data-label="다음 단계 미도달"><a data-missing th:if="${!state.last}" th:text="${stage.users - group.stages[state.index + 1].users}" th:href="@{/admin/experiments/{id}/funnel/users(id=${experiment.id},steps=${steps},from=${from},until=${until},windowHours=${windowHours},variant=${group.variant},stage=${state.count + 1},selection='MISSING')}"></a><span th:if="${state.last}">—</span></td>
                 </tr></tbody>
             </table></div>
         </section>
@@ -70,5 +99,4 @@
     </div>
     <script th:src="@{/js/event-picker.js}" th:data-suggestions-url="@{/admin/events/suggestions}" defer></script>
 </div>
-</th:block>
 </html>

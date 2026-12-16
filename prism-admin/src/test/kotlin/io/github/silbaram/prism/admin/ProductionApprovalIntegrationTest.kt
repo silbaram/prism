@@ -133,6 +133,8 @@ class ProductionApprovalIntegrationTest {
                 val choose = withoutReason + ("exceptionReason" to "결제 단계 접근성 복구")
                 submit(writer, "$path/release", choose)
                 val summary = get(reviewer, "/admin/approvals")
+                assertTrue(Regex("""<a [^>]*href="/admin/approvals"[^>]*aria-current="location"[^>]*>""").containsMatchIn(summary))
+                assertTrue(summary.contains("<span>운영 승인</span>"))
                 assertTrue(summary.contains("주 지표 악화") && summary.contains("차이 -50.00%p"))
                 assertTrue(summary.contains("결제 단계 접근성 복구"))
                 assertNull(features.definition("checkout.price").liveExperimentId)

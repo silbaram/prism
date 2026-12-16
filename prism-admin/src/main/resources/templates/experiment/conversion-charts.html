@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<div th:fragment="charts" id="conversion-charts" class="prism-charts" hidden
+     th:data-planned="${comparisonBasis.planned}"
+     th:data-url="@{/admin/experiments/{id}/conversion-trends(id=${experiment.id})}"
+     th:data-library="@{/webjars/echarts/6.1.0/dist/echarts.min.js}">
+    <div class="prism-chart-modes" role="group" aria-label="전환 성과 그래프">
+        <button type="button" data-view="comparison" aria-pressed="true">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v14M7 5h7M7 10h10M7 15h4"/></svg>전환율 비교
+        </button>
+        <button type="button" data-view="interval" aria-pressed="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 7v6m16-6v6M2 10h5m6 0h5"/><circle cx="10" cy="10" r="3"/></svg>95% 신뢰구간
+        </button>
+        <button type="button" data-view="daily" aria-pressed="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 14 5-6 4 4 7-8m-5 0h5v5"/></svg>일별 전환율
+        </button>
+        <button type="button" data-view="cumulative" aria-pressed="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 4v13h16M5 13l4-5 4 2 5-6v9Z"/></svg>누적 사용자
+        </button>
+    </div>
+    <div class="prism-chart-period" hidden>
+        <div class="prism-chart-ranges" role="group" aria-label="마지막 기록일 기준 기간">
+            <button type="button" data-days="7">7일</button>
+            <button type="button" data-days="30">30일</button>
+            <button type="button" data-days="90">90일</button>
+        </div>
+        <button class="prism-date-toggle" type="button" aria-expanded="false" aria-controls="chart-dates">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="2"/><path d="M6 2v4m8-4v4M3 9h14"/></svg>
+            <span class="visually-hidden">조회 기간 변경</span><span data-range-label></span>
+        </button>
+        <form class="prism-chart-dates" id="chart-dates" hidden>
+            <label>시작일 (UTC)<input class="form-control" type="date" name="from" required></label>
+            <label>종료일 (포함)<input class="form-control" type="date" name="to" required></label>
+            <button type="submit" class="btn btn-primary">기간 적용</button>
+        </form>
+    </div>
+    <div class="prism-chart-caption">
+        <h4 class="mb-0" data-chart-title></h4>
+        <div class="prism-interval-key" hidden>
+            <span>전환율</span><span>95% 신뢰구간</span>
+        </div>
+        <select class="form-select" aria-label="누적 지표" hidden>
+            <option value="cumulativeExposed">노출 사용자</option>
+            <option value="cumulativeConverted">전환 사용자</option>
+        </select>
+    </div>
+    <p class="prism-chart-hint" data-chart-hint></p>
+    <p class="prism-chart-update" hidden>페이지를 연 뒤 집계 수치가 바뀌었습니다. 최신 표를 보려면 새로고침하세요.</p>
+    <p role="status" hidden></p>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-retry hidden>다시 시도</button>
+    <div class="prism-series-tools" hidden>
+        <div class="prism-chart-legend" role="group" aria-label="그래프에 표시할 변형"></div>
+        <span class="prism-visible-period"></span>
+        <button type="button" data-fit aria-pressed="false" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V4h4m6 0h4v4m0 4v4h-4m-6 0H3v-4M6 10h8"/></svg>데이터 맞춤
+        </button>
+    </div>
+    <div class="prism-chart-frame">
+        <div class="prism-chart-plot" aria-hidden="true"></div>
+    </div>
+    <div class="prism-impact" hidden></div>
+    <details class="prism-help" hidden>
+        <summary>조회 기간의 일별 수치</summary>
+        <div class="table-responsive prism-table-wrap">
+            <table class="table">
+                <thead><tr><th scope="col">날짜 (UTC)</th><th scope="col">변형</th>
+                    <th scope="col">첫 노출</th><th scope="col">이 중 전환</th><th scope="col">전환율</th>
+                    <th scope="col">누적 노출</th><th scope="col">누적 전환</th></tr></thead>
+                <tbody></tbody>
+            </table>
+        </div>
+    </details>
+    <script type="module" th:src="@{/js/conversion-charts.mjs}"></script>
+</div>
+</html>

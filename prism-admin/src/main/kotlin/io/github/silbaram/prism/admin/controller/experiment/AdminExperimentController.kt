@@ -364,7 +364,7 @@ class AdminExperimentController(
     // 7. 실험 상세 페이지
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long, model: Model): String {
-        val experiment = experimentService.getExperimentById(id)
+        val experiment = experimentService.getExperimentWithVariants(id)
         model.addAttribute("experiment", experiment)
         model.addAttribute("changes", experimentService.getChangeHistory(id))
         val preparing = (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) &&
@@ -390,7 +390,9 @@ class AdminExperimentController(
             model.addAttribute("hasConversion", stats.stats.any { it.conversions > 0 })
             model.addAttribute("openAlert", experiment.guardrailEventNames.isNotEmpty() && overview.hasOpenAlert(id))
         }
-        if (plans.primaryMetric(id) != PrimaryMetric.CONVERSION_RATE)
+        val basis = plans.comparisonBasis(experiment)
+        model.addAttribute("comparisonBasis", basis)
+        if (basis.primaryMetric != PrimaryMetric.CONVERSION_RATE)
             model.addAttribute("metricReport", analysis.report(id))
         else model.addAttribute("sampleProgress", sampleProgress.get(id))
         if (experiment.status == ExperimentStatus.ENDED) {

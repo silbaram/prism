@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Prism Admin</title>
+    <link rel="icon" type="image/svg+xml" th:href="@{/prism.svg}">
     <link th:href="@{/webjars/bootstrap/5.3.8/css/bootstrap.min.css}" rel="stylesheet">
     <link th:href="@{/css/admin.css}" rel="stylesheet">
     <script th:src="@{/js/admin-nav.js}" defer></script>
@@ -22,8 +23,12 @@
         <nav id="prism-navigation" class="prism-nav" aria-label="관리 메뉴">
             <div class="prism-nav-group">
                 <p>실험</p>
-                <a th:if="${canManageExperiments}" th:href="@{/admin/environments}">환경과 실험 이관</a>
-                <a th:if="${production == true and (canApprove == true or canManageExperiments == true)}" th:href="@{/admin/approvals}">운영 승인</a>
+                <a th:if="${canManageExperiments}" th:href="@{/admin/environments}"
+                   th:attr="aria-current=${section == 'environments' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">⇄</span> 환경과 실험 이관</a>
+                <a th:if="${production == true and (canApprove == true or canManageExperiments == true)}" th:href="@{/admin/approvals}"
+                   th:attr="aria-current=${section == 'approvals' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">✓</span> 운영 승인</a>
                 <a th:href="@{/admin/experiments}" th:attr="aria-current=${section == 'experiments' ? 'location' : null}">
                     <span class="prism-nav-icon" aria-hidden="true">⊞</span> 실험 목록</a>
                 <a th:href="@{/admin/features}" th:attr="aria-current=${section == 'features' ? 'location' : null}">
@@ -47,6 +52,8 @@
     <div class="prism-workspace">
         <header class="prism-topbar">
             <div class="prism-location" th:switch="${section}">
+                <span th:case="'environments'">환경과 실험 이관</span>
+                <span th:case="'approvals'">운영 승인</span>
                 <span th:case="'features'">기능 설정</span>
                 <span th:case="'events'">이벤트 카탈로그</span>
                 <span th:case="'simulator'">시뮬레이터</span>

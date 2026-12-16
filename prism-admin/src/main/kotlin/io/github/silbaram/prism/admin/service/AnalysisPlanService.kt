@@ -9,6 +9,8 @@ import org.springframework.security.core.context.SecurityContextHolder
 import java.time.*
 import io.github.silbaram.prism.admin.exception.requireValidInput as require
 
+data class ComparisonBasis(val control: String?, val planned: Boolean, val primaryMetric: PrimaryMetric)
+
 data class AnalysisPlanInput(val controlVariant: String, val outcomeHours: Int = 24, val latenessHours: Int = 24,
     val segments: Map<String, List<String>> = emptyMap(), val cupedEnabled: Boolean = false, val baselineCutoff: LocalDateTime? = null, val baselineMetric: String? = null,
     val sampleDesign: SampleDesignInput? = null, val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
@@ -24,6 +26,16 @@ class AnalysisPlanService(private val population: PopulationService, private val
 
     @Transactional(readOnly = true)
     fun primaryMetric(id: Long): PrimaryMetric = plans.findById(id).orElse(null)?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
+
+    @Transactional(readOnly = true)
+    fun comparisonBasis(experiment: ExperimentEntity): ComparisonBasis {
+        val plan = plans.findById(requireNotNull(experiment.id)).orElse(null)
+        return ComparisonBasis(
+            plan?.controlVariant ?: experiment.variants.firstOrNull { it.weight > 0 }?.name,
+            plan != null,
+            plan?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
+        )
+    }
 
     @Transactional(readOnly = true)
     fun previewSampleDesign(id: Long, input: SampleDesignInput, control: String, outcomeHours: Int, latenessHours: Int): SampleDesign {

@@ -1,10 +1,13 @@
 <!DOCTYPE html>
-<html xmlns:th="http://www.thymeleaf.org">
-<th:block th:replace="~{layout/default :: layout(~{::div})}">
-<div class="container">
-    <h2>타기팅 속성</h2>
-    <p class="text-muted">서비스가 SDK에 전달하는 속성의 이름과 자료형을 등록하세요. 등록은 사용자 데이터 수집이나 실험 규칙 변경을 만들지 않습니다.</p>
-    <form th:if="${canManageExperiments}" th:action="@{/admin/targeting/attributes}" method="post" class="card card-body mb-4">
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::.prism-page})}">
+<div class="prism-page prism-form-page">
+    <th:block th:replace="~{layout/page :: heading('타기팅 속성', '서비스가 SDK에 전달하는 속성의 이름과 자료형을 등록하세요. 등록해도 사용자 데이터와 실험 규칙은 바뀌지 않습니다.', ~{::#page-actions})}">
+        <div id="page-actions" class="prism-action-group">
+            <a th:href="@{/admin/experiments}" class="btn btn-outline-secondary">실험 목록</a>
+        </div>
+    </th:block>
+    <form th:if="${canManageExperiments}" th:action="@{/admin/targeting/attributes}" method="post" class="prism-panel prism-panel-body mb-4">
+        <h3>새 속성 등록</h3>
         <div class="row g-2">
             <div class="col-md-3"><label class="form-label" for="attrName">속성 이름</label><input id="attrName" name="name" class="form-control" maxlength="255" required placeholder="country"></div>
             <div class="col-md-2"><label class="form-label" for="attrType">자료형</label><select id="attrType" name="type" class="form-select"><option value="STRING">문자열</option><option value="NUMBER">숫자</option><option value="BOOLEAN">불리언</option></select></div>
@@ -12,11 +15,9 @@
             <div class="col-md-2 d-flex align-items-end"><button class="btn btn-primary w-100">등록</button></div>
         </div>
     </form>
-    <div class="table-responsive"><table class="table table-striped"><thead><tr><th>속성</th><th>자료형</th><th>설명</th></tr></thead><tbody>
-        <tr th:each="a : ${attributes}"><td th:text="${a.name}"></td><td th:text="${a.type}"></td><td th:text="${a.description}"></td></tr>
+    <div class="table-responsive prism-table-wrap prism-panel mb-3"><table class="table"><thead><tr><th scope="col">속성</th><th scope="col">자료형</th><th scope="col">설명</th></tr></thead><tbody>
+        <tr th:each="a : ${attributes}"><td data-label="속성" th:text="${a.name}"></td><td data-label="자료형" th:text="${a.type}"></td><td data-label="설명" class="prism-cell-wide" th:text="${a.description ?: '—'}"></td></tr>
         <tr th:if="${#lists.isEmpty(attributes)}"><td colspan="3">등록된 속성이 없습니다. 예: age(숫자), country(문자열), premium(불리언).</td></tr>
     </tbody></table></div>
-    <a th:href="@{/admin/experiments}" class="btn btn-outline-secondary">실험 목록</a>
 </div>
-</th:block>
 </html>
