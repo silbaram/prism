@@ -262,7 +262,7 @@ def verify(directory, stack, options, report, started):
         exposures = list(visits.values()).count(variant)
         metrics = [exposures, exposures, "1.00", "100.00%"] if variant == "A" else [0, 0, "0.00", "0.00%"]
         cells = [variant, exposures, *metrics]
-        row = r"\s*".join(f"<td>{re.escape(str(cell))}</td>" for cell in cells)
+        row = r"\s*".join(rf"<td(?:\s+[^>]*)?>{re.escape(str(cell))}</td>" for cell in cells)
         assert re.search(row, html), f"Restored metrics differ for variant {variant}"
 
     # Restore the logical backup into a second, empty schema and verify the original attribution.
