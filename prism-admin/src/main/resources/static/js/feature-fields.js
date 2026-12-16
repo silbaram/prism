@@ -27,6 +27,7 @@
             settings[key.value] = field;
         }
         raw.value = JSON.stringify(settings, null, 2);
+        toggleExample();
         add.disabled = fields.childElementCount >= 20;
         fields.querySelectorAll('[data-field-remove]').forEach(button => {
             button.disabled = fields.childElementCount === 1;
@@ -63,10 +64,34 @@
     document.getElementById('feature-mode').addEventListener('click', () => {
         // Raw mode supports option sets that contain commas and preserves the complete definition.
         editor.remove();
+        example.hidden = true;
         json.hidden = false;
         raw.required = true;
         raw.focus();
     });
+    const example = document.getElementById('feature-example');
+    const key = document.getElementById('feature-key');
+    const description = document.getElementById('feature-description');
+    function toggleExample() {
+        const row = fields.firstElementChild;
+        example.hidden = Boolean(key.value || description.value || !editor.isConnected ||
+            fields.childElementCount !== 1 || row.querySelector('[data-field-type]').value !== 'text' ||
+            row.querySelector('[data-field-key]').value || row.querySelector('[data-field-value]').value ||
+            row.querySelector('[data-field-options] input').value);
+    }
+    document.getElementById('fill-checkout').addEventListener('click', () => {
+        toggleExample();
+        if (example.hidden) return;
+        key.value = 'checkout.summary';
+        description.value = '결제 화면의 주문 요약';
+        fields.querySelector('[data-field-key]').value = 'layout';
+        fields.querySelector('[data-field-value]').value = 'standard';
+        fields.querySelector('[data-field-options] input').value = 'standard, compact, wide';
+        update();
+        key.focus();
+    });
+    key.addEventListener('input', toggleExample);
+    description.addEventListener('input', toggleExample);
     addField();
     raw.required = false;
     json.hidden = true;

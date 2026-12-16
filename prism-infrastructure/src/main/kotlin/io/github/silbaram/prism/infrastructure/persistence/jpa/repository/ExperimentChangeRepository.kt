@@ -19,5 +19,14 @@ interface ExperimentChangeRepository : JpaRepository<ExperimentChangeEntity, Lon
              AND c.afterSnapshot LIKE '%"status":"ACTIVE"%'"""
     )
     fun wasActive(experimentId: Long): Boolean
+    @org.springframework.data.jpa.repository.Query(
+        """SELECT c.action FROM ExperimentChangeEntity c
+           WHERE c.experimentId = :experimentId AND c.action IN ('AUTO_PAUSE', 'PAUSE', 'UPDATE')
+             AND c.afterSnapshot LIKE '%"status":"PAUSED"%'
+             AND c.beforeSnapshot NOT LIKE '%"status":"PAUSED"%'
+           ORDER BY c.id DESC LIMIT 1"""
+    )
+    fun lastPauseAction(experimentId: Long): String?
+
     fun findTop50ByExperimentIdOrderByIdDesc(experimentId: Long): List<ExperimentChangeEntity>
 }

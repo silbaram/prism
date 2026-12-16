@@ -108,6 +108,30 @@ def http_probe(api_port, key, host=None, revisit_percent=0, workers=32):
     return run
 
 
+def assignment_check(stages, max_p95_ms, max_cold_p95_ms):
+    """Require complete, reconciled traffic even if slow or missing visits would lower p95."""
+    violations = []
+    for index, stage in enumerate(stages):
+        if stage["completed"] != stage["scheduled"] or not stage["direct_db_matches"]:
+            violations.append(dict(stage=stage["stage"], reason="incomplete_or_unmatched"))
+        limits = [("p95_ms", max_p95_ms)]
+        if index == 0:
+            limits.append(("first_second_p95_ms", max_cold_p95_ms))
+        for field, limit in limits:
+            actual = stage[field]
+            if limit is not None and (actual is None or actual > limit):
+                violations.append(dict(stage=stage["stage"], reason=field, actual_ms=actual, limit_ms=limit))
+    return dict(max_p95_ms=max_p95_ms, max_cold_p95_ms=max_cold_p95_ms,
+                passed=bool(stages) and not violations, violations=violations)
+
+
+# Join on the exposure ID alone so that an incorrectly attributed conversion cannot
+# disappear from the readback and look like a correct visit without a purchase.
+PURCHASE_STATE = """CASE WHEN c.id IS NULL THEN 0
+    WHEN c.user_id=i.user_id AND c.variant=i.variant AND c.experiment_key=i.experiment_key
+         AND c.event_name='purchase' THEN 1 ELSE -1 END"""
+
+
 def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
     results = []
     for i in range(warmup):
@@ -135,15 +159,14 @@ def peak_traffic(event, sql, rates, seconds, *, warmup, probe, metric=None):
         def mean(column):
             return round(sum(row[column] for row in done) / len(done), 2) if done else None
 
-        readback = sql(f"""SELECT i.variant, i.user_id, i.id, c.id IS NOT NULL
+        readback = sql(f"""SELECT i.variant, i.user_id, i.id, {PURCHASE_STATE}
             FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
-            AND c.user_id=i.user_id AND c.variant=i.variant AND c.experiment_key=i.experiment_key AND c.event_name='purchase'
             WHERE i.experiment_key='release-check' AND i.user_id LIKE '{prefix}%'""")
         observed = readback.splitlines()
         expected = [f"{v}\t{user}\t{impression}\t{int(bought)}" for v, _, bought, user, impression, *_ in done]
         saved = [row.split("\t") for row in observed]
         counts = {v: (sum(a == v for a, *_ in saved), len({u for a, u, *_ in saved if a == v}),
-                      sum(int(bought) for a, _, _, bought in saved if a == v)) for v in {row[0] for row in saved}}
+                      sum(bought == "1" for a, _, _, bought in saved if a == v)) for v in {row[0] for row in saved}}
         visitors = {}
         first, repeat = [], []
         for row in done:  # Futures are collected in dispatch order, regardless of the completion order.
@@ -301,10 +324,12 @@ def sdk_probe(lib, api, key, mode, *parameters):
 
 
 def sdk_db_counts(sql, mode):
-    counts = sql(f"""SELECT COUNT(*), COUNT(DISTINCT i.user_id), COUNT(c.id) FROM log_impression i
-        LEFT JOIN log_conversion c ON c.impression_id=i.id AND c.user_id=i.user_id AND c.variant=i.variant
-        AND c.event_name='purchase' WHERE i.experiment_key='release-check' AND i.user_id LIKE 'sdk-{mode}-%'""")
-    return tuple(map(int, counts.split()))
+    counts = sql(f"""SELECT COUNT(*), COUNT(DISTINCT i.user_id), COUNT(c.id), COALESCE(MIN({PURCHASE_STATE}),0)
+        FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
+        WHERE i.experiment_key='release-check' AND i.user_id LIKE 'sdk-{mode}-%'""")
+    exposures, users, purchases, minimum = map(int, counts.split())
+    assert minimum >= 0, "Misattributed SDK conversion"
+    return exposures, users, purchases
 
 
 def local_peak(lib, api, key, sql, rate, seconds, persistent=False, with_segments=False):
@@ -316,9 +341,8 @@ def local_peak(lib, api, key, sql, rate, seconds, persistent=False, with_segment
     measured = sdk_probe(lib, api, key, mode, rate, seconds, *storage)
     after = mysql_counters(sql)
     measured["mysql_delta"] = {k: after[k] - v for k, v in before.items()}
-    rows = sql(f"""SELECT i.user_id, i.variant, i.event_id, c.id IS NOT NULL
-        FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id AND c.user_id=i.user_id
-        AND c.variant=i.variant AND c.experiment_key=i.experiment_key AND c.event_name='purchase'
+    rows = sql(f"""SELECT i.user_id, i.variant, i.event_id, {PURCHASE_STATE}
+        FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
         WHERE i.experiment_key='release-check' AND i.user_id LIKE 'sdk-{mode}-%'
         ORDER BY CAST(SUBSTRING_INDEX(i.user_id, '-', -1) AS UNSIGNED)""")
     digest = measured.pop("attribution_sha256")
@@ -402,10 +426,11 @@ def readiness_alerts(directory, api, admin, monitor_port, stop):
             thread.join()
 
 
-def attribution_digest(sql):
+def attribution_digest(sql, exclude_live=False):
     rows = sql("""SELECT i.id,i.user_id,i.variant,COALESCE(c.id,0),COALESCE(c.user_id,''),COALESCE(c.variant,''),
                          COALESCE(c.event_name,'') FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
-                  WHERE i.experiment_key='release-check' ORDER BY i.id,c.id""")
+                  WHERE i.experiment_key='release-check' """ +
+               ("AND i.user_id NOT LIKE 'drill-live-%' " if exclude_live else "") + "ORDER BY i.id,c.id")
     return {"joined_rows": len(rows.splitlines()), "sha256": hashlib.sha256(rows.encode()).hexdigest()}
 
 
@@ -417,14 +442,19 @@ def snapshot_digest(stream):
     digest = hashlib.sha256()
     stream.seek(0)
     for line in stream:
+        if line.startswith(b"-- CHANGE REPLICATION SOURCE TO ") and re.fullmatch(
+                rb"-- CHANGE REPLICATION SOURCE TO SOURCE_LOG_FILE='binlog\.\d+', SOURCE_LOG_POS=\d+;\n", line):
+            continue
         if line.startswith(b"  `"):
             line = implicit.sub(rb"\1 ", line, count=1)
         digest.update(line)
     return digest.hexdigest()
 
 
-def seed_recovery(sql, users):
+def seed_recovery(sql, users, key='recovery-history'):
     """Create deterministic, already finalized history outside the live release-check experiment."""
+    if not re.fullmatch(r'[a-z0-9-]+', key):
+        raise ValueError('Invalid fixture key')
     if not 1 <= users <= 1_000_000:
         raise ValueError("Expected 1 to 1,000,000 synthetic users")
     sql(f"""
@@ -432,7 +462,7 @@ def seed_recovery(sql, users):
         SET @start=UTC_TIMESTAMP(6) - INTERVAL 30 DAY;
         START TRANSACTION;
         INSERT INTO experiments (experiment_key,description,goal_event_name,status,configuration_locked)
-            VALUES ('recovery-history','Synthetic history','purchase','ENDED',1);
+            VALUES ('{key}','Synthetic history','purchase','ENDED',1);
         SET @e=LAST_INSERT_ID();
         INSERT INTO variants(experiment_id,name,weight) VALUES (@e,'A',50),(@e,'B',50);
         INSERT INTO analysis_plans(experiment_id,control_variant,outcome_hours,lateness_hours,segments_json,
@@ -440,40 +470,45 @@ def seed_recovery(sql, users):
             VALUES(@e,'A',168,24,'{{}}',0,@start - INTERVAL 1 DAY,'NET_REVENUE_PER_USER','USD');
         INSERT INTO log_impression (experiment_key,variant,user_id,timestamp,event_id)
             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<999)
-            SELECT 'recovery-history',IF(b.i%2=0,'A','B'),CONCAT('history-',1000*a.i+b.i),
+            SELECT '{key}',IF(b.i%2=0,'A','B'),CONCAT('history-',1000*a.i+b.i),
                    TIMESTAMPADD(SECOND,1000*a.i+b.i,@start),UUID()
               FROM n a CROSS JOIN n b WHERE 1000*a.i+b.i < {users};
         INSERT INTO log_conversion(experiment_key,variant,user_id,impression_id,event_name,timestamp,event_id,
                                    amount_minor,currency,refunded_minor)
             SELECT experiment_key,variant,user_id,id,'purchase',timestamp+INTERVAL 1 HOUR,UUID(),3250,'USD',
                    IF(CAST(SUBSTRING(user_id,9) AS UNSIGNED)%25=0,500,0)
-              FROM log_impression WHERE experiment_key='recovery-history' AND CAST(SUBSTRING(user_id,9) AS UNSIGNED)%5=0;
+              FROM log_impression WHERE experiment_key='{key}' AND CAST(SUBSTRING(user_id,9) AS UNSIGNED)%5=0;
         INSERT INTO revenue_refund(event_id,purchase_id,amount_minor,occurred_at)
             SELECT UUID(),id,refunded_minor,timestamp+INTERVAL 1 HOUR FROM log_conversion
-             WHERE experiment_key='recovery-history' AND refunded_minor>0;
+             WHERE experiment_key='{key}' AND refunded_minor>0;
         INSERT INTO event_receipts(event_id,payload_hash,config_version)
-            SELECT event_id,SHA2(event_id,256),SHA2('fixture',256) FROM log_impression WHERE experiment_key='recovery-history'
-            UNION ALL SELECT event_id,SHA2(event_id,256),SHA2('fixture',256) FROM log_conversion WHERE experiment_key='recovery-history'
+            SELECT event_id,SHA2(event_id,256),SHA2('fixture',256) FROM log_impression WHERE experiment_key='{key}'
+            UNION ALL SELECT event_id,SHA2(event_id,256),SHA2('fixture',256) FROM log_conversion WHERE experiment_key='{key}'
             UNION ALL SELECT r.event_id,SHA2(r.event_id,256),SHA2('fixture',256) FROM revenue_refund r
-                JOIN log_conversion c ON c.id=r.purchase_id WHERE c.experiment_key='recovery-history';
+                JOIN log_conversion c ON c.id=r.purchase_id WHERE c.experiment_key='{key}';
         INSERT INTO analysis_observations(id,experiment_id,user_id,variant,exposure_id,exposed_at,outcome_ends_at,
                                            matures_at,segments_json,outcome_value,finalized_at)
             SELECT SHA2(CONCAT(@e,':',i.user_id),256),@e,i.user_id,i.variant,i.id,i.timestamp,
                 i.timestamp + INTERVAL 168 HOUR,i.timestamp + INTERVAL 192 HOUR,'{{}}',
                 IFNULL(c.amount_minor-c.refunded_minor,0),i.timestamp + INTERVAL 193 HOUR
             FROM log_impression i LEFT JOIN log_conversion c ON c.impression_id=i.id
-            WHERE i.experiment_key='recovery-history';
+            WHERE i.experiment_key='{key}';
         COMMIT;
     """)
     return {"users": users, "purchases": (users + 4) // 5, "refunds": (users + 24) // 25}
 
 
-def check_history(sql, expected):
-    counts = sql("""SELECT COUNT(*), COUNT(c.id), COUNT(r.event_id),
-                    SUM(o.outcome_value IS NULL OR o.outcome_value<>IFNULL(c.amount_minor-IFNULL(r.amount_minor,0),0))
-                  FROM log_impression i JOIN analysis_observations o ON o.exposure_id=i.id
+def check_history(sql, expected, key='recovery-history'):
+    if not re.fullmatch(r'[a-z0-9-]+', key):
+        raise ValueError('Invalid fixture key')
+    counts = sql(f"""SELECT COUNT(*), COUNT(c.id), COUNT(r.event_id),
+                    COUNT(CASE WHEN o.outcome_value IS NULL OR o.outcome_value<>IFNULL(c.amount_minor-IFNULL(r.amount_minor,0),0)
+                        OR (c.id IS NOT NULL AND ({PURCHASE_STATE}<>1 OR c.amount_minor IS NULL
+                            OR c.refunded_minor<>IFNULL(r.amount_minor,0))) THEN 1 END)
+                  FROM log_impression i JOIN experiments e ON e.experiment_key=i.experiment_key
+                  JOIN analysis_observations o ON o.exposure_id=i.id AND o.experiment_id=e.id
                    AND o.variant=i.variant AND o.user_id=i.user_id AND o.finalized_at IS NOT NULL
-                  LEFT JOIN log_conversion c ON c.impression_id=i.id AND c.user_id=i.user_id AND c.variant=i.variant
+                  LEFT JOIN log_conversion c ON c.impression_id=i.id
                   LEFT JOIN revenue_refund r ON r.purchase_id=c.id
-                  WHERE i.experiment_key='recovery-history'""")
+                  WHERE i.experiment_key='{key}'""")
     assert list(map(int, counts.split())) == [expected["users"], expected["purchases"], expected["refunds"], 0], counts

@@ -52,6 +52,15 @@
             return select;
         }
 
+        if (typeof value === 'string' && /[\r\n]/.test(value)) {
+            const text = document.createElement('textarea');
+            text.className = 'form-control';
+            text.rows = 3;
+            text.maxLength = 500;
+            text.value = value;
+            return text;
+        }
+
         const input = document.createElement('input');
         input.className = 'form-control';
         input.type = typeof field.default === 'number' ? 'number' : 'text';
@@ -93,28 +102,44 @@
 
         rawLabel.hidden = true;
         controls.hidden = false;
+        // The server-rendered textarea keeps the original overrides even after editing its value.
+        const copied = row.dataset.copiedFeature === feature.value ? JSON.parse(raw.defaultValue || '{}') : null;
         const inputs = Object.entries(fields).map(([key, field]) => {
             const container = document.createElement('div');
             const label = document.createElement('label');
             label.className = 'form-label';
             label.textContent = key;
-            const input = inputFor(field, Object.hasOwn(overrides, key) ? overrides[key] : field.default);
+            const initial = Object.hasOwn(overrides, key) ? overrides[key] : field.default;
+            const input = inputFor(field, initial);
+            // Preserve the original line endings when another field changes. Browsers normalize CRLF to LF.
+            const displayed = input.value;
+            const read = () => input.value === displayed ? initial
+                : typeof field.default === 'boolean' ? input.value === 'true'
+                    : typeof field.default === 'number' ? input.valueAsNumber : input.value;
             input.id = `variant-setting-${++nextInputId}`;
             input.disabled = feature.disabled;
             label.htmlFor = input.id;
             container.append(label, input);
+            if (copied) {
+                const original = Object.hasOwn(copied, key) ? copied[key] : field.default;
+                const previous = document.createElement('small');
+                previous.className = 'form-text text-break';
+                previous.id = input.id + '-original';
+                previous.textContent = '복제한 값 · ' + JSON.stringify(original);
+                input.setAttribute('aria-describedby', previous.id);
+                const compare = () => { previous.hidden = read() === original; };
+                input.addEventListener('input', compare);
+                compare();
+                container.append(previous);
+            }
             controls.append(container);
-            return [key, field, input];
+            return {key, input, read};
         });
         function writeValues() {
-            raw.value = JSON.stringify(Object.fromEntries(inputs.map(([key, field, input]) => [
-                key,
-                typeof field.default === 'boolean' ? input.value === 'true'
-                    : typeof field.default === 'number' ? input.valueAsNumber : input.value
-            ])));
+            raw.value = JSON.stringify(Object.fromEntries(inputs.map(({key, read}) => [key, read()])));
         }
         if (!feature.disabled) {
-            inputs.forEach(([, , input]) => input.addEventListener('input', writeValues));
+            inputs.forEach(({input}) => input.addEventListener('input', writeValues));
             writeValues();
         }
     }

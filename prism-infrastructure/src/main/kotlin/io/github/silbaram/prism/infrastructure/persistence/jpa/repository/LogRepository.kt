@@ -62,12 +62,23 @@ interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
         ELIGIBLE_CONVERSION + " AND (:eventName IS NULL OR c.eventName = :eventName) GROUP BY c.eventName, c.variant ORDER BY c.eventName, c.variant")
     fun eventMetrics(experimentKey: String, eventName: String?): List<EventMetricRow>
 
-    // Both arms see the same database snapshot, including a concurrently arriving exposure and its event.
-    @Query("SELECT i.variant AS variant, cast(null as String) AS eventName, COUNT(DISTINCT i.userId) AS users " +
-        "FROM ImpressionLogEntity i WHERE i.experimentKey = :experimentKey GROUP BY i.variant UNION ALL " +
-        "SELECT c.variant AS variant, c.eventName AS eventName, COUNT(DISTINCT c.userId) AS users FROM ConversionLogEntity c WHERE " +
-        ELIGIBLE_CONVERSION + " AND c.eventName IN :names GROUP BY c.variant, c.eventName")
-    fun guardrailUsers(experimentKey: String, names: Collection<String>): List<GuardrailUsers>
+    // Read cumulative and stage counts in one snapshot. Delayed events belong to the linked exposure's stage.
+    @Query("""
+        SELECT i.variant AS variant, cast(null as String) AS eventName, COUNT(DISTINCT i.userId) AS users,
+               COUNT(DISTINCT CASE WHEN i.timestamp >= :stageAt THEN i.userId END) AS stageUsers
+        FROM ImpressionLogEntity i WHERE i.experimentKey = :experimentKey AND i.timestamp <= :until
+        GROUP BY i.variant UNION ALL
+        SELECT c.variant AS variant, c.eventName AS eventName, COUNT(DISTINCT c.userId) AS users,
+               COUNT(DISTINCT CASE WHEN i.timestamp >= :stageAt THEN c.userId END) AS stageUsers
+        FROM ConversionLogEntity c JOIN ImpressionLogEntity i ON i.id = c.impressionId
+        WHERE c.experimentKey = :experimentKey AND c.eventName IN :names AND i.experimentKey = c.experimentKey
+          AND i.variant = c.variant AND i.userId = c.userId AND i.timestamp <= :until
+          AND c.timestamp <= :until
+        GROUP BY c.variant, c.eventName
+    """)
+    fun guardrailUsers(experimentKey: String, names: Collection<String>,
+                       until: LocalDateTime = LocalDateTime.now(java.time.ZoneOffset.UTC),
+                       stageAt: LocalDateTime? = null): List<GuardrailUsers>
 
     // Read projections with a keyset cursor: never retain every user's event history in memory.
     @Query("SELECT new io.github.silbaram.prism.infrastructure.persistence.jpa.repository.FunnelEventRow(" +
@@ -126,4 +137,5 @@ interface GuardrailUsers {
     val eventName: String?
     val variant: String
     val users: Long
+    val stageUsers: Long
 }

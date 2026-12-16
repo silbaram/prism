@@ -107,6 +107,8 @@
                 <td class="prism-list-actions" role="cell">
                     <div class="prism-row-actions">
                         <a th:href="@{${listContext.keepList('/admin/experiments/' + exp.id)}}" class="btn btn-sm btn-outline-primary">상세/통계</a>
+                        <a th:if="${canManageExperiments and exp.status.name() == 'ENDED'}" class="btn btn-sm btn-outline-primary"
+                           th:href="@{/admin/experiments/new(copyFrom=${exp.id})}" th:aria-label="${exp.key + ' 복제하여 새 실험'}">복제</a>
                         <a th:if="${canManageExperiments}" th:href="@{${listContext.keepList('/admin/experiments/' + exp.id + '/edit')}}"
                            class="btn btn-sm btn-outline-secondary">수정</a>
                         <form th:if="${canManageExperiments and !exp.configurationLocked and exp.status.name() == 'DRAFT'}"

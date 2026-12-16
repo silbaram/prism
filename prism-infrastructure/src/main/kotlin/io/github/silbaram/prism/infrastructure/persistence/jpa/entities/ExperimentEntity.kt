@@ -68,7 +68,8 @@ class ExperimentEntity(
     @Column(name = "previous_live_settings", columnDefinition = "TEXT")
     var previousLiveSettings: String? = null,
     @Column(name = "previous_live_experiment_id")
-    var previousLiveExperimentId: Long? = null
+    var previousLiveExperimentId: Long? = null,
+    @Embedded var automation: GuardrailAutomation? = null
 ) {
     fun addVariant(variant: VariantEntity) {
         variants.add(variant)

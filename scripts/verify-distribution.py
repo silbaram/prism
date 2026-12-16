@@ -22,6 +22,15 @@ import zipfile
 from quickstart import ports, stop, wait_for
 
 
+def finish_report(report, require_all_scheduled):
+    check = report.get("assignment_check")
+    if check is not None and not check["passed"]:
+        raise SystemExit(f"Assignment check failed: {check['violations']}")
+    if require_all_scheduled and not report.get("all_scheduled_verified"):
+        raise SystemExit("HTTP target failed: not all scheduled requests were verified.")
+    report["completed"] = True
+
+
 def verify(directory, stack, options, report, started):
     db_port, api_port, admin_port = ports(3)
     config = directory / "settings"
@@ -36,7 +45,11 @@ def verify(directory, stack, options, report, started):
     db_env = dict(os.environ, **settings("compose.env"))
     project = db_env["COMPOSE_PROJECT_NAME"]
 
-    def compose(*args, instance=project, port=db_port, **streams):
+    def compose(*args, instance=project, port=db_port, standby=None, **streams):
+        if standby is not None:
+            if args[:3] != ("exec", "-T", "mysql"):
+                raise ValueError("Expected a standby MySQL command")
+            return standby.execute(*args[3:], **streams)
         return subprocess.run(["docker", "compose", "-p", instance, "-f", "compose.yaml", *args],
                               cwd=directory, env=dict(db_env, PRISM_MYSQL_PORT=str(port)), check=True, **streams)
 
@@ -50,9 +63,9 @@ def verify(directory, stack, options, report, started):
                                          urllib.request.HTTPCookieProcessor(CookieJar()))
     anonymous = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def http(url, data=None, headers=None, client=anonymous):
+    def http(url, data=None, headers=None, client=anonymous, timeout=8):
         try:
-            response = client.open(urllib.request.Request(url, data, headers or {}), timeout=8)
+            response = client.open(urllib.request.Request(url, data, headers or {}), timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -96,6 +109,8 @@ def verify(directory, stack, options, report, started):
     # BCrypt fixture for prism-test-password, used only on this disposable loopback installation.
     admin_settings = dict(PRISM_ADMIN_USERNAME="admin", SERVER_SERVLET_SESSION_COOKIE_SECURE="false",
                           PRISM_ADMIN_PASSWORD_HASH="$2b$04$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS")
+    if options.product:
+        admin_settings["PRISM_GUARDRAILS_CHECK_INTERVAL_MS"] = "1000"
     if options.measure in ("analysis", "mixed"):
         admin_settings["PRISM_ANALYSIS_FINALIZATION_INTERVAL_MS"] = "1000"
     admin, admin_process = start("admin", admin_port, **admin_settings)
@@ -124,6 +139,13 @@ def verify(directory, stack, options, report, started):
 
     assert sql("SELECT stage,installation_id FROM prism_installation").strip() == "staging\t" + env["PRISM_INSTALLATION_ID"]
     report["environment_verified"] = True
+    if options.measure == "scale":
+        from scale_check import measure, check_archive
+        report["scale"] = []
+        measure(sql, lambda path: http(admin + path, client=session, timeout=180), options.scale_users, report["scale"])
+        container = compose("ps", "-q", "mysql", capture_output=True, text=True).stdout.strip()
+        report["retention"] = check_archive(sql, container, directory, options.scale_users[-1])
+        return
     if options.measure == "analysis":
         from release_measurements import measure_analysis
         report["analysis"] = measure_analysis(sql)
@@ -166,15 +188,33 @@ def verify(directory, stack, options, report, started):
         assert result["resultCode"] == "0000", (path, result["resultCode"])
         return result
 
+    if options.measure == "aa":
+        from aa_check import check_results, collect
+        groups = collect(event, sql)
+        report["aa"] = {"groups": groups}
+        status, form = http(admin + detail + "/end", client=session)
+        assert status == 200
+        version = re.search(r'name="editVersion"[^>]*value="(\d+)"', form).group(1)
+        status, ended = submit(detail + "/end", detail + "/end", dict(editVersion=version, confirmed="true"))
+        assert status == 200 and sql("SELECT status FROM experiments WHERE experiment_key='release-check'").strip() == "ENDED"
+        status, events = http(admin + detail + "/events?eventName=purchase", client=session)
+        assert status == 200
+        report["aa"].update(check_results(groups, ended, events))
+        print("A/A", json.dumps(report["aa"]), flush=True)
+        return
+
     def measure_http(name, warmup):
-        from release_measurements import http_probe, peak_traffic
+        from release_measurements import assignment_check, http_probe, peak_traffic
         report["http_generator"] = "ssh" if options.load_host else "local_process"
+        report["http_connection"] = "keep_alive_per_worker"
         report["http_workers"] = options.http_workers
         report["http_revisit_percent"] = options.revisit_percent
         stages = peak_traffic(event, sql, options.rates, options.seconds, warmup=warmup,
                               probe=http_probe(api_port, key, options.load_host, options.revisit_percent,
                                                options.http_workers), metric=metric)
         report[name] = stages
+        if options.max_p95_ms is not None or options.max_cold_p95_ms is not None:
+            report["assignment_check"] = assignment_check(stages, options.max_p95_ms, options.max_cold_p95_ms)
         report["all_scheduled_verified"] = all(
             stage["direct_db_matches"] and stage["scheduled"] == stage["completed"] for stage in stages)
         if not report["all_scheduled_verified"]:
@@ -321,34 +361,57 @@ def verify(directory, stack, options, report, started):
         check_history(sql, history)
         print("Recovery fixture", json.dumps(history), flush=True)
 
-    def dump(output, **target):
+    def dump(output, live=False, **target):
+        auth = ('MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -u root --source-data=2 ' if live else
+                'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump -u prism ')
         compose("exec", "-T", "mysql", "sh", "-ec",
-                'MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump -u prism --single-transaction '
-                '--no-tablespaces --set-gtid-purged=OFF --skip-comments --order-by-primary prism',
+                auth + '--single-transaction --no-tablespaces --set-gtid-purged=OFF --skip-comments --order-by-primary prism',
                 stdout=output, **target)
 
     monitor_port, replacement_port = ports(2)
     replacement = dict(instance=project + "-recovery", port=replacement_port)
-    stack.callback(compose, "down", "--volumes", **replacement)
+    if options.standby_host:
+        from standby import SshStandby
+        replacement["standby"] = SshStandby(stack, options.standby_host, directory, db_env, db_port, replacement_port)
+    else:
+        stack.callback(compose, "down", "--volumes", **replacement)
     relay = None
-    if options.point_in_time:
-        from recovery_drill import RelayArchive, coordinates
+    ledger = None
+    if options.point_in_time or options.live_recovery:
+        from recovery_drill import RelayArchive, coordinates, LiveLedger, backup_coordinates
+        if options.live_recovery:
+            ledger = LiveLedger(event)
         relay = RelayArchive(stack, compose, sql, replacement)
     with readiness_alerts(directory, api, admin, monitor_port, stop) as (healthy, received), tempfile.TemporaryFile() as backup:
         wait_for(healthy, "independent monitor to observe both healthy services")
         snapshot = attribution_digest(sql)
         before_backup = time.monotonic()
-        dump(backup)
+        if ledger:
+            live = report["live_recovery"] = {"topology": "ssh_standby" if options.standby_host else "same_host_separate_volume"}
+            live["during_backup"] = ledger.backup(lambda: dump(backup, live=True))
+        else:
+            dump(backup)
         backup_finished = time.monotonic()
         backup_bytes = backup.tell()
         backup.seek(0)
         dump_hash = hashlib.file_digest(backup, "sha256").hexdigest()
         snapshot_hash = snapshot_digest(backup)
         marker = {"experimentKey": "release-check", "userId": "post-backup-marker"}
-        if relay:
-            relay.receive()
-        exposure = event("/v1/assign", marker)
-        if relay:
+        if ledger:
+            relay.receive(backup_coordinates(backup))
+            sql("FLUSH BINARY LOGS")
+            for _ in range(20):
+                ledger.visit()
+            relay.disconnect()
+            for _ in range(options.tail_visits):
+                ledger.visit()
+            live["source_end"] = coordinates(sql)
+            live["forced_tail_visits"] = options.tail_visits
+        else:
+            if relay:
+                relay.receive()
+            exposure = event("/v1/assign", marker)
+        if options.point_in_time:
             sql("FLUSH BINARY LOGS")
             event("/v1/conversions/exposure", dict(marker, eventName="purchase", variant=exposure["variant"],
                                                     impressionId=exposure["remoteImpressionId"]))
@@ -376,7 +439,10 @@ def verify(directory, stack, options, report, started):
         with tempfile.TemporaryFile() as restored_dump:
             dump(restored_dump, **replacement)
             assert snapshot_digest(restored_dump) == snapshot_hash, "Restored schema or data differs"
-        if relay:
+        if ledger:
+            live["relay"] = relay.replay()
+            live.update(ledger.reconcile(lambda query: sql(query, **replacement)))
+        elif relay:
             replay = report["point_in_time"] = relay.replay()
             with tempfile.TemporaryFile() as at_cutoff:
                 dump(at_cutoff, **replacement)
@@ -393,9 +459,13 @@ def verify(directory, stack, options, report, started):
         env["SPRING_DATASOURCE_URL"] = env["SPRING_DATASOURCE_URL"].replace(f":{db_port}/", f":{replacement_port}/")
         start("api", api_port, **api_settings)
         start("admin", admin_port, **admin_settings)
-        assert attribution_digest(lambda query: sql(query, **replacement)) == snapshot
-        restored = int(sql("SELECT COUNT(*) FROM log_impression WHERE user_id='post-backup-marker'", **replacement))
-        assert restored == int(relay is not None)
+        assert attribution_digest(lambda query: sql(query, **replacement), exclude_live=bool(ledger)) == snapshot
+        if ledger:
+            lost = live["lost"]
+        else:
+            restored = int(sql("SELECT COUNT(*) FROM log_impression WHERE user_id='post-backup-marker'", **replacement))
+            assert restored == int(relay is not None)
+            lost = 1 - restored
         assigned = event("/v1/assign", dict(marker, userId="restored-customer"))
         event("/v1/conversions/exposure", dict(marker, userId="restored-customer", eventName="purchase",
                                                variant=assigned["variant"], impressionId=assigned["remoteImpressionId"]))
@@ -411,23 +481,27 @@ def verify(directory, stack, options, report, started):
                                   preprovisioned_db=bool(relay), db_start_and_import_seconds=round(restore_end-restore_start, 2),
                                   outage_to_business_seconds=round(business_ready-outage, 2),
                                   seconds_from_outage={f"{s}_{state}": round(t-outage, 2) for (s,state),t in received.items()},
-                                  snapshot=snapshot, post_backup_exposures_lost=1 - restored)
+                                  snapshot=snapshot, lost_events=lost,
+                                  post_backup_exposures_lost=lost - live["lost_purchases"] if ledger else lost)
         if options.max_recovery_seconds is not None:
             assert business_ready - outage <= options.max_recovery_seconds, "Recovery exceeded time budget"
         if options.max_lost_events is not None:
-            assert 1 - restored <= options.max_lost_events, "Recovery exceeded loss budget"
+            assert lost <= options.max_lost_events, "Recovery exceeded loss budget"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("archive", type=Path)
     parser.add_argument("--product", action="store_true", help="Check the operator journey using Playwright and Chromium")
-    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "analysis", "http", "mixed", "peak", "sdk", "restart", "recovery", "endurance"),
+    parser.add_argument("--measure", nargs="?", const="all", choices=("all", "aa", "scale", "analysis", "http", "mixed", "peak", "sdk", "restart", "recovery", "endurance"),
                         help="Run all operational drills or repeat one independently")
+    parser.add_argument("--scale-users", nargs="+", type=int, help="Increasing fixture sizes for --measure scale")
     parser.add_argument("--timings", action="store_true",
                         help="Collect API connection and MySQL statement timers before and after each HTTP stage")
     parser.add_argument("--require-all-scheduled", action="store_true",
                         help="Fail after saving the report if any scheduled HTTP visits were not sent")
+    parser.add_argument("--max-p95-ms", type=int, help="Require complete HTTP traffic and cap each stage's assignment p95")
+    parser.add_argument("--max-cold-p95-ms", type=int, help="Cap assignment p95 in the very first second of http or mixed")
     parser.add_argument("--rates", nargs="+", type=int, default=[25, 75, 150])
     parser.add_argument("--http-workers", type=int, default=32, help="Concurrent HTTP visits per load generator (1–128)")
     parser.add_argument("--load-host", help="Trusted SSH alias for the HTTP generator (requires Python 3.11+)")
@@ -437,6 +511,9 @@ if __name__ == "__main__":
     parser.add_argument("--revisit-percent", type=int, default=0, help="Fraction of HTTP visits returning within each stage (0–99 percent)")
     parser.add_argument("--with-segments", action="store_true", help="Attach and verify device and channel on mixed SDK traffic")
     parser.add_argument("--seconds", type=int, default=30, help="Duration of each peak stage")
+    parser.add_argument("--standby-host", help="Dedicated Linux SSH alias for a disposable live recovery standby")
+    parser.add_argument("--live-recovery", action="store_true", help="Write during the backup and restore the received log prefix")
+    parser.add_argument("--tail-visits", type=int, default=0, help="Extra exposure/purchase pairs after replication disconnect")
     parser.add_argument("--point-in-time", action="store_true", help="Replay MySQL relay logs up to an exact transaction on a standby")
     parser.add_argument("--max-recovery-seconds", type=int, help="Fail if outage to verified business recovery exceeds this time")
     parser.add_argument("--max-lost-events", type=int, help="Fail if more expected events are lost before the chosen recovery point")
@@ -444,18 +521,30 @@ if __name__ == "__main__":
                         help="Seed up to 1,000,000 historical users before the disaster recovery drill")
     parser.add_argument("--report", type=Path, help="Write measured results to this JSON file")
     options = parser.parse_args()
+    if options.scale_users and (options.measure != "scale" or len(options.scale_users) < 2 or
+                              options.scale_users != sorted(set(options.scale_users)) or
+                              min(options.scale_users) < 10 or max(options.scale_users) > 1_000_000):
+        parser.error("--scale-users requires --measure scale and increasing sizes between 10 and 1000000")
+    options.scale_users = options.scale_users or [10000, 100000]
     if not 0 <= options.recovery_users <= 1_000_000 or (
             options.recovery_users and options.measure not in ("recovery", "all")):
         parser.error("--recovery-users requires --measure recovery or all and 0–1,000,000 users")
     budgets = (options.max_recovery_seconds, options.max_lost_events)
-    if (options.point_in_time or any(v is not None for v in budgets)) and options.measure not in ("recovery", "all"):
+    if options.standby_host is not None and (not options.live_recovery or
+            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", options.standby_host)):
+        parser.error("--standby-host requires a trusted SSH alias and --live-recovery")
+    if options.live_recovery and options.point_in_time:
+        parser.error("choose live recovery or a fixed point in time")
+    if not 0 <= options.tail_visits <= 10000 or (options.tail_visits and not options.live_recovery):
+        parser.error("--tail-visits requires --live-recovery and 0–10000 visits")
+    if (options.live_recovery or options.point_in_time or any(v is not None for v in budgets)) and options.measure not in ("recovery", "all"):
         parser.error("recovery options require --measure recovery or all")
     if any(v is not None and v < 0 for v in budgets):
         parser.error("recovery budgets must be non-negative")
     if not __debug__:
         parser.error("verification requires Python assertions")
-    if options.product and options.measure in ("analysis", "http", "mixed"):
-        parser.error("run the cold HTTP and analysis checks on a fresh installation without --product")
+    if options.product and options.measure in ("aa", "scale", "analysis", "http", "mixed"):
+        parser.error("run the A/A, cold HTTP and analysis checks on a fresh installation without --product")
     if options.load_host is not None and (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", options.load_host)
                                           or options.measure not in ("http", "mixed", "peak", "all")):
         parser.error("--load-host requires a trusted SSH alias and --measure http, mixed, peak, or all")
@@ -466,6 +555,12 @@ if __name__ == "__main__":
         parser.error("--with-segments requires --measure mixed")
     if not 0 <= options.revisit_percent <= 99 or (options.revisit_percent and options.measure not in ("http", "mixed", "peak", "all")):
         parser.error("--revisit-percent requires HTTP traffic and a percentage from 0 through 99")
+    if any(limit is not None and limit <= 0 for limit in (options.max_p95_ms, options.max_cold_p95_ms)):
+        parser.error("assignment p95 limits must be positive milliseconds")
+    if options.max_cold_p95_ms is not None and options.measure not in ("http", "mixed"):
+        parser.error("--max-cold-p95-ms requires --measure http or mixed without warmup")
+    if options.max_p95_ms is not None and options.measure not in ("http", "mixed", "peak", "all"):
+        parser.error("--max-p95-ms requires --measure http, mixed, peak, or all")
     if options.require_all_scheduled and options.measure not in ("http", "mixed", "peak", "all"):
         parser.error("--require-all-scheduled requires --measure http, mixed, peak, or all")
     if options.timings and options.measure not in ("http", "mixed", "peak", "all"):
@@ -488,13 +583,11 @@ if __name__ == "__main__":
             (directory / script).chmod(0o644)  # Read-only bind mounts are opened by the mysql container user.
         try:
             verify(directory, stack, options, report, started)
-            report["completed"] = True
+            finish_report(report, options.require_all_scheduled)
         finally:
             if options.report:
                 options.report.write_text(json.dumps(report, indent=2) + "\n")
     if report.get("all_scheduled_verified") is False:
-        if options.require_all_scheduled:
-            raise SystemExit("HTTP target failed: not all scheduled requests were sent.")
         print("Measurement completed with unsent HTTP requests.")
     else:
         print("Selected release checks completed")

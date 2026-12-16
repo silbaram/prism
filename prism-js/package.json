@@ -1,0 +1,45 @@
+{
+  "name": "@silbaram/prism",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Server-side Prism feature decisions and a React visibility hook",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./server.d.ts",
+      "node": "./server.js"
+    },
+    "./react": {
+      "types": "./react.d.ts",
+      "default": "./react.js"
+    }
+  },
+  "files": [
+    "server.js",
+    "server.d.ts",
+    "react.js",
+    "react.d.ts"
+  ],
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "tsc --noEmit --strict --module NodeNext --target ES2022 test/types.ts && node --test test/*.test.js",
+    "example": "node example/server.js"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "esbuild": "0.27.7",
+    "playwright-core": "1.66.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3"
+  }
+}

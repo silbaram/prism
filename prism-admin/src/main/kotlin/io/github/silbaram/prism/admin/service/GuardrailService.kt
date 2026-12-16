@@ -6,6 +6,9 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.stereotype.Service
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionDefinition
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.math.BigDecimal
@@ -15,15 +18,24 @@ import java.time.ZoneOffset
 data class GuardrailRuleInput(val eventName: String, val controlVariant: String, val minimumUsers: Long,
     val thresholdPoints: BigDecimal, val recipient: String, val enabled: Boolean = false, val version: Long)
 
+data class GuardrailMetric(val variant: String, val exposedUsers: Long, val users: Long, val stageExposed: Long) {
+    val cvr get() = if (exposedUsers == 0L) null else 100.0 * users / exposedUsers
+}
+
 @Service
 class GuardrailService(private val experiments: ExperimentRepository, private val rules: GuardrailRuleRepository,
     private val alerts: GuardrailAlertRepository,
     private val conversions: ConversionLogRepository, private val lifecycle: ExperimentService,
-    private val population: PopulationService, private val webhook: GuardrailWebhook) {
+    private val population: PopulationService, private val webhook: GuardrailWebhook, manager: PlatformTransactionManager) {
+
+    private val inspection = TransactionTemplate(manager).apply {
+        isolationLevel = TransactionDefinition.ISOLATION_READ_COMMITTED
+    }
 
     @Transactional
     fun configure(id: Long, input: GuardrailRuleInput) {
         val experiment = locked(id)
+        requireValidInput(experiment.automation == null) { "감시 기준을 변경하려면 먼저 자동화를 해제하세요." }
         val rule = rules.findByExperimentIdAndEventName(id, input.eventName)
         if (input.version != (rule?.version ?: -1L)) throw OptimisticLockingFailureException("Guardrail changed")
         requireValidInput(experiment.status != ExperimentStatus.ENDED) { "종료된 실험의 감시 기준은 변경할 수 없습니다." }
@@ -57,9 +69,15 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
         rule.enabled = input.enabled
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun check(id: Long) {
-        experiments.findForUpdate(id)?.let { evaluate(it, utcNow()) }
+        // Routine monitoring must not serialize unrelated edits behind the global population lock.
+        val actionDue = inspection.execute {
+            experiments.findForUpdate(id)?.let { evaluate(it, utcNow(), apply = false) }
+        } ?: false
+        if (actionDue) inspection.executeWithoutResult {
+            population.lock()
+            experiments.findForUpdate(id)?.let { evaluate(it, utcNow(), apply = true) }
+        }
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -70,8 +88,8 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
         requireValidInput(experiment.status == ExperimentStatus.ACTIVE) { "진행 중인 실험만 일시중지할 수 있습니다." }
         val alert = alerts.findByIdAndRuleExperimentId(alertId, id)?.takeIf { it.closedAt == null } ?: return false
         val rule = alert.rule
-        val counts = counts(experiment.key, listOf(rule.eventName))
-        if (!rule.breached(counts, alert.variant)) {
+        val snapshot = snapshot(experiment, listOf(rule.eventName), utcNow())
+        if (snapshot.breach(rule, alert.variant) == null) {
             alert.close("악화 조건 해제", utcNow())
             return false
         }
@@ -79,42 +97,88 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
         return true
     }
 
+    fun metrics(experiment: ExperimentEntity, event: String): List<GuardrailMetric> {
+        val snapshot = snapshot(experiment, listOf(event), utcNow())
+        return (experiment.variants.map { it.name } + snapshot.variants).distinct().map { variant ->
+            GuardrailMetric(variant, snapshot.total.exposed(variant), snapshot.total.users(event, variant),
+                snapshot.stage?.exposed(variant) ?: 0L)
+        }
+    }
+
+    private fun snapshot(experiment: ExperimentEntity, names: List<String>, now: LocalDateTime): GuardrailSnapshot {
+        val stageAt = experiment.automation?.stageAt
+        return GuardrailSnapshot(conversions.guardrailUsers(experiment.key, names, now, stageAt), stageAt != null)
+    }
+
     private fun locked(id: Long) = experiments.findForUpdate(id) ?: throw ExperimentNotFoundException(id)
 
-    private fun evaluate(experiment: ExperimentEntity, now: LocalDateTime) {
+    private fun evaluate(experiment: ExperimentEntity, now: LocalDateTime, apply: Boolean): Boolean {
         val id = experiment.id!!
         val open = alerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).associateBy { it.rule.id to it.variant }.toMutableMap()
         if (experiment.status != ExperimentStatus.ACTIVE) {
             open.values.forEach { it.close("감시 종료", now) }
-            return
+            return false
         }
         val variants = experiment.variants.filter { it.weight > 0 }.map { it.name }
         val monitored = rules.findByExperimentIdOrderByEventName(id).filter {
             it.enabled && it.eventName in experiment.guardrailEventNames && it.controlVariant in variants
         }
-        if (monitored.isNotEmpty()) {
-            val counts = counts(experiment.key, monitored.map { it.eventName })
-            for (rule in monitored) {
-                for (variant in variants) {
-                    if (variant == rule.controlVariant || !rule.breached(counts, variant)) continue
-                    if (open.remove(rule.id to variant) != null) continue
-                    alerts.save(GuardrailAlertEntity(rule = rule, variant = variant, controlVariant = rule.controlVariant,
-                        controlUsers = counts.users(rule.eventName, rule.controlVariant), controlExposed = counts.exposed(rule.controlVariant),
-                        variantUsers = counts.users(rule.eventName, variant), variantExposed = counts.exposed(variant),
-                        thresholdPoints = rule.thresholdPoints, minimumUsers = rule.minimumUsers, recipient = rule.recipient, openedAt = now))
-                }
+        if (monitored.isEmpty()) {
+            open.values.forEach { it.close("감시 종료", now) }
+            return false
+        }
+        val policy = experiment.automation
+        val names = monitored.map { it.eventName }
+        val snapshot = snapshot(experiment, names, now)
+        val stage = snapshot.stage
+        val breaches = mutableListOf<GuardrailAlertEntity>()
+        for (rule in monitored) {
+            for (variant in variants) {
+                if (variant == rule.controlVariant) continue
+                val sample = snapshot.breach(rule, variant) ?: continue
+                breaches += open.remove(rule.id to variant) ?: alerts.save(GuardrailAlertEntity(
+                    rule = rule, variant = variant, controlVariant = rule.controlVariant,
+                    controlUsers = sample.users(rule.eventName, rule.controlVariant), controlExposed = sample.exposed(rule.controlVariant),
+                    variantUsers = sample.users(rule.eventName, variant), variantExposed = sample.exposed(variant),
+                    thresholdPoints = rule.thresholdPoints, minimumUsers = rule.minimumUsers, recipient = rule.recipient,
+                    openedAt = now, stageSince = if (sample === stage) policy?.stageAt else null))
             }
         }
         open.values.forEach { it.close("악화 조건 해제", now) }
-    }
+        if (policy == null || stage == null || experiment.endsAt?.isAfter(now) == false) return false
+        val cutoff = now.minusMinutes(policy.minutes.toLong())
+        if (policy.stageAt > cutoff) return false
+        if (breaches.isNotEmpty()) {
+            val sustained = breaches.firstOrNull { it.openedAt <= cutoff } ?: return false
+            if (apply) lifecycle.applyGuardrail(experiment, utcNow(), requireNotNull(sustained.id))
+            return true
+        }
 
-    private fun counts(key: String, names: List<String>) = GuardrailCounts(conversions.guardrailUsers(key, names))
+        // A recovered alarm starts a new healthy interval. Never skip a stage on a late scheduler tick.
+        if (policy.next(experiment.trafficAllocation) == null || open.isNotEmpty() ||
+            names.toSet() != experiment.guardrailEventNames || alerts.lastRecovery(id)?.isAfter(cutoff) == true ||
+            variants.any { stage.exposed(it) < monitored.maxOf { rule -> rule.minimumUsers } }) return false
+        if (apply) lifecycle.applyGuardrail(experiment, utcNow(), null)
+        return true
+    }
 
     private fun utcNow() = LocalDateTime.now(ZoneOffset.UTC)
 }
 
-internal class GuardrailCounts(rows: List<GuardrailUsers>) {
-    private val counts = rows.associate { (it.eventName to it.variant) to it.users }
+private class GuardrailSnapshot(private val rows: List<GuardrailUsers>, staged: Boolean) {
+    val variants get() = rows.map { it.variant }
+    val total = GuardrailCounts(rows)
+    val stage = if (staged) GuardrailCounts(rows, GuardrailUsers::stageUsers) else null
+
+    fun breach(rule: GuardrailRuleEntity, variant: String): GuardrailCounts? = when {
+        rule.breached(total, variant) -> total
+        stage != null && rule.breached(stage, variant) -> stage
+        else -> null
+    }
+}
+
+internal class GuardrailCounts(rows: List<GuardrailUsers>, count: (GuardrailUsers) -> Long = GuardrailUsers::users) {
+    private val counts = rows.associate { (it.eventName to it.variant) to count(it) }
     fun exposed(variant: String) = counts[null to variant] ?: 0L
     fun users(event: String, variant: String) = counts[event to variant] ?: 0L
 }

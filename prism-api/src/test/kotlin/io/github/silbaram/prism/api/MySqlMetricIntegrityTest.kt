@@ -308,7 +308,7 @@ class MySqlMetricIntegrityTest {
                     }
                     assertEquals(3L, conversions.countConversionsByVariant("checkout", "purchase").single()[1])
                     assertEquals(4, conversions.countEventsByVariant("checkout").size)
-                    val guardrailCounts = conversions.guardrailUsers("checkout", listOf("purchase", "purchase "))
+                    val guardrailCounts = conversions.guardrailUsers("checkout", listOf("purchase", "purchase "), ahead.plusDays(1))
                         .associate { (it.eventName to it.variant) to it.users }
                     assertEquals(mapOf((null to "A") to 4L, ("purchase" to "A") to 3L, ("purchase " to "A") to 1L), guardrailCounts)
 

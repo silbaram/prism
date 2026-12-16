@@ -125,6 +125,7 @@ class AdminMetricsIntegrationTest {
         targetingAttributes.deleteAll()
         definitions.deleteAll()
         pageViews.deleteAllInBatch()
+        org.springframework.jdbc.core.JdbcTemplate(dataSource).update("DELETE FROM revenue_refund")
         conversions.deleteAll(); impressions.deleteAll(); experiments.deleteAll(); changes.deleteAll()
         populationConversions.deleteAll(); populationExposures.deleteAll(); layers.deleteAll()
         policies.save(PopulationPolicyEntity())
@@ -1195,10 +1196,14 @@ class AdminMetricsIntegrationTest {
             impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = user, variant = variant, timestamp = at))
         fun activity(owner: ImpressionLogEntity, hours: Long, amount: Long? = null,
                      refunded: Long = 0, currency: String? = if (amount == null) null else "KRW") {
-            conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = owner.variant, userId = owner.userId,
+            val order = conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = owner.variant, userId = owner.userId,
                 impressionId = owner.id!!, timestamp = owner.timestamp.plusHours(hours),
                 eventName = if (amount == null) "visit" else "purchase", amountMinor = amount, currency = currency,
                 refundedMinor = refunded))
+            if (refunded > 0) org.springframework.jdbc.core.JdbcTemplate(dataSource).update(
+                "INSERT INTO revenue_refund(event_id, purchase_id, amount_minor, occurred_at) VALUES (?, ?, ?, ?)",
+                java.util.UUID.randomUUID().toString(), order.id, refunded,
+                java.sql.Timestamp.from(funnelStart.plusDays(2).toInstant(ZoneOffset.UTC)))
         }
         activity(customer("b-0", "B"), 0, 1500)
         val beforeControl = get("/admin/experiments/$id/business?activity=visit")
@@ -1210,10 +1215,20 @@ class AdminMetricsIntegrationTest {
         activity(user, 0, 7000, 2000)
         activity(user, 1, 1000, 1000)
         activity(user, 2, 199, currency = "USD")
-        activity(user, 168, 9999)
+        activity(user, 168, 9999, currency = "EUR")
         for (h in listOf(24L, 25L, 168L, 720L)) activity(user, h)
         val other = customer("a2", "A")
         activity(other, 48)
+        // Neither a mismatched identity nor an event predating its linked exposure belongs in the cohort.
+        val later = customer("a2", "A", funnelStart.plusDays(3))
+        for (owner in listOf(user, later)) {
+            for (name in listOf("visit", "purchase")) {
+                val paid = name == "purchase"
+                conversions.save(ConversionLogEntity(experimentKey = exp.key, variant = "A", userId = "a2",
+                    impressionId = owner.id!!, timestamp = funnelStart.plusHours(25), eventName = name,
+                    amountMinor = if (paid) 5000L else null, currency = if (paid) "KRW" else null))
+            }
+        }
         repeat(8) { customer("zero-$it", "A") }
         for (i in 1..9) activity(customer("b-$i", "B"), 0, 1500)
         service.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
@@ -1221,11 +1236,21 @@ class AdminMetricsIntegrationTest {
         val early = report(1)
         assertTrue(early.retention.all { it.percent == null })
         assertTrue(early.revenue.all { it.interval == null })
+        val beforeRefund = early.revenue.single { it.currency == "KRW" && it.variant == "A" }
+        assertEquals(8000L, beforeRefund.net.toLong())
+        assertEquals(2L, beforeRefund.orders)
+        assertEquals(5000L, report(2).revenue.single { it.currency == "KRW" && it.variant == "A" }.net.toLong())
         val result = report(31)
+        assertFalse(result.revenue.any { it.currency == "EUR" })
         assertEquals(listOf(1L, 1L, 1L), result.retention.filter { it.variant == "A" }.map { it.returned })
         assertTrue(result.retention.all { it.eligible == 10L })
         val a = result.revenue.single { it.currency == "KRW" && it.variant == "A" }
         assertEquals(500.0, a.arpu.toDouble())
+        assertEquals(2_500_000.0, a.variance!!, 1e-7)
+        val noOrders = result.revenue.single { it.currency == "USD" && it.variant == "B" }
+        assertEquals(10L, noOrders.users)
+        assertEquals(0.0, noOrders.variance)
+        assertEquals(0, noOrders.net.signum())
         assertEquals(5000.0, a.aov!!.toDouble())
         assertEquals(8000L, a.gross.toLong())
         assertEquals(1.99, result.revenue.single { it.currency == "USD" && it.variant == "A" }.net.toDouble())
@@ -1884,6 +1909,200 @@ class AdminMetricsIntegrationTest {
         assertEquals(404, missing.statusCode())
     }
 
+    private fun automationForm(id: Long, steps: String = "25, 50") = mapOf(
+        "editVersion" to service.getExperimentById(id).editVersion.toString(),
+        "minutes" to "5", "steps" to steps, "confirmed" to "true",
+        "fingerprint" to Regex("""name="fingerprint"[^>]*value="([a-f0-9]+)"""").find(
+            get("/admin/experiments/$id/guardrails"))!!.groupValues[1])
+
+    private fun automatedExperiment(key: String): Long {
+        val id = service.createExperiment(ExperimentCreateDto(key, "", "paid",
+            listOf(VariantDto("A", 50), VariantDto("B", 50)), trafficAllocation = 10,
+            guardrailEventNames = setOf("failed"))).id!!
+        guardrails.configure(id, GuardrailRuleInput("failed", "A", 2, 50.toBigDecimal(), "oncall", true, -1))
+        service.startExperiment(id)
+        return id
+    }
+
+    private fun concurrentChecks(id: Long) {
+        Executors.newFixedThreadPool(2).use { pool ->
+            (1..2).map { pool.submit { guardrails.check(id) } }.forEach { it.get(10, TimeUnit.SECONDS) }
+        }
+    }
+
+    @Test
+    fun `guardrail automation requires explicit valid terms and can return to manual without changing traffic`() {
+        val id = automatedExperiment("manual")
+        val path = "/admin/experiments/$id/guardrails/automation"
+        val fields = automationForm(id)
+        for (step in listOf("10", "25,25", "40,20", "101", "20,,40", "0", "2 0", "1.5")) {
+            assertEquals(400, post(path, fields + ("steps" to step)).statusCode(), step)
+        }
+        for (bad in listOf("minutes" to "0", "minutes" to "10081", "confirmed" to "false"))
+            assertEquals(400, post(path, fields + bad).statusCode())
+        assertNull(service.getExperimentById(id).automation)
+        assertEquals(302, post(path, fields + ("steps" to "")).statusCode())
+        assertEquals(409, post(path, fields).statusCode())
+        assertTrue(get("/admin/experiments/$id/guardrails").contains("추가 확대 없이"))
+        assertThrows(io.github.silbaram.prism.admin.exception.AdminValidationException::class.java) {
+            guardrails.configure(id, GuardrailRuleInput("failed", "A", 2, 50.toBigDecimal(), "oncall", false, 0))
+        }
+        assertEquals(302, post("$path/disable", mapOf("editVersion" to service.getExperimentById(id).editVersion.toString())).statusCode())
+        val exp = service.getExperimentById(id)
+        assertEquals(10, exp.trafficAllocation)
+        assertNull(exp.automation)
+        assertEquals("AUTOMATION_OFF", service.getChangeHistory(id).first().action)
+    }
+
+    @Test
+    fun `guardrail automation requires every event monitored for expansion and expires when manually paused`() {
+        val id = service.createExperiment(ExperimentCreateDto("partial-watch", "", "paid",
+            listOf(VariantDto("A", 50), VariantDto("B", 50)), trafficAllocation = 10,
+            guardrailEventNames = setOf("failed", "crash"))).id!!
+        val path = "/admin/experiments/$id/guardrails/automation"
+        val rule = GuardrailRuleInput("failed", "A", 2, 50.toBigDecimal(), "oncall", true, -1)
+        service.startExperiment(id)
+        guardrails.configure(id, rule)
+        val partial = automationForm(id)
+        assertEquals(400, post(path, partial).statusCode())
+        guardrails.configure(id, rule.copy(eventName = "crash", minimumUsers = 100))
+        assertEquals(409, post(path, partial).statusCode())
+        assertEquals(302, post(path, automationForm(id)).statusCode())
+        assertTrue(get("/admin/experiments/$id/guardrails").contains("0 / 100명"))
+        service.pauseExperiment(id)
+        assertNull(service.getExperimentById(id).automation)
+        service.startExperiment(id)
+        assertNull(service.getExperimentById(id).automation)
+    }
+
+    @Test
+    fun `guardrails exclude future exposures and failures in both cumulative and stage counts`() {
+        val key = "clock-skew"
+        val id = automatedExperiment(key)
+        assertEquals(302, post("/admin/experiments/$id/guardrails/automation", automationForm(id)).statusCode())
+        val now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+        val future = now.plusHours(1)
+        for (arm in listOf("A", "B")) {
+            repeat(2) { n ->
+                val shown = impressions.save(ImpressionLogEntity(experimentKey = key, variant = arm,
+                    userId = "$arm-$n", timestamp = now))
+                if (arm == "B") conversions.save(ConversionLogEntity(experimentKey = key, variant = arm,
+                    userId = shown.userId, impressionId = shown.id!!, eventName = "failed", timestamp = future))
+            }
+        }
+        val ahead = impressions.save(ImpressionLogEntity(experimentKey = key, variant = "B",
+            userId = "ahead", timestamp = future))
+        conversions.save(ConversionLogEntity(experimentKey = key, variant = "B",
+            userId = ahead.userId, impressionId = ahead.id!!, eventName = "failed", timestamp = now))
+        guardrails.check(id)
+        assertTrue(guardrailAlerts.findAll().isEmpty())
+        val names = listOf("failed")
+        val current = conversions.guardrailUsers(key, names, now)
+        assertEquals(2L, current.single { it.variant == "B" }.users)
+        val page = get("/admin/experiments/$id/guardrails")
+        assertTrue(page.contains("<th>B</th><td>2</td>"))
+        assertTrue(page.contains("B 2 / 2명"))
+        val later = conversions.guardrailUsers(key, names, future, future)
+        assertEquals(3L, later.single { it.eventName == "failed" }.users)
+        assertEquals(1L, later.single { it.eventName == "failed" }.stageUsers)
+        assertEquals(1L, later.single { it.variant == "B" && it.eventName == null }.stageUsers)
+    }
+
+    @Test
+    fun `guardrail automation expands one stage at a time and cannot reuse the previous stage sample`() {
+        val key = "guarded-growth"
+        val id = automatedExperiment(key)
+        val path = "/admin/experiments/$id/guardrails"
+        assertEquals(302, post("$path/automation", automationForm(id)).statusCode())
+        assertTrue(get(path).contains("다음 참여 25%"))
+        assertTrue(get("/admin/experiments/$id").contains("가드레일 자동화 사용 중"))
+        val now = LocalDateTime.now(ZoneOffset.UTC)
+        fun show(variant: String, user: Int, ago: Long) = impressions.save(ImpressionLogEntity(
+            experimentKey = key, variant = variant, userId = "$variant-$user", timestamp = now.minusMinutes(ago)))
+        fun ageStage(minutes: Long) = org.springframework.jdbc.core.JdbcTemplate(dataSource).update(
+            "update experiments set guardrail_stage_at=? where id=?", now.minusMinutes(minutes), id)
+        ageStage(30)
+        show("A", 1, 20)
+        show("A", 1, 20)
+        val old = show("B", 1, 20)
+        show("B", 2, 20)
+        guardrails.check(id)
+        assertEquals(10, service.getExperimentById(id).trafficAllocation)
+        show("A", 2, 20)
+        concurrentChecks(id)
+        assertEquals(25, service.getExperimentById(id).trafficAllocation)
+        assertEquals(1, service.getChangeHistory(id).count { it.action == "AUTO_INCREASE" })
+        ageStage(10)
+        guardrails.check(id)
+        assertEquals(25, service.getExperimentById(id).trafficAllocation)
+        for (v in listOf("A", "B")) for (user in 3..4) show(v, user, 2)
+        conversions.save(ConversionLogEntity(experimentKey = key, variant = old.variant, userId = old.userId,
+            impressionId = old.id!!, eventName = "failed"))
+        ageStage(3)
+        guardrails.check(id)
+        assertEquals(25, service.getExperimentById(id).trafficAllocation)
+        ageStage(10)
+        concurrentChecks(id)
+        assertEquals(50, service.getExperimentById(id).trafficAllocation)
+        assertEquals(2, service.getChangeHistory(id).count { it.action == "AUTO_INCREASE" })
+        assertTrue(get(path).contains("추가 확대 없이"))
+        service.endExperiment(id, service.getExperimentById(id).editVersion)
+        assertNull(service.getExperimentById(id).automation)
+    }
+
+    @Test
+    fun `guardrail automation detects stage harm resets on recovery and pauses once with an audit trail`() {
+        val key = "guarded-pause"
+        val id = automatedExperiment(key)
+        val path = "/admin/experiments/$id/guardrails"
+        assertEquals(302, post("$path/automation", automationForm(id)).statusCode())
+        val jdbc = org.springframework.jdbc.core.JdbcTemplate(dataSource)
+        val now = LocalDateTime.now(ZoneOffset.UTC)
+        jdbc.update("update experiments set guardrail_stage_at=? where id=?", now.minusMinutes(20), id)
+        fun show(v: String, user: Int, ago: Long) = impressions.save(ImpressionLogEntity(experimentKey = key,
+            variant = v, userId = "$v-$user", timestamp = now.minusMinutes(ago)))
+        fun fail(imp: ImpressionLogEntity) = conversions.save(ConversionLogEntity(experimentKey = key,
+            userId = imp.userId, variant = imp.variant, impressionId = imp.id!!, eventName = "failed"))
+        for (v in listOf("A", "B")) repeat(5) { show(v, it, 30) }
+        val a = show("A", 6, 10)
+        show("A", 7, 10)
+        fail(show("B", 6, 10))
+        val b = show("B", 7, 10)
+        guardrails.check(id)
+        val first = guardrailAlerts.findAll().single()
+        assertNotNull(first.stageSince)
+        assertEquals(2L, first.variantExposed)
+        assertEquals(10, service.getExperimentById(id).trafficAllocation)
+        fail(a)
+        guardrails.check(id)
+        guardrails.check(id)
+        assertEquals("악화 조건 해제", guardrailAlerts.findAll().single().closeReason)
+        assertEquals(10, service.getExperimentById(id).trafficAllocation)
+        fail(b)
+        guardrails.check(id)
+        assertEquals(ExperimentStatus.ACTIVE, service.getExperimentById(id).status)
+        val alert = guardrailAlerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).single()
+        jdbc.update("update guardrail_alerts set opened_at=? where id=?", now.minusMinutes(6), alert.id)
+        concurrentChecks(id)
+        val paused = service.getExperimentById(id)
+        assertEquals(ExperimentStatus.PAUSED, paused.status)
+        assertNull(paused.automation)
+        assertEquals("가드레일 자동 일시중지", guardrailAlerts.findById(alert.id!!).orElseThrow().closeReason)
+        val audit = service.getChangeHistory(id).single { it.action == "AUTO_PAUSE" }
+        assertEquals("guardrail#${alert.id}", audit.actor)
+        assertTrue(get(path).contains("가드레일 자동 일시중지"))
+        service.updateExperiment(id, paused.editVersion, ExperimentUpdateDto(key, "원인 확인 중", "paid",
+            ExperimentStatus.PAUSED, listOf(VariantDto("A", 50), VariantDto("B", 50)), trafficAllocation = 10,
+            guardrailEventNames = setOf("failed")))
+        assertTrue(get("/admin/experiments/$id").contains("실험을 자동으로 일시중지했습니다"))
+        service.startExperiment(id)
+        guardrails.check(id)
+        assertNull(service.getExperimentById(id).automation)
+        assertEquals("START", service.getChangeHistory(id).first().action)
+        service.pauseExperiment(id)
+        assertFalse(get("/admin/experiments/$id").contains("실험을 자동으로 일시중지했습니다"))
+    }
+
     @Test
     fun `draft edits cannot silently invalidate an enabled guardrail`() {
         val variants = listOf(VariantDto("control", 50), VariantDto("new", 50))
@@ -2253,7 +2472,16 @@ class AdminMetricsIntegrationTest {
         val key = "checkout.summary"
         val schema = """{"layout":{"default":"standard","options":["standard","compact"]},"showSummary":{"default":true}}"""
         assertEquals(302, post("/admin/features", mapOf("key" to key, "description" to "Checkout", "parameters" to schema)).statusCode())
-        assertTrue(get("/admin/features").contains(key))
+        val registration = get("/admin/features")
+        assertTrue(registration.contains("id=\"start-feature-experiment\""))
+        assertTrue(registration.contains("/admin/experiments/new?featureKey=$key"))
+        val selected = get("/admin/experiments/new?featureKey=$key")
+        assertTrue(Regex("""<option[^>]*value="${Regex.escape(key)}"[^>]*selected""").containsMatchIn(selected))
+        assertTrue(selected.contains("value=\"A\"") && selected.contains("value=\"B\""))
+        for (query in listOf("featureKey=unknown", "featureKey=$key&copyFrom=1")) {
+            val request = HttpRequest.newBuilder(uri("/admin/experiments/new?$query")).GET().build()
+            assertEquals(400, http.send(request, HttpResponse.BodyHandlers.ofString()).statusCode())
+        }
         assertEquals(400, post("/admin/features", mapOf("key" to key, "description" to "Other", "parameters" to schema)).statusCode())
         val fields = mapOf("featureKey" to key, "goalEventName" to "purchase",
             "variants[0].name" to "A", "variants[0].weight" to "50",
@@ -2280,6 +2508,8 @@ class AdminMetricsIntegrationTest {
         val guide = get("/admin/experiments/$firstId/integration")
         assertTrue(guide.contains("evaluateFeature"))
         assertTrue(guide.contains("recordFeatureExposure"))
+        assertTrue(guide.contains("usePrismExposure") && guide.contains("@silbaram/prism"))
+        assertTrue(guide.contains("converted = decision") && guide.contains("PRISM_CLIENT_API_KEY"))
         service.startExperiment(firstId)
         assertThrows(IllegalArgumentException::class.java) { service.startExperiment(secondId) }
         assertEquals(400, post("/admin/experiments/$firstId", fields + ("key" to "first-settings") + ("status" to "ACTIVE") +

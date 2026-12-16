@@ -10,6 +10,7 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.Experi
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -40,7 +41,7 @@ class ExperimentApprovalService(
 
     fun request(id: Long, editVersion: Long, action: ApprovalAction, allocation: Int? = null,
                 variantId: Long? = null, releaseVersion: Long? = null, reason: String? = null,
-                launchVersion: String? = null) {
+                launchVersion: String? = null, automation: GuardrailPlan? = null) {
         val requester = actor("ROLE_ADMIN")
         population.lock()
         val exp = current(id, editVersion)
@@ -72,7 +73,13 @@ class ExperimentApprovalService(
                 requireNotNull(launch).verify(launchVersion)
                 "${exp.startsAt} UTC · 참여 ${exp.trafficAllocation}%"
             }
+            ApprovalAction.AUTOMATION -> {
+                val plan = requireNotNull(automation)
+                evidence = mapper.writeValueAsString(plan)
+                plan.review(exp, launches.inspect(exp))
+            }
             ApprovalAction.INCREASE -> {
+                checkInput(exp.automation == null) { "자동화를 먼저 해제하세요." }
                 checkInput(exp.status == ExperimentStatus.ACTIVE && allocation != null && allocation in exp.trafficAllocation + 1..100)
                 "${exp.trafficAllocation}% → $allocation%"
             }
@@ -83,6 +90,8 @@ class ExperimentApprovalService(
             summary = if (launch == null) summary else "$summary · ${launch.summary}", requestedBy = requester))
     }
 
+    // Read rule versions after locking the experiment, even if a writer committed while we waited.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun resolve(id: Long, outcome: ApprovalState, comment: String?) {
         val cancel = outcome == ApprovalState.CANCELLED
         val user = actor(if (cancel) "ROLE_ADMIN" else "ROLE_APPROVER")
@@ -118,6 +127,8 @@ class ExperimentApprovalService(
             }
             ApprovalAction.START, ApprovalAction.SCHEDULE ->
                 service.startExperiment(id, schedule = request.action == ApprovalAction.SCHEDULE)
+            ApprovalAction.AUTOMATION -> service.configureAutomation(id, exp.editVersion,
+                mapper.readValue(requireNotNull(request.evidence), GuardrailPlan::class.java))
             ApprovalAction.INCREASE -> {
                 val dto = ExperimentUpdateDto(exp.key, exp.description, exp.goalEventName, exp.status,
                     exp.variants.map { VariantDto(it.name, it.weight, it.settingsJson.orEmpty()) },

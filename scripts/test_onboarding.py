@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import runpy
@@ -6,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from local_workspace import prepare
+from quickstart import ports, check_requirements
 from first_use import observe, summarize
 
 
@@ -61,12 +64,59 @@ class OnboardingTests(unittest.TestCase):
         self.assertIn("SERVER_SERVLET_SESSION_COOKIE_SECURE=true", admin)
         self.assertEqual(admin.count("$2a$10$"), 2)
 
+    def test_local_install_preserves_addresses_and_excludes_a_second_process(self):
+        with ExitStack() as stack, patch("getpass.getpass", return_value="local-admin"), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="$2a$10$" + "x" * 53)):
+            original = prepare(self.settings, stack, self.initialize, ports)
+            self.assertNotIn("local-admin", (self.settings / "admin.env").read_text())
+            self.assertIn(f"PRISM_API_URL=http://127.0.0.1:{original[0]}\n", (self.settings / "client.env").read_text())
+            with ExitStack() as other, self.assertRaisesRegex(ValueError, "실행 중"):
+                prepare(self.settings, other, self.initialize, ports)
+        before = {file.name: file.read_bytes() for file in self.settings.iterdir()}
+        with ExitStack() as stack:
+            self.assertEqual(prepare(self.settings, stack, self.initialize, ports), original)
+        self.assertEqual(before, {file.name: file.read_bytes() for file in self.settings.iterdir()})
+        (self.settings / "initialized").touch()
+        with ExitStack() as stack, patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1)), \
+                self.assertRaisesRegex(ValueError, "볼륨"):
+            prepare(self.settings, stack, self.initialize, ports)
+
+    def test_workspace_does_not_reuse_an_unrelated_installation(self):
+        self.initialize("production", self.settings, 3306)
+        with ExitStack() as stack, self.assertRaisesRegex(ValueError, "새 폴더"):
+            prepare(self.settings, stack, self.initialize, ports)
+        (self.settings / "prism-local.json").write_text('{"installation":"unknown","api":8080,"admin":8070}')
+        with ExitStack() as stack, self.assertRaisesRegex(ValueError, "설치 ID"):
+            prepare(self.settings, stack, self.initialize, ports)
+        self.assertFalse((self.settings / "initialized").exists())
+
+    def test_doctor_reports_old_java_and_unavailable_docker_without_starting_services(self):
+        with patch("pathlib.Path.is_file", return_value=True), patch("subprocess.run") as probe:
+            probe.return_value = subprocess.CompletedProcess([], 0, "", 'openjdk version "17.0.2"')
+            with self.assertRaisesRegex(ValueError, "JDK 21"):
+                check_requirements(False)
+            probe.side_effect = [subprocess.CompletedProcess([], 0, "", 'openjdk version "21.0.1"'),
+                                 subprocess.CompletedProcess([], 0, "v2.30.0", ""),
+                                 subprocess.TimeoutExpired("docker", 15)]
+            with self.assertRaisesRegex(ValueError, "Docker 데몬"):
+                check_requirements(False)
+            self.assertTrue(all("up" not in args.args[0] for args in probe.call_args_list))
+
+    def test_observation_summary_keeps_only_known_steps_and_the_first_blocker(self):
+        with patch("builtins.print"), patch("builtins.input", side_effect=["", "h secret", "h 2", "h 4", "y", "", "n 3"]):
+            records = [observe("repeat"), observe("repeat")]
+        result = summarize(records)["repeat"]
+        self.assertEqual(result["blockers"], {"복제": 1, "변형 변경": 1})
+        self.assertNotIn("secret", str(records))
+        self.assertEqual(result["target_seconds"], 180)
+        self.assertEqual(result["independent_within_target"], 0)
+
     def test_observations_keep_assisted_and_stopped_trials_in_the_denominator(self):
         with patch("builtins.input", side_effect=["", "h", "h", "y", "", "y", "", KeyboardInterrupt, "", "n"]), \
                 patch("first_use.time.monotonic", side_effect=[0, 1, 3, 30, 40, 940, 950, 960, 970, 980]):
             records = [observe(task) for task in ("install", "install", "install", "demo")]
         self.assertEqual(records[0]["first_help_seconds"], 1)
         results = summarize(records)
-        self.assertEqual(results["install"], dict(attempts=3, stopped=1, assisted_completions=1,
+        self.assertEqual(results["install"], dict(target_seconds=900, blockers={}, attempts=3, stopped=1, assisted_completions=1,
             independent_completions=1, independent_percent=33.3, independent_median_seconds=900, independent_within_target=1))
         self.assertIsNone(results["demo"]["independent_median_seconds"])

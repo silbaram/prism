@@ -1,7 +1,7 @@
 document.querySelectorAll('[data-copy-code]').forEach(button => {
     button.addEventListener('click', async () => {
         const code = document.getElementById(button.dataset.copyCode);
-        const status = document.getElementById('copyStatus');
+        const status = button.closest('details')?.querySelector('[data-copy-status]') || document.getElementById('copyStatus');
         try {
             await navigator.clipboard.writeText(code.textContent);
             status.textContent = '코드를 복사했습니다.';
