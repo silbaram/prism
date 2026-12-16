@@ -39,3 +39,6 @@ bin/
 
 # Self-hosted deployment credentials
 *.env
+
+/prism-js/node_modules/
+/prism-js/*.tgz
