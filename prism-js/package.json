@@ -2,7 +2,7 @@
   "name": "@silbaram/prism",
   "version": "0.1.0",
   "type": "module",
-  "description": "Server-side Prism feature decisions and a React visibility hook",
+  "description": "Server-side Prism feature decisions, browser journey tracking and a React visibility hook",
   "engines": {
     "node": ">=20"
   },
@@ -14,13 +14,21 @@
     "./react": {
       "types": "./react.d.ts",
       "default": "./react.js"
+    },
+    "./browser": {
+      "types": "./browser.d.ts",
+      "default": "./browser.js"
     }
   },
   "files": [
     "server.js",
     "server.d.ts",
     "react.js",
-    "react.d.ts"
+    "react.d.ts",
+    "browser.js",
+    "browser.d.ts",
+    "visibility.js",
+    "browser-view.js"
   ],
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0"
@@ -32,7 +40,8 @@
   },
   "scripts": {
     "test": "tsc --noEmit --strict --module NodeNext --target ES2022 test/types.ts && node --test test/*.test.js",
-    "example": "node example/server.js"
+    "example": "node example/server.js",
+    "example:browser": "node example/browser-server.js"
   },
   "devDependencies": {
     "@types/react": "19.3.4",

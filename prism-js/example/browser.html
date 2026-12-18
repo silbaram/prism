@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prism · 세션 경로 예제</title>
+<style>
+  body{background:#f2f5fb;color:#1b2440;font:16px/1.6 system-ui;margin:0}
+  main{max-width:480px;margin:10vh auto;padding:24px}
+  header{color:#5744ce;font-weight:700}h1{font-size:24px;margin:8px 0}
+  article{background:white;padding:24px;border-radius:16px;box-shadow:0 12px 36px #22346910;margin:24px 0}
+  nav{display:flex;flex-wrap:wrap;gap:8px}button{font:inherit;border:1px solid #c9c6e8;border-radius:10px;
+  background:white;color:#4331a8;cursor:pointer;padding:8px 12px}
+  button[aria-current=page]{background:#503bc4;color:white}
+  small,output{display:block;color:#4b5872;margin-top:12px}
+</style>
+<main>
+  <header>Prism · 브라우저 SDK</header>
+  <h1>주문 경로 확인</h1>
+  <label><input type="checkbox"> 이 화면에서 실험 노출과 페이지 이동 수집에 동의합니다.</label>
+  <article>
+    <nav aria-label="주문 단계">
+      <button data-path="/checkout">주문 요약</button>
+      <button data-path="/payment">결제</button>
+      <button data-path="/complete">완료</button>
+    </nav>
+    <h2></h2>
+    <div id="summary">상품 2개 · USD 32.50</div>
+    <small>예제 화면입니다. 실제 주문이나 결제는 발생하지 않습니다.</small>
+  </article>
+  <output aria-live="polite">수집 꺼짐</output>
+</main>
+<script type="module">
+  import { observePrism } from '/browser.js'
+  const checkbox = document.querySelector('input')
+  const output = document.querySelector('output')
+  const summary = document.querySelector('#summary')
+  const buttons = document.querySelectorAll('button')
+  function render() {
+    for (const button of buttons) {
+      const current = location.pathname === button.dataset.path
+      button.setAttribute('aria-current', current ? 'page' : 'false')
+      if (current) document.querySelector('h2').textContent = button.textContent
+    }
+  }
+  for (const button of buttons) button.onclick = () => {
+    history.pushState(null, '', button.dataset.path)
+    render()
+  }
+  window.addEventListener('popstate', render)
+  render()
+  let tracker
+  checkbox.onchange = async () => {
+    tracker?.stop()
+    checkbox.disabled = true
+    output.textContent = '동의 상태 저장 중'
+    try {
+      const response = await fetch('/consent', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: checkbox.checked }) })
+      if (!response.ok) throw new Error()
+      const { view, layout } = await response.json()
+      summary.textContent = layout === 'compact' ? 'USD 32.50' : '상품 2개 · USD 32.50'
+      output.textContent = !checkbox.checked ? '수집 꺼짐' : view ? '표시 대기 중' : '실험 배정 없음'
+      tracker = observePrism({ view, element: summary, endpoint: '/collect', consent: checkbox.checked,
+        onResult(type, status) { output.textContent = (type === 'exposure' ? '노출' : '페이지 이동') + ' · ' + status }
+      })
+    } catch {
+      checkbox.checked = false
+      output.textContent = '서버 연결 실패 · 브라우저 수집 중지'
+    } finally { checkbox.disabled = false }
+  }
+</script>
+</html>
