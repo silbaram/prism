@@ -7,5 +7,6 @@ import jakarta.persistence.*
 class InstallationIdentity(
     @Id val id: Int,
     @Column(nullable = false, length = 16) val stage: String,
-    @Column(nullable = false, length = 64) val installationId: String
+    @Column(nullable = false, length = 64) val installationId: String,
+    @Column(nullable = false, length = 32) val projectKey: String
 )

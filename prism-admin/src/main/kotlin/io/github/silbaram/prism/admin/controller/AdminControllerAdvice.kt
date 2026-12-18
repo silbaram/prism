@@ -14,7 +14,13 @@ import org.springframework.web.bind.MethodArgumentNotValidException
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 
 @ControllerAdvice
-class AdminControllerAdvice(private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment) {
+class AdminControllerAdvice(private val deployment: io.github.silbaram.prism.admin.security.AdminDeployment,
+                            private val project: io.github.silbaram.prism.infrastructure.persistence.jpa.config.ProjectScope) {
+    @ModelAttribute("projectKey") fun projectKey() = project.key
+    @ModelAttribute("canManageTeam") fun canManageTeam() =
+        SecurityContextHolder.getContext().authentication?.authorities?.any {
+            it.authority == "MANAGE_TEAM" || it.authority == "MANAGE_REVIEWERS"
+        } == true
     @ModelAttribute("deploymentStage") fun deploymentStage() = deployment.environment
     @ModelAttribute("production") fun production() = deployment.production
     @ModelAttribute("canApprove") fun canApprove() = deployment.approver
@@ -25,6 +31,9 @@ class AdminControllerAdvice(private val deployment: io.github.silbaram.prism.adm
     @ModelAttribute("adminSection")
     fun adminSection(request: HttpServletRequest): String =
         request.requestURI.removePrefix(request.contextPath).removePrefix("/admin/").substringBefore('/')
+
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException::class)
+    fun tooLarge() = message(413, "CSV 파일은 256KB 이하로 선택하세요.")
 
     @ExceptionHandler(ExperimentNotFoundException::class)
     fun missing(error: ExperimentNotFoundException) = message(404, error.message.orEmpty())

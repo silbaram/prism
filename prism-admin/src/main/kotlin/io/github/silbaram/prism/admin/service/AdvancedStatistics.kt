@@ -1,11 +1,13 @@
 package io.github.silbaram.prism.admin.service
 
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
-import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.MetricOutcomeGroup
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricNumerator
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.AnalysisPlanEntity
 import org.apache.commons.math3.distribution.TDistribution
 import org.apache.commons.math3.distribution.BetaDistribution
 import org.apache.commons.math3.random.Well19937c
+import java.math.MathContext
 import kotlin.math.*
 
 /** Stable streaming covariance; no cancellation from subtracting large raw baseline sums. */
@@ -112,11 +114,28 @@ internal fun cupedEffect(control: AnalysisMoments, treatment: AnalysisMoments): 
         if (rawVariance > 0) 1 - adjustedVariance / rawVariance else null)
 }
 
+internal fun AnalysisObservationRepository.outcomes(plan: AnalysisPlanEntity): List<MetricOutcomeGroup> =
+    if (plan.customMetric == null) metricOutcomes(plan.experimentId)
+    else ratioTotals(plan.experimentId).map { it.toOutcome() }
+
+private fun RatioTotals.toOutcome(): MetricOutcomeGroup {
+    val ratio = if (y.signum() == 0) null else x.divide(y, MathContext.DECIMAL128).toDouble()
+    // Sample variance of (Xi - ratio * Yi) / mean(Y). Keep cancellation exact until division.
+    val variance = if (contributors < 2 || ratio == null) null else {
+        val residual = xx * y.pow(2) - 2.toBigDecimal() * x * y * xy + yy * x.pow(2)
+        (residual * users.toBigDecimal().pow(2))
+            .divide((users - 1).toBigDecimal() * y.pow(4), MathContext.DECIMAL128).toDouble()
+    }
+    return MetricOutcomeGroup(variant, users, ratio, variance, lastExposure, contributors, x, y)
+}
+
 internal fun MetricOutcomeGroup.displayValues(plan: AnalysisPlanEntity): MetricOutcomeGroup {
     if (plan.primaryMetric.retentionDay != null) return copy(mean = positiveUsers * 100.0 / users)
     val currency = plan.revenueCurrency ?: return this
-    val divisor = 10.0.pow(java.util.Currency.getInstance(currency).defaultFractionDigits)
-    return copy(mean = mean / divisor, variance = variance?.div(divisor * divisor))
+    if (plan.customMetric != null && plan.customMetric?.numerator != MetricNumerator.NET_REVENUE) return this
+    val digits = java.util.Currency.getInstance(currency).defaultFractionDigits
+    val divisor = 10.0.pow(digits)
+    return copy(mean = mean?.div(divisor), numerator = numerator?.movePointLeft(digits), variance = variance?.div(divisor * divisor))
 }
 
 internal fun retentionDifference(control: MetricOutcomeGroup, treatment: MetricOutcomeGroup, arms: Int): AnalysisInterval {
@@ -130,7 +149,7 @@ internal fun retentionDifference(control: MetricOutcomeGroup, treatment: MetricO
  */
 internal fun countDifferenceInterval(control: MetricOutcomeGroup, treatment: MetricOutcomeGroup,
                                      comparisons: Int): AnalysisInterval? {
-    return welchDifference(control.users, control.mean, control.variance, treatment.users, treatment.mean,
+    return welchDifference(control.users, control.mean ?: return null, control.variance, treatment.users, treatment.mean ?: return null,
         treatment.variance, comparisons)
 }
 

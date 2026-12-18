@@ -1,5 +1,6 @@
 package io.github.silbaram.prism.admin.service
 
+import io.github.silbaram.prism.infrastructure.persistence.jpa.config.ProjectScope
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -24,7 +25,8 @@ data class PipelineObservation(val state: PipelineObservationState, val snapshot
 @Service
 class PipelineMonitor(
     @param:Value("\${prism.monitoring.api-url:}") private val baseUrl: String,
-    @param:Value("\${prism.monitoring.api-key:}") private val apiKey: String
+    @param:Value("\${prism.monitoring.api-key:}") private val apiKey: String,
+    private val project: ProjectScope = ProjectScope()
 ) {
     private val mapper = jacksonObjectMapper().registerModule(SimpleModule().addDeserializer(Instant::class.java,
         object : JsonDeserializer<Instant>() {
@@ -36,7 +38,8 @@ class PipelineMonitor(
     private val lastSuccess = AtomicReference<Instant>()
 
     fun observe(): PipelineObservation {
-        if (baseUrl.isBlank() || apiKey.isBlank()) return PipelineObservation(PipelineObservationState.NOT_CONFIGURED, null, lastSuccess.get())
+        if (baseUrl.isBlank() && apiKey.isBlank()) return PipelineObservation(PipelineObservationState.NOT_CONFIGURED, null, lastSuccess.get())
+        if (baseUrl.isBlank() || apiKey.isBlank() || !project.accepts(apiKey, "monitor")) return PipelineObservation(PipelineObservationState.UNAVAILABLE, null, lastSuccess.get())
         try {
             val base = URI.create(baseUrl.trimEnd('/'))
             require(base.scheme in setOf("http", "https") && base.host != null && base.userInfo == null && base.query == null && base.fragment == null)

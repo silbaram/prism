@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import io.github.silbaram.prism.common.rest.ResponseCode
+import io.github.silbaram.prism.common.rest.dto.identity.ExperimentIdentity
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentRequest
 import io.github.silbaram.prism.common.rest.dto.assign.validateSupportedVariants
@@ -142,8 +143,8 @@ class PrismClient @JvmOverloads constructor(
 
     /** Resolve the registered QA variant for a draft or scheduled experiment, without recording an exposure. */
     fun evaluateQa(userId: String, experimentKey: String): QaPreview? =
-        qaRequest("preview", QaPreviewRequest(userId, experimentKey)) { response ->
-            if (response.statusCode() != 200) return@qaRequest null
+        postJson("qa/preview", QaPreviewRequest(userId, experimentKey)) { response ->
+            if (response.statusCode() != 200) return@postJson null
             objectMapper.readValue<QaPreview>(response.body()).takeIf {
                 it.exposure.userId == userId && it.exposure.experimentKey == experimentKey
             }
@@ -151,22 +152,42 @@ class PrismClient @JvmOverloads constructor(
 
     /** Record QA evidence after showing the previewed experience. Safe to retry with the same preview. */
     fun recordQaExposure(preview: QaPreview): Boolean =
-        qaRequest("exposures", preview.exposure) { it.statusCode() == 204 } ?: false
+        postJson("qa/exposures", preview.exposure) { it.statusCode() == 204 } ?: false
 
     /** Record the goal against this QA exposure after the tested action succeeds. */
     fun trackQaConversion(preview: QaPreview, eventName: String): Boolean =
-        qaRequest("conversions", QaConversionRequest(preview.exposure.experimentKey, preview.exposure.id, eventName)) {
+        postJson("qa/conversions", QaConversionRequest(preview.exposure.experimentKey, preview.exposure.id, eventName)) {
             it.statusCode() == 204
         } ?: false
 
-    private fun <T> qaRequest(path: String, payload: Any, read: (HttpResponse<String>) -> T): T? = try {
-        val request = HttpRequest.newBuilder(URI.create("${baseUrl.trimEnd('/')}/v1/qa/$path"))
+    /** Resolve once on login, including in LOCAL mode. Keep the result in the server session. */
+    @JvmOverloads
+    fun resolveIdentity(accountId: String, anonymousId: String? = null): IdentityResolution {
+        require(ExperimentIdentity.validAccount(accountId)) { "Invalid account ID" }
+        require(anonymousId == null || ExperimentIdentity.validAnonymous(anonymousId)) { "Invalid guest ID" }
+        val body = buildMap {
+            put("accountId", accountId)
+            if (anonymousId != null) put("anonymousId", anonymousId)
+        }
+        return postJson("identities/resolve", body) { response ->
+            when (response.statusCode()) {
+                200 -> objectMapper.readTree(response.body())?.get("userId")?.textValue()
+                    ?.takeIf { ExperimentIdentity.validResolution(it, anonymousId) }
+                    ?.let { IdentityResolution.Resolved(it) }
+                409 -> IdentityResolution.Conflict
+                else -> null
+            }
+        } ?: IdentityResolution.Unavailable
+    }
+
+    private fun <T> postJson(path: String, payload: Any, read: (HttpResponse<String>) -> T): T? = try {
+        val request = HttpRequest.newBuilder(URI.create("${baseUrl.trimEnd('/')}/v1/$path"))
             .timeout(timeout).header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))
         read(sendWithTimeout(client, request, timeout, apiKey))
     } catch (exception: Exception) {
         if (exception is InterruptedException) Thread.currentThread().interrupt()
-        logger.warn("QA request failed: operation={}, error={}", path, exception.javaClass.simpleName)
+        logger.warn("Prism request failed: operation={}, error={}", path, exception.javaClass.simpleName)
         null
     }
 

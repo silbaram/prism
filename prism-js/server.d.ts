@@ -1,3 +1,15 @@
+export interface BrowserConfig {
+  readonly viewId: string
+  readonly routes: readonly string[]
+}
+
+export type CollectionStatus = 'ACCEPTED' | 'DUPLICATE' | 'QUEUED' | 'REJECTED' | 'RETRY'
+
+export interface BrowserView {
+  readonly config: BrowserConfig
+  collect(signal: unknown, consent: boolean): Promise<CollectionStatus>
+}
+
 export type Settings = Record<string, string | boolean | number>
 type Value<V> = V extends string ? string : V extends number ? number : boolean
 type Values<T extends Settings> = { [K in keyof T]: Value<T[K]> }
@@ -20,6 +32,7 @@ export interface Revenue {
   amountMinor: number
   currency: string
   purchaseEventId?: string
+  itemCount?: number
 }
 
 export interface Exposure {
@@ -38,13 +51,22 @@ export type EventResult =
   | { status: 'ACCEPTED' | 'DUPLICATE' | 'QUEUED' | 'REJECTED' | 'RETRY'; eventId: string;
       message?: string | null; httpStatus?: number | null }
 
+export type IdentityResolution =
+  | { status: 'RESOLVED'; userId: string }
+  | { status: 'CONFLICT' }
+  | { status: 'UNAVAILABLE'; httpStatus: number | null }
+
+export function newAnonymousId(): string
+
 export interface Prism {
+  resolveIdentity(input: { accountId: string; anonymousId?: string }): Promise<IdentityResolution>
   evaluate<T extends Settings>(request: {
     userId: string
     featureKey: string
     defaults: T
     attributes?: Record<string, unknown>
   }): Promise<Evaluation<T>>
+  browserView(decision: Decision | null, options: { routes: readonly string[] }): BrowserView | null
   send(event: Exposure | Conversion | null): Promise<EventResult>
 }
 

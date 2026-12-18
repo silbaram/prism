@@ -5,6 +5,7 @@ import jakarta.persistence.LockModeType
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.*
 import java.time.LocalDateTime
+import java.math.BigDecimal
 
 interface AnalysisPlanRepository : JpaRepository<AnalysisPlanEntity, Long> {
     @Query("""SELECT a FROM AnalysisPlanEntity a JOIN ExperimentEntity e ON e.id = a.experimentId
@@ -20,8 +21,23 @@ interface AnalysisSample {
     val segmentsJson: String
 }
 
-data class MetricOutcomeGroup(val variant: String, val users: Long, val mean: Double, val variance: Double?,
-                             val lastExposure: LocalDateTime, val positiveUsers: Long = 0L)
+data class MetricOutcomeGroup @JvmOverloads constructor(
+    val variant: String, val users: Long, val mean: Double?, val variance: Double?,
+    val lastExposure: LocalDateTime, val positiveUsers: Long = 0L,
+    val numerator: BigDecimal? = null, val denominator: BigDecimal? = null
+)
+
+interface RatioTotals {
+    val variant: String
+    val users: Long
+    val lastExposure: LocalDateTime
+    val contributors: Long
+    val x: BigDecimal
+    val y: BigDecimal
+    val xx: BigDecimal
+    val xy: BigDecimal
+    val yy: BigDecimal
+}
 
 interface SampleCohort {
     val variant: String
@@ -90,6 +106,21 @@ interface AnalysisObservationRepository : JpaRepository<AnalysisObservationEntit
         FROM AnalysisObservationEntity o WHERE o.experimentId = :id AND o.finalizedAt IS NOT NULL
             AND o.outcomeValue IS NOT NULL AND o.invalidReason IS NULL GROUP BY o.variant""")
     fun metricOutcomes(id: Long): List<MetricOutcomeGroup>
+
+    // Use the entity mapping for MAX(exposedAt) so the UTC timestamp converter also applies to aggregates.
+    // Cast before summing or multiplying to avoid BIGINT overflow for monetary totals and second moments.
+    @Query("""SELECT o.variant AS variant, COUNT(o) AS users, MAX(o.exposedAt) AS lastExposure,
+            SUM(CASE WHEN o.outcomeDenominator > 0 THEN 1L ELSE 0L END) AS contributors,
+            SUM(CAST(o.outcomeValue AS BigDecimal)) AS x,
+            SUM(CAST(o.outcomeDenominator AS BigDecimal)) AS y,
+            SUM(CAST(o.outcomeValue AS BigDecimal) * o.outcomeValue) AS xx,
+            SUM(CAST(o.outcomeValue AS BigDecimal) * o.outcomeDenominator) AS xy,
+            SUM(CAST(o.outcomeDenominator AS BigDecimal) * o.outcomeDenominator) AS yy
+        FROM AnalysisObservationEntity o WHERE o.experimentId = :id AND o.finalizedAt IS NOT NULL
+            AND o.invalidReason IS NULL AND o.outcomeValue IS NOT NULL AND o.outcomeDenominator IS NOT NULL
+        GROUP BY o.variant""")
+    fun ratioTotals(id: Long): List<RatioTotals>
+
     @Query("SELECT o.id AS id, o.variant AS variant, (o.outcomeValue > 0) AS converted, o.baselineValue AS baselineValue, o.segmentsJson AS segmentsJson " +
         "FROM AnalysisObservationEntity o WHERE o.experimentId = :experimentId AND o.finalizedAt IS NOT NULL AND o.id > :after ORDER BY o.id")
     fun samples(experimentId: Long, after: String, pageable: Pageable): List<AnalysisSample>

@@ -85,9 +85,13 @@
     </th:block>
     <nav class="prism-detail-nav" aria-label="실험 분석 및 적용">
         <a th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}" th:text="${preparing ? '분석 계획' : '고급 분석'}"></a>
+        <a th:unless="${preparing}" th:href="@{/admin/experiments/{id}/quality(id=${experiment.id})}"
+           th:classappend="${qualityAlert == true ? 'text-danger fw-bold' : ''}"
+           th:text="${qualityAlert == true ? '데이터 품질 경보 확인' : '데이터 품질 진단'}"></a>
         <a th:unless="${preparing}" th:href="@{/admin/experiments/{id}/business(id=${experiment.id})}">매출과 리텐션</a>
+        <a th:if="${!preparing and canManageExperiments}" th:href="@{/admin/experiments/{id}/ledger(id=${experiment.id})}">주문·환불 원장 대조</a>
         <a th:if="${canManageExperiments and experiment.status.name() == 'ENDED'}" href="#next-experiment">후속 실험</a>
-        <a th:if="${!preparing and canManageExperiments and metricReport == null}" href="#experiment-explanation">결과 해설</a>
+        <a th:if="${!preparing and canManageExperiments}" href="#experiment-explanation">결과 해설</a>
         <a th:if="${!experiment.guardrailEventNames.empty}" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 감시</a>
         <a th:unless="${preparing}" th:href="@{/admin/experiments/{id}/events(id=${experiment.id})}">이벤트별 집계 보기</a>
         <details class="prism-behavior-nav">
@@ -118,6 +122,9 @@
         </details>
     </nav>
 
+    <th:block th:if="${canManageExperiments and visualFeature != null}">
+        <th:block th:replace="~{experiment/visual-editor :: panel}"></th:block>
+    </th:block>
     <div class="prism-detail-grid">
         <div>
             <section th:if="${preparing}" class="prism-panel" id="launch-summary">
@@ -176,7 +183,7 @@
                     <div th:replace="~{experiment/conversion-charts :: charts}"></div>
                 </th:block>
                 <div class="prism-result-heading">
-                    <h4>전체 기간 요약</h4>
+                    <h4 th:text="${comparisonBasis.planned ? '전체 기간 요약 · 참고용' : '전체 기간 요약'}"></h4>
                     <details class="prism-help">
                         <summary>집계 기준</summary>
                         <p>전환율은 노출 사용자 중 목표 이벤트를 기록한 사용자의 비율입니다. 사용자는 변형마다 한 번씩 집계합니다. 그래프에서 기간을 변경해도 아래 표는 전체 기간을 표시합니다.</p>
@@ -223,7 +230,7 @@
                     </table>
                 </div>
             </section>
-            <section th:if="${!preparing and canManageExperiments and metricReport == null}" th:insert="~{experiment/result-explanation :: panel}"
+            <section th:if="${!preparing and canManageExperiments}" th:insert="~{experiment/result-explanation :: panel}"
                      class="prism-panel prism-explanation" id="experiment-explanation" aria-labelledby="result-explanation-title" tabindex="-1"></section>
             <section th:if="${canManageExperiments and experiment.status.name() == 'ENDED'}" class="prism-panel"
                      id="next-experiment" aria-labelledby="follow-up-title" tabindex="-1">
@@ -263,10 +270,11 @@
                     <div th:replace="~{experiment/sample-design :: progress(${sampleProgress})}"></div>
                     <div th:if="${sampleProgress == null}">
                         <h4>그룹 간 전환율 검정</h4>
-                        <p th:text="${stats.comparison.message}"></p>
-                        <p th:if="${stats.comparison.pValue != null}"
-                           th:text="${'카이제곱 = ' + #numbers.formatDecimal(stats.comparison.statistic, 1, 4) +
-                           ' · 자유도 = ' + stats.comparison.degreesOfFreedom + ' · p = ' + stats.comparison.pValue}"></p>
+                        <p th:if="${comparisonBasis.planned}" class="form-text">분석 계획의 관측과 수집을 마친 유효 사용자만 검정합니다. 전체 기간 요약은 참고용입니다.</p>
+                        <p th:text="${conversionTest.message}"></p>
+                        <p th:if="${conversionTest.pValue != null}"
+                           th:text="${'카이제곱 = ' + #numbers.formatDecimal(conversionTest.statistic, 1, 4) +
+                           ' · 자유도 = ' + conversionTest.degreesOfFreedom + ' · p = ' + conversionTest.pValue}"></p>
                         <p class="small text-muted mb-0">유의수준 0.05의 단일 전체 검정입니다. 사전에 정한 종료 시점과 전환 관측 기간을 지키세요. 결과를 보며 조기 종료하면 검정의 오류율이 달라집니다. 반복 관측·다중 비교 보정과 개별 승자 판정은 제공하지 않습니다.</p>
                     </div>
                 </div>
@@ -331,6 +339,6 @@
             </details>
         </div>
     </section>
-    <script th:if="${!preparing and canManageExperiments and metricReport == null}" th:src="@{/js/result-explanation.js}" defer></script>
+    <script th:if="${!preparing and canManageExperiments}" th:src="@{/js/result-explanation.js}" defer></script>
 </div>
 </html>

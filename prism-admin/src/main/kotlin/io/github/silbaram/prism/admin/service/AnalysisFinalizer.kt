@@ -74,6 +74,7 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
 
     private fun outcome(sales: WindowTotals): FinalizedOutcome {
         val id = sales.id
+        if (sales.metric == PrimaryMetric.CUSTOM) return customOutcome(sales)
         if (sales.orders == 0L) return FinalizedOutcome(id, 0)
         if (sales.metric.retentionDay != null) return FinalizedOutcome(id, 1)
         if (sales.metric != PrimaryMetric.NET_REVENUE_PER_USER) return FinalizedOutcome(id, sales.orders)
@@ -83,6 +84,34 @@ class AnalysisFinalizer(private val observations: AnalysisObservationRepository,
         } catch (_: ArithmeticException) {
             FinalizedOutcome(id, null, "REVENUE_OUT_OF_RANGE")
         }
+    }
+
+    private fun customOutcome(row: WindowTotals): FinalizedOutcome {
+        fun invalid(reason: String) = FinalizedOutcome(row.id, null, reason)
+        val numerator = row.numerator
+        val basis = row.denominator
+        if (row.version != 1 || numerator == null || basis == null)
+            return invalid("UNKNOWN_METRIC_DEFINITION")
+        val eventCount = numerator == MetricNumerator.EVENTS
+        if (!eventCount && row.orders != row.priced) return invalid("MISSING_OR_MIXED_CURRENCY")
+        if (numerator == MetricNumerator.ITEMS && row.validOrders != row.quantified)
+            return invalid("MISSING_ITEM_COUNT")
+        val value = try {
+            when (numerator) {
+                MetricNumerator.NET_REVENUE -> (row.gross - row.refunded).longValueExact()
+                MetricNumerator.ITEMS -> row.items.longValueExact()
+                MetricNumerator.VALID_ORDERS -> row.validOrders
+                MetricNumerator.EVENTS -> row.orders
+            }
+        } catch (_: ArithmeticException) {
+            return invalid("METRIC_OUT_OF_RANGE")
+        }
+        val denominator = when (basis) {
+            MetricDenominator.USERS -> 1L
+            MetricDenominator.VALID_ORDERS -> row.validOrders
+            MetricDenominator.ACTIVE_USERS -> minOf(1L, if (eventCount) row.orders else row.validOrders)
+        }
+        return FinalizedOutcome(row.id, value, denominator = denominator)
     }
 
     private fun defer(id: String, now: LocalDateTime, error: RuntimeException) {

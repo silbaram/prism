@@ -15,8 +15,11 @@ import java.net.http.*
 import java.time.*
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
-    "prism.api.keys=prism-test-api-key-0123456789abcdef",
-    "prism.monitoring.keys=prism-test-monitor-key-0123456789abcdef",
+    "prism.project=shop", "prism.environment=staging", "prism.installation-id=one",
+    "prism.api.config-keys=prism.shop.staging.one.config.0123456789abcdef0123456789abcdef",
+    "prism.api.event-keys=prism.shop.staging.one.events.0123456789abcdef0123456789abcdef",
+    "prism.api.keys=prism.shop.staging.one.sdk.0123456789abcdef0123456789abcdef",
+    "prism.monitoring.keys=prism.shop.staging.one.monitor.0123456789abcdef0123456789abcdef",
     "spring.datasource.url=jdbc:h2:mem:pipeline-diagnostics;MODE=MySQL;DB_CLOSE_DELAY=-1",
     "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
     "spring.jpa.hibernate.ddl-auto=create-drop", "spring.sql.init.mode=never", "spring.jpa.properties.hibernate.show_sql=false"
@@ -26,7 +29,7 @@ class PipelineDiagnosticsIntegrationTest {
     @Autowired lateinit var outbox: PipelineOutboxRepository
     @Autowired lateinit var environment: Environment
     private val mapper = jacksonObjectMapper()
-    private fun get(path: String = "/api/internal/pipeline/diagnostics", key: String? = "prism-test-monitor-key-0123456789abcdef"): HttpResponse<String> =
+    private fun get(path: String = "/api/internal/pipeline/diagnostics", key: String? = "prism.shop.staging.one.monitor.0123456789abcdef0123456789abcdef"): HttpResponse<String> =
         HttpClient.newHttpClient().use { client ->
             val request = HttpRequest.newBuilder(URI.create("http://localhost:${environment.getProperty("local.server.port")}$path"))
                 .timeout(Duration.ofSeconds(10)).GET()
@@ -38,11 +41,30 @@ class PipelineDiagnosticsIntegrationTest {
 
     @Test fun `only dedicated monitoring keys can query diagnostics and cannot read SDK configuration`() {
         assertEquals(401, get(key = null).statusCode())
-        assertEquals(401, get(key = "prism-test-api-key-0123456789abcdef").statusCode())
+        assertEquals(401, get(key = "prism.shop.staging.one.sdk.0123456789abcdef0123456789abcdef").statusCode())
         assertEquals(401, get("/v1/config").statusCode())
         val response = get()
         assertEquals(200, response.statusCode(), response.body())
         assertTrue(response.headers().firstValue("Cache-Control").orElse("").contains("no-store"))
+    }
+
+    @Test fun `configuration and ingestion keys only reach the authorized project and methods`() {
+        val prefix = "prism.shop.staging.one."
+        val config = prefix + "config.0123456789abcdef0123456789abcdef"
+        val events = prefix + "events.0123456789abcdef0123456789abcdef"
+        fun post(key: String): Int = HttpClient.newHttpClient().use { client ->
+            val request = HttpRequest.newBuilder(URI.create("http://localhost:${environment.getProperty("local.server.port")}/v1/events"))
+                .header("Content-Type", "application/json").header("X-Prism-Api-Key", key)
+                .POST(HttpRequest.BodyPublishers.ofString("""{"events":[]}""")).build()
+            client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode()
+        }
+        assertEquals(200, get("/v1/config", config).statusCode())
+        assertEquals(403, get("/v1/config", events).statusCode())
+        assertEquals(403, get("/v1/assignments", config).statusCode())
+        assertEquals(403, post(config))
+        assertEquals(400, post(events)) // reaches event validation
+        assertEquals(401, get("/v1/config", config.replace("shop", "other")).statusCode())
+        assertEquals(401, post(events.replace("shop", "other")))
     }
 
     @Test fun `snapshot separates processing retry history rejection and pending exports without payloads`() {

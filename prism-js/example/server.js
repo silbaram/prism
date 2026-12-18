@@ -6,11 +6,30 @@ import { build } from 'esbuild'
 import { createPrism, exposure, conversion } from '@silbaram/prism'
 
 const prism = createPrism({ baseUrl: process.env.PRISM_API_URL, apiKey: process.env.PRISM_CLIENT_API_KEY, timeoutMs: 3000 })
-const order = await prism.evaluate({
-  userId: randomUUID(), featureKey: 'checkout.summary', defaults: { layout: 'standard' }
+const visual = process.argv.includes('--visual')
+const defaults = visual ? {
+  heading: '주문 요약', description: '배송지와 결제 금액을 확인해 주세요.', button: '모의 결제',
+  banner: '첫 주문 혜택을 확인하세요', showBanner: true, tone: 'indigo', size: 'medium', layout: 'standard'
+} : { layout: 'standard' }
+const evaluated = await prism.evaluate({
+  userId: randomUUID(), featureKey: visual ? 'checkout.visual' : 'checkout.summary', defaults
 })
+// An incompatible feature registration can still have the correct primitive types.
+// Fall back as a unit so the default screen never receives the rejected decision.
+function canRender(values) {
+  if (!['standard', 'compact', 'wide'].includes(values.layout)) return false
+  if (!visual) return true
+  if (!['indigo', 'teal', 'orange'].includes(values.tone) ||
+      !['small', 'medium', 'large'].includes(values.size)) return false
+  return Object.entries({ heading: 48, description: 120, banner: 64, button: 32 }).every(([field, max]) => {
+    const value = values[field]
+    return value.trim() && value.length <= max && !/[<>\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+  })
+}
+const order = canRender(evaluated.values) ? evaluated : { values: defaults, decision: null }
+if (order !== evaluated) console.warn('Unsupported checkout settings. Showing defaults without experiment tracking.')
 const { layout } = order.values
-if (!['standard', 'compact', 'wide'].includes(layout)) throw new Error('Unknown checkout layout')
+const presentation = visual ? encodeURIComponent(JSON.stringify(order.values)) : ''
 const path = '/' + randomUUID() + '/'
 const { outputFiles } = await build({
   entryPoints: [fileURLToPath(new URL('./checkout.jsx', import.meta.url))],
@@ -29,8 +48,13 @@ details{border-block:1px solid #e4e5ee;margin:22px 0;padding:16px 0}
 summary{cursor:pointer;font-weight:650}strong{float:right}button{font:inherit;font-weight:650;
 color:white;background:#5744ce;border:0;border-radius:10px;cursor:pointer;width:100%;padding:12px}
 button:disabled{opacity:.6}output{display:block;text-align:center;margin-top:12px}
+main{overflow-wrap:anywhere}main[data-tone] :is(aside,h1,p,button){white-space:pre-wrap}
+main[data-tone=teal] button{background:#067466}
+main[data-tone=orange] button{background:#b4440b}
+main[data-size=small] button{font-size:14px;padding:8px}main[data-size=large] button{font-size:18px;padding:16px}
+aside{margin-top:16px;padding:10px;background:#ecf8f3;color:#12634f;border-radius:8px;font-size:14px}
 </style>
-<div id="root" data-layout="${layout}" data-track="${Boolean(order.decision)}"></div>
+<div id="root" data-visual="${presentation}" data-layout="${layout}" data-track="${Boolean(order.decision)}"></div>
 <script src="app.js"></script></html>`
 
 let shown, paid, exposureAccepted = false

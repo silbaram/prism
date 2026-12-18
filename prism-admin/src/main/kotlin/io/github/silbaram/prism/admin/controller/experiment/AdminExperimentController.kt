@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.admin.controller.experiment
 
 import io.github.silbaram.prism.core.model.FeatureSettings
+import io.github.silbaram.prism.core.model.VisualSlot
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormDto
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormView
 import io.github.silbaram.prism.admin.controller.dto.ExperimentListContext
@@ -13,7 +14,6 @@ import io.github.silbaram.prism.admin.service.ExperimentApprovalService
 import io.github.silbaram.prism.admin.service.FollowUpService
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ApprovalAction
 import io.github.silbaram.prism.admin.service.ReleaseReviewService
-import io.github.silbaram.prism.admin.service.AnalysisPlanService
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentAiClient
@@ -21,6 +21,7 @@ import io.github.silbaram.prism.admin.service.LaunchReviewService
 import io.github.silbaram.prism.admin.service.ExperimentPreflightService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.ExperimentService
+import io.github.silbaram.prism.admin.service.ResultEvidenceReader
 import io.github.silbaram.prism.admin.service.ResultExplanationService
 import io.github.silbaram.prism.admin.service.SampleProgressService
 import io.github.silbaram.prism.admin.service.dto.ExperimentCreateDto
@@ -48,9 +49,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException
 class AdminExperimentController(
     private val experimentService: ExperimentService,
     private val analyticsService: AnalyticsService,
-    private val plans: AnalysisPlanService,
     private val analysis: AdvancedAnalysisService,
     private val sampleProgress: SampleProgressService,
+    private val resultEvidence: ResultEvidenceReader,
     private val resultExplanation: ResultExplanationService,
     private val ai: ExperimentAiClient,
     private val features: FeatureDefinitionService,
@@ -115,7 +116,7 @@ class AdminExperimentController(
             "listContext" to listContext(request), "aiStatus" to aiStatus(),
             "deploymentStage" to deployment.environment, "production" to deployment.production,
             "canApprove" to deployment.approver,
-            "featureDefinitions" to features.list()), status)
+            "visualSlots" to VisualSlot.entries, "featureDefinitions" to features.list()), status)
     }
 
     private fun formView(entity: ExperimentEntity? = null, input: Map<String, String>? = null) = ExperimentFormView.from(
@@ -132,6 +133,9 @@ class AdminExperimentController(
     private fun parseTime(value: String): java.time.LocalDateTime? = try {
         value.takeIf { it.isNotBlank() }?.let(java.time.LocalDateTime::parse)
     } catch (_: java.time.format.DateTimeParseException) { throw IllegalArgumentException("시작·종료 시각은 UTC 날짜·시간 형식이어야 합니다.") }
+
+    @ModelAttribute("visualSlots")
+    fun visualSlots() = VisualSlot.entries
 
     // 1. 실험 목록 페이지 (페이지네이션 및 검색 기능 포함)
     @GetMapping
@@ -338,12 +342,7 @@ class AdminExperimentController(
 
     @PostMapping("/{id}/explanation")
     fun explainResults(@PathVariable id: Long, request: HttpServletRequest, redirect: RedirectAttributes): String {
-        val experiment = experimentService.getExperimentById(id)
-        if (plans.primaryMetric(id) != PrimaryMetric.CONVERSION_RATE)
-            return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#metric-results"
-        val stats = analyticsService.getExperimentStats(experiment.key)
-        redirect.addFlashAttribute("explanation", resultExplanation.explain(stats, sampleProgress.get(id),
-            experiment.guardrailEventNames.isNotEmpty()))
+        redirect.addFlashAttribute("explanation", resultExplanation.explain(resultEvidence.read(id)))
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#experiment-explanation"
     }
 
@@ -371,6 +370,16 @@ class AdminExperimentController(
         return "experiment/preflight"
     }
 
+    private fun hasVisualPreview(experiment: ExperimentEntity, parameters: String): Boolean = try {
+        val fields = FeatureSettings.fields(parameters)
+        fields.values.any { it.visual != null } && experiment.variants.all { variant ->
+            val json = variant.settingsJson ?: return@all false
+            FeatureSettings.readValues(json) == FeatureSettings.resolve(fields, json)
+        }
+    } catch (_: IllegalArgumentException) {
+        false // Never preview defaults for a malformed saved variant.
+    }
+
     // 7. 실험 상세 페이지
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long, model: Model): String {
@@ -381,6 +390,14 @@ class AdminExperimentController(
         val preparing = (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) &&
             !analyticsService.hasExposures(experiment.key)
         model.addAttribute("preparing", preparing)
+        val feature = try {
+            experiment.featureKey?.let(features::definition)
+        } catch (_: IllegalArgumentException) {
+            null // Keep the preflight diagnostics accessible if a definition is missing.
+        }
+        if (feature != null && hasVisualPreview(experiment, feature.parametersJson)) {
+            model.addAttribute("visualFeature", feature)
+        }
         if (preparing) {
             model.addAttribute("launch", launches.inspect(experiment))
             model.addAttribute("draftSettings", experiment.variants.associate { variant ->
@@ -394,21 +411,26 @@ class AdminExperimentController(
             return "experiment/detail"
         }
 
-        val stats = analyticsService.getExperimentStats(experiment.key)
+        val results = resultEvidence.detail(experiment)
+        val stats = results.raw
         model.addAttribute("stats", stats)
         if (experiment.status != ExperimentStatus.ENDED) {
             model.addAttribute("hasExposure", stats.stats.any { it.impressions > 0 })
             model.addAttribute("hasConversion", stats.stats.any { it.conversions > 0 })
+            model.addAttribute("qualityAlert", experiment.guardrailEventNames.isNotEmpty() && overview.hasQualityAlert(id))
             model.addAttribute("openAlert", experiment.guardrailEventNames.isNotEmpty() && overview.hasOpenAlert(id))
         }
-        val basis = plans.comparisonBasis(experiment)
+        val basis = results.basis
         model.addAttribute("comparisonBasis", basis)
         if (basis.primaryMetric != PrimaryMetric.CONVERSION_RATE)
             model.addAttribute("metricReport", analysis.report(id))
-        else model.addAttribute("sampleProgress", sampleProgress.get(id))
+        else {
+            model.addAttribute("sampleProgress", results.progress)
+            model.addAttribute("conversionTest", results.primary.comparison)
+        }
         if (experiment.status == ExperimentStatus.ENDED) {
             experiment.featureKey?.let {
-                model.addAttribute("releaseFeature", features.definition(it))
+                model.addAttribute("releaseFeature", feature)
                 model.addAttribute("review", reviews.review(experiment, stats))
             }
         }

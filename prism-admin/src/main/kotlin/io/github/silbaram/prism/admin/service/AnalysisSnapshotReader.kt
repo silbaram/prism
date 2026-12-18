@@ -53,7 +53,7 @@ class AnalysisSnapshotReader(private val experiments: ExperimentRepository, priv
         val state = state(id)
         val plan = state.plan ?: return AnalysisSnapshot(state)
         if (plan.primaryMetric != PrimaryMetric.CONVERSION_RATE)
-            return AnalysisSnapshot(state, counts = observations.metricOutcomes(id))
+            return AnalysisSnapshot(state, counts = observations.outcomes(plan))
         val variants = state.weights.filter { it.second > 0 }.map { it.first }
         val definitions = mapper.readValue<Map<String, List<String>>>(plan.segmentsJson)
         // Unsegmented binary results need only the per-variant counts already read for cache validation.

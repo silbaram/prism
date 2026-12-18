@@ -9,7 +9,8 @@ data class AdvancedComparison(val variant: String, val difference: Double?, val 
     val bayesian: BayesianEffect?, val cuped: CupedEffect?)
 data class SegmentEffect(val key: String, val value: String?, val group: AdvancedGroup, val difference: Double?)
 data class MetricResult(val variant: String, val users: Long, val mean: Double?, val difference: Double?,
-                       val interval: AnalysisInterval?)
+                       val interval: AnalysisInterval?, val numerator: java.math.BigDecimal? = null,
+                       val denominator: java.math.BigDecimal? = null)
 data class AdvancedReport(val plan: AnalysisPlanEntity?, val queue: PendingObservations = PendingObservations(), val invalidUsers: Long = 0,
     val srm: SrmResult? = null, val message: String = "시작 전 분석 계획을 설정하세요.", val available: Boolean = false,
     val groups: List<AdvancedGroup> = emptyList(), val comparisons: List<AdvancedComparison> = emptyList(),
@@ -32,6 +33,13 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
         val report = calculate(snapshot)
         cache.put(id, Cached(snapshot.state.revision, report))
         report
+    }
+
+    // The explanation reader already holds a repeatable-read snapshot. Do not wait for the
+    // report cache lock while holding a connection, or load user-level conversion samples.
+    internal fun metricEvidence(id: Long): Pair<AdvancedReport, AnalysisRevision> {
+        val snapshot = reader.load(id)
+        return calculate(snapshot) to snapshot.state.revision
     }
 
     private fun calculate(snapshot: AnalysisSnapshot): AdvancedReport {
@@ -72,7 +80,8 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
         val control = byVariant[plan.controlVariant]
         val end = revision.metricEndAt
         val blocked = when {
-            revision.invalid > 0 -> "무효 관측이 있습니다. 중복 노출, 늦은 이벤트, 주문 금액과 통화를 확인하세요."
+            revision.invalid > 0 -> "무효 관측이 있습니다. 중복 노출, 늦은 이벤트, 주문 금액·통화·상품 수를 확인하세요."
+            plan.customMetric != null && groups.any { it.mean == null } -> "분모가 0인 변형은 미측정입니다. 차이의 신뢰구간을 계산할 수 없습니다."
             srm.status != SrmStatus.PASS -> srm.message
             end == null -> "실험을 종료하면 대조군 대비 차이의 신뢰구간을 확인할 수 있습니다."
             revision.pending > 0 -> "모든 사용자의 관측 기간과 수집 대기가 끝나면 신뢰구간을 계산합니다."
@@ -81,14 +90,15 @@ class AdvancedAnalysisService(private val reader: AnalysisSnapshotReader) {
         }
         val rows = variants.map { name ->
             val arm = byVariant[name]
-            if (name == plan.controlVariant || control == null || arm == null)
+            val result = if (name == plan.controlVariant || control?.mean == null || arm?.mean == null)
                 MetricResult(name, arm?.users ?: 0, arm?.mean, null, null)
-            else MetricResult(name, arm.users, arm.mean, arm.mean - control.mean,
+            else MetricResult(name, arm.users, arm.mean, arm.mean!! - control.mean!!,
                 when {
                     blocked != null -> null
                     plan.primaryMetric.retentionDay != null -> retentionDifference(control, arm, variants.size)
                     else -> countDifferenceInterval(control, arm, variants.size - 1)
                 })
+            result.copy(numerator = arm?.numerator, denominator = arm?.denominator)
         }
         return AdvancedReport(plan, revision.queue, revision.invalid, srm,
             blocked ?: if (plan.primaryMetric.retentionDay != null) "정해진 24시간 안에 목표 행동을 한 사용자 비율입니다."

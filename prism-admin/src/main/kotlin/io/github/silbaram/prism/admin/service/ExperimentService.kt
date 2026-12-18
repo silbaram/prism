@@ -23,6 +23,7 @@ import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.Implem
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QaAssignmentRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailRuleRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailAlertRepository
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QualityAlertRepository
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.Pageable
@@ -43,6 +44,7 @@ class ExperimentService(
     private val features: FeatureDefinitionService,
     private val guardrailRules: GuardrailRuleRepository,
     private val guardrailAlerts: GuardrailAlertRepository,
+    private val qualityAlerts: QualityAlertRepository,
     private val reviews: ReleaseReviewService,
     private val launches: LaunchReviewService,
     private val implementationChecks: ImplementationCheckRepository,
@@ -374,7 +376,9 @@ class ExperimentService(
         if (experiment.status == ExperimentStatus.ACTIVE && target != ExperimentStatus.ACTIVE) {
             experiment.automation = null
             val reason = cause ?: if (target == ExperimentStatus.PAUSED) "운영자 일시중지" else "감시 종료"
-            guardrailAlerts.closeOpen(experiment.id!!, java.time.LocalDateTime.now(java.time.ZoneOffset.UTC), reason)
+            val now = LocalDateTime.now(ZoneOffset.UTC)
+            guardrailAlerts.closeOpen(experiment.id!!, now, reason)
+            qualityAlerts.closeOpen(experiment.id!!, now, reason)
         }
         experiment.status = target
     }

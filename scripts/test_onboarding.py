@@ -19,6 +19,28 @@ class OnboardingTests(unittest.TestCase):
         self.settings = Path(root.name) / "private"
         self.initialize = runpy.run_path(str(Path(__file__).with_name("init-environment.py")))["initialize"]
 
+    def test_project_credentials_are_bound_and_separate(self):
+        for bad in ("", "PAY", "pay.co", "-shop", "abc\nX=1", "a" * 33):
+            with self.assertRaises(ValueError):
+                self.initialize("staging", self.settings, 3306, project=bad)
+        with patch("getpass.getpass", return_value="initial-secret"), patch("subprocess.run") as runner:
+            runner.return_value.stdout = "$2a$10$" + "x" * 53
+            self.initialize("staging", self.settings, 3306, admin="writer", project="checkout")
+        def fields(name):
+            path = self.settings / (name + ".env")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            return dict(line.split("=", 1) for line in path.read_text().splitlines())
+        installation = fields("database")["PRISM_INSTALLATION_ID"]
+        binding = "checkout.staging." + installation
+        self.assertEqual(fields("admin")["PRISM_ADMIN_BINDING"], binding)
+        self.assertEqual(fields("admin")["SERVER_SERVLET_SESSION_COOKIE_NAME"], "PRISM_" + installation)
+        keys = fields("api")
+        for purpose, client, field in (("sdk", "client", "PRISM_API_KEYS"), ("config", "config", "PRISM_API_CONFIG_KEYS"),
+                                       ("events", "events", "PRISM_API_EVENT_KEYS"), ("monitor", "monitor", "PRISM_MONITORING_KEYS")):
+            self.assertTrue(keys[field].startswith(f"prism.{binding}.{purpose}."))
+            self.assertEqual([keys[field]], list(fields(client).values()))
+        self.assertEqual(len({value.split(".")[-1] for value in keys.values()}), 4)
+
     def test_admin_and_approver_need_distinct_safe_names_before_prompt(self):
         with patch("getpass.getpass") as prompt:
             for stage, admin, approver in (("production", "alice", "Alice"), ("production", "alice", None),

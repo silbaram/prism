@@ -189,7 +189,7 @@ class ExperimentPreflightService(
             else -> PreflightFinding.SAMPLE_MISSING
         }
         return PreflightCheck(PreflightArea.SAMPLE_DESIGN, finding, plan?.let {
-            "주 지표 · ${it.primaryMetric.label} (${it.displayUnit}) · 관측 종료 ${it.outcomeHours}시간 · 수집 대기 ${it.latenessHours}시간"
+            "주 지표 · ${it.metricDescription} · 관측 종료 ${it.outcomeHours}시간 · 수집 대기 ${it.latenessHours}시간"
         })
     }
 

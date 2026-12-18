@@ -2,6 +2,7 @@ package io.github.silbaram.prism.admin.controller
 
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.core.model.FeatureSettings
+import io.github.silbaram.prism.core.model.VisualSlot
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Controller
@@ -17,6 +18,9 @@ class FeatureDefinitionController(private val features: FeatureDefinitionService
     data class Preview(val featureKey: String, val variants: List<PreviewVariant>)
     data class PreviewVariant(val name: String, val settingsJson: String)
     data class PreviewRow(val name: String, val values: Map<String, Any>)
+
+    @ModelAttribute("visualSlots")
+    fun visualSlots() = VisualSlot.entries
 
     @GetMapping
     fun index(model: Model): String {

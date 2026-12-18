@@ -4,6 +4,11 @@ server:
   max-http-request-header-size: 64KB
 
 spring:
+  servlet:
+    multipart:
+      max-file-size: 256KB
+      max-request-size: 320KB
+      file-size-threshold: 320KB
   task:
     scheduling:
       pool:
@@ -35,6 +40,7 @@ prism:
     admin-base-url: ${PRISM_GUARDRAIL_ADMIN_BASE_URL:}
   results-ai:
     provider: ${PRISM_RESULTS_AI_PROVIDER:openai}
+    min-group-users: ${PRISM_RESULTS_AI_MIN_GROUP_USERS:10}
     openai:
       api-key: ${PRISM_RESULTS_AI_OPENAI_API_KEY:}
       model: ${PRISM_RESULTS_AI_OPENAI_MODEL:}

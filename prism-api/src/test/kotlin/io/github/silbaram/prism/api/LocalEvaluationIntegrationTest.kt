@@ -9,6 +9,7 @@ import io.github.silbaram.prism.api.conversion.application.port.`in`.TrackConver
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.dto.config.ConfigResponse
 import io.github.silbaram.prism.common.rest.dto.event.*
+import io.github.silbaram.prism.common.rest.dto.identity.ExperimentIdentity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.*
 import io.github.silbaram.prism.sdk.*
@@ -221,7 +222,7 @@ class LocalEvaluationIntegrationTest {
 
     @Test fun `monetary conversions and refunds are atomic replayable and exposure bound`() {
         val exposure = exposure()
-        val order = conversion(exposure).copy(extensions = mapOf("revenue" to Revenue(10000, "KRW").metadata()))
+        val order = conversion(exposure).copy(extensions = mapOf("revenue" to Revenue(10000, "KRW", itemCount = 3).metadata()))
         fun refund(amount: Long, currency: String = "KRW") = conversion(exposure).copy(
             extensions = mapOf("revenue" to Revenue(amount, currency, order.eventId).metadata()))
         fun send(e: ClientEvent) = post(listOf(e)).results.single().status
@@ -238,6 +239,11 @@ class LocalEvaluationIntegrationTest {
         val attempts = (1..2).map { CompletableFuture.supplyAsync { send(refund(7000)) } }.map { it.get(10, TimeUnit.SECONDS) }
         assertEquals(setOf(EventStatus.ACCEPTED, EventStatus.REJECTED), attempts.toSet())
         assertEquals(10000L, conversions.findAll().single().refundedMinor)
+        assertEquals(3, conversions.findAll().single().itemCount)
+        for (invalid in listOf(-1, 0, 1.2, "123", 2147483648L)) {
+            assertEquals(EventStatus.REJECTED, send(conversion(exposure).copy(extensions =
+                mapOf("revenue" to mapOf("amountMinor" to 500, "currency" to "USD", "itemCount" to invalid)))))
+        }
         for (invalid in listOf(-1, 0, 1.2, "123")) {
             assertEquals(EventStatus.REJECTED, send(conversion(exposure).copy(extensions =
                 mapOf("revenue" to mapOf("amountMinor" to invalid, "currency" to "USD")))))
@@ -330,8 +336,82 @@ class LocalEvaluationIntegrationTest {
         }
     }
 
-    private fun featurePost(path: String, body: Any, authenticated: Boolean = true): HttpResponse<String> {
-        val builder = HttpRequest.newBuilder(URI.create("$baseUrl/v1/features/$path"))
+    @Test fun `identity preserves guest exposure and purchase across login and another device`() {
+        val guest = ExperimentIdentity.newAnonymousId()
+        val account = UUID.randomUUID().toString()
+        val key = "prism-test-api-key-0123456789abcdef"
+        PrismClient(baseUrl, key).use { first ->
+            val original = first.assign(guest, "checkout")
+            assertNotNull(original.variant)
+            assertTrue(first.flush())
+            val linked = first.resolveIdentity(account, guest) as IdentityResolution.Resolved
+            assertEquals(guest, linked.userId)
+            assertEquals(linked, first.resolveIdentity(account, guest))
+            assertEquals(IdentityResolution.Conflict, first.resolveIdentity(account, ExperimentIdentity.newAnonymousId()))
+            assertEquals(IdentityResolution.Conflict, first.resolveIdentity("other-$account", guest))
+            assertTrue(first.trackConversion(original, "purchase"))
+            assertTrue(first.flush())
+            PrismClient(baseUrl, options = PrismClientOptions(apiKey = key, evaluationMode = EvaluationMode.REMOTE)).use { next ->
+                val resolved = next.resolveIdentity(account) as IdentityResolution.Resolved
+                assertEquals(linked, resolved)
+                assertEquals(original.variant, next.assign(resolved.userId, "checkout").variant)
+            }
+        }
+        assertEquals(2L, impressions.count())
+        assertEquals(1L, impressions.countExposedUsers("checkout"))
+        assertEquals(impressions.findAll().minOf { it.id!! }, conversions.findAll().single().impressionId)
+    }
+
+    @Test fun `identity requires SDK authentication and refuses malformed links without binding the account`() {
+        val account = UUID.randomUUID().toString()
+        val guest = ExperimentIdentity.newAnonymousId()
+        val body = mapOf("accountId" to account)
+        fun resolve(input: Map<String, Any?>, authenticated: Boolean = true) =
+            apiPost("identities/resolve", input, authenticated)
+        assertEquals(401, resolve(body, false).statusCode())
+        for (bad in listOf(null, "", "member:" + UUID.randomUUID(), 17, guest.uppercase())) {
+            assertEquals(400, resolve(body + ("anonymousId" to bad)).statusCode())
+        }
+        for (bad in listOf("", " ", "abc@example.com", 17, "x".repeat(129))) {
+            assertEquals(400, resolve(mapOf("accountId" to bad)).statusCode())
+        }
+        assertEquals(400, resolve(body + ("anonId" to guest)).statusCode())
+        val linked = resolve(body + ("anonymousId" to guest))
+        assertEquals(200, linked.statusCode())
+        assertTrue(linked.headers().firstValue("Cache-Control").orElse("").contains("no-store"))
+        assertEquals(mapOf("userId" to guest), mapper.readValue<Map<String, String>>(linked.body()))
+        assertEquals(0L, impressions.count())
+    }
+
+    @Test fun `concurrent identity requests choose only one owner and retry the same binding`() {
+        val key = "prism-test-api-key-0123456789abcdef"
+        val account = UUID.randomUUID().toString()
+        val guest = ExperimentIdentity.newAnonymousId()
+        PrismClient(baseUrl, key).use { client ->
+            Executors.newFixedThreadPool(8).use { pool ->
+                fun race(request: (Int) -> IdentityResolution): List<IdentityResolution> {
+                    val start = CyclicBarrier(8)
+                    return (1..8).map { i -> pool.submit(Callable {
+                        start.await(10, TimeUnit.SECONDS)
+                        request(i)
+                    }) }.map { it.get(15, TimeUnit.SECONDS) }
+                }
+                val results = race { client.resolveIdentity("$account-$it", guest) }
+                assertEquals(1, results.count { it == IdentityResolution.Resolved(guest) })
+                assertEquals(7, results.count { it == IdentityResolution.Conflict })
+                val ids = race { client.resolveIdentity(account) }.distinct()
+                assertEquals(1, ids.size)
+                assertTrue((ids.single() as IdentityResolution.Resolved).userId.startsWith("member:"))
+                assertEquals(IdentityResolution.Conflict, client.resolveIdentity(account, ExperimentIdentity.newAnonymousId()))
+            }
+        }
+    }
+
+    private fun featurePost(path: String, body: Any, authenticated: Boolean = true) =
+        apiPost("features/$path", body, authenticated)
+
+    private fun apiPost(path: String, body: Any, authenticated: Boolean): HttpResponse<String> {
+        val builder = HttpRequest.newBuilder(URI.create("$baseUrl/v1/$path"))
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
         if (authenticated) builder.header("X-Prism-Api-Key", "prism-test-api-key-0123456789abcdef")

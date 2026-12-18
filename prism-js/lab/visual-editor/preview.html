@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-__STYLE__'; script-src 'sha256-__HASH__'; base-uri 'none'; form-action 'none'">
+<title>Prism · 주문 화면 문구 실험</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fb;color:#1c2643;font:15px/1.6 system-ui,sans-serif;word-break:keep-all}
+nav{padding:18px 5vw;background:white;border-bottom:1px solid #e2e6f3;display:flex;align-items:center;gap:18px}
+nav strong{font-size:21px;letter-spacing:-1px}
+nav strong::before{content:"";display:inline-block;border:9px solid transparent;border-bottom:17px solid #6445df;border-top:0;margin-right:8px}
+nav span{color:#66708d}
+nav small{margin-left:auto;color:#4c399f;background:#f4efff;padding:4px 11px;border-radius:30px}
+article{width:min(1040px,92vw);margin:6vh auto}
+h1,h2,p{margin:0 0 10px}
+h1,h2{letter-spacing:-.04em;line-height:1.4}
+h1{font-size:26px;overflow-wrap:anywhere}
+h2{font-size:18px}
+p,output{color:#5b6882;font-size:14px}
+section{margin-top:28px;display:grid;grid-template-columns:minmax(0,1fr) 340px;background:white;border:1px solid #dae0ef;border-radius:20px;overflow:hidden}
+.preview{padding:24px;background:radial-gradient(#d5dced 1px,transparent 1px) 0 0 / 16px 16px,#edf1fb}
+#variant{display:inline-block;padding:3px 12px;background:#e2ddfc;color:#4c399f;border-radius:8px;font-weight:650}
+main{margin:30px auto;max-width:400px;background:white;border:1px solid #dfe4f4;box-shadow:0 12px 35px #293d700e;border-radius:16px;padding:24px}
+header{font-size:14px;font-weight:650;color:#5942c3;margin-bottom:20px}
+code{float:right;color:#536580}
+main h1{cursor:text;background:#f7f5ff;outline:2px dashed #8466e1;outline-offset:5px;border-radius:3px;margin-bottom:20px}
+details{padding:18px 0;border-block:1px solid #e0e6f0;margin:22px 0}
+summary{cursor:pointer}
+strong{font-weight:700}
+summary strong{float:right}
+button,input{font:inherit;border:1px solid #c8d1e3;border-radius:9px;padding:11px;width:100%;background:white;color:inherit}
+button{cursor:pointer;font-weight:650;margin-top:10px}
+button:disabled{opacity:.55;cursor:default}
+button[type=submit],main button{background:#593ed1;color:white;border:0}
+button[type=submit]:hover{background:#482ab5}
+output{display:block;margin-top:15px}
+form{padding:28px 24px;min-width:0}
+label{display:block;font-weight:650;margin:26px 0 8px}
+input{margin-bottom:10px}
+#status{border-top:1px solid #e2e7ef;padding-top:16px}
+@media(max-width:780px){section{grid-template-columns:minmax(0,1fr)}article{margin:24px auto}.preview{padding:16px}main{margin:16px auto;padding:18px}nav span{display:none}form{padding:20px}}
+</style>
+<nav><strong>Prism</strong><span>Visual Editor</span><small>로컬 시연용</small></nav>
+<article>
+  <h1>주문 화면 문구 실험</h1>
+  <p>점선 안의 제목을 선택하고 문구를 바꿔 보세요. 원복하면 A안과 바로 비교할 수 있습니다.</p>
+  <section>
+    <div class="preview"><span id="variant">A · 원본</span><div id="root" data-track="false" data-layout="standard"></div></div>
+    <form>
+      <h2>주문 제목</h2>
+      <p>가격, 결제 동작, 안내 문구는 편집할 수 없습니다.</p>
+      <label for="copy">B안 문구</label>
+      <input id="copy" required maxlength="32" autocomplete="off">
+      <p>최대 32자 · 일반 텍스트만 허용</p>
+      <button type="submit">B안 미리보기</button>
+      <button type="button" id="undo" disabled>A안으로 원복</button>
+      <output id="status" aria-live="polite"></output>
+    </form>
+  </section>
+</article>
+<script>__APP__</script>
+</html>

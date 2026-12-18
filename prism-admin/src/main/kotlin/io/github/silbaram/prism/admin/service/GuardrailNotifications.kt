@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.admin.service
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import io.github.silbaram.prism.infrastructure.persistence.jpa.config.ProjectScope
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailAlertRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.GuardrailRuleRepository
 import org.slf4j.LoggerFactory
@@ -35,7 +36,8 @@ class GuardrailWebhook(
     @param:Value("\${prism.guardrails.webhook-url:}") private val url: String,
     @param:Value("\${prism.guardrails.webhook-token:}") private val token: String,
     @param:Value("\${prism.guardrails.webhook-format:generic}") private val format: String = "generic",
-    @param:Value("\${prism.guardrails.admin-base-url:}") private val adminBaseUrl: String = ""
+    @param:Value("\${prism.guardrails.admin-base-url:}") private val adminBaseUrl: String = "",
+    private val project: ProjectScope = ProjectScope()
 ) {
     init { require(format in setOf("generic", "slack")) { "Guardrail webhook format must be generic or slack" } }
     val slack get() = format == "slack"
@@ -47,8 +49,19 @@ class GuardrailWebhook(
     fun deliver(alert: GuardrailNotification): Boolean {
         require(acceptsRecipient(alert.recipient))
         val payload: Any = if (slack) slackMessage(alert) else alert
+        return post(payload, "prism-guardrail-${project.installationScope}-${alert.alertId}")
+    }
+
+    fun deliver(alert: QualityNotification): Boolean {
+        require(acceptsRecipient(alert.recipient))
+        val payload = if (slack) slackBlocks("<@${alert.recipient}> 실험 데이터 품질 경보",
+            "${alert.experimentKey} · ${alert.detectedAt}\n${alert.summary}", alert.adminPath) else alert
+        return post(payload, "prism-quality-${project.installationScope}-${alert.alertId}")
+    }
+
+    private fun post(payload: Any, key: String): Boolean {
         val request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(5))
-            .header("Content-Type", "application/json").header("Idempotency-Key", "prism-guardrail-${alert.alertId}")
+            .header("Content-Type", "application/json").header("Idempotency-Key", key)
         if (token.isNotBlank()) request.header("Authorization", "Bearer $token")
         val response = client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(payload))).build(),
             HttpResponse.BodyHandlers.ofInputStream())
@@ -62,7 +75,11 @@ class GuardrailWebhook(
         val details = "${alert.experimentKey} · ${alert.eventName}$scope\n" +
             "${alert.controlVariant} (대조군) ${alert.controlUsers}/${alert.controlExposed}명 · " +
             "${alert.variant} ${alert.variantUsers}/${alert.variantExposed}명\n허용 폭 ${alert.thresholdPoints}%p · ${alert.detectedAt}"
-        val link = if (adminBaseUrl.isBlank()) "" else " · <${adminBaseUrl.trimEnd('/')}${alert.adminPath}|실험에서 확인>"
+        return slackBlocks(mention, details, alert.adminPath)
+    }
+
+    private fun slackBlocks(mention: String, details: String, path: String): Map<String, Any> {
+        val link = if (adminBaseUrl.isBlank()) "" else " · <${adminBaseUrl.trimEnd('/')}$path|실험에서 확인>"
         return mapOf("text" to mention, "blocks" to listOf(
             mapOf("type" to "section", "text" to mapOf("type" to "mrkdwn", "text" to mention + link)),
             mapOf("type" to "section", "text" to mapOf("type" to "plain_text", "text" to details))))
@@ -81,8 +98,11 @@ class GuardrailNotifications(private val rules: GuardrailRuleRepository, private
     @Scheduled(fixedDelayString = "\${prism.guardrails.check-interval-ms:60000}")
     fun checkActive() {
         if (!scheduling) return
-        for (experimentId in rules.monitoredExperiments()) {
-            try { guardrails.check(experimentId) }
+        val monitored = rules.monitoredExperiments()
+        if (monitored.isEmpty()) return
+        val pipeline = guardrails.pipelineObservation()
+        for (experimentId in monitored) {
+            try { guardrails.check(experimentId, pipeline) }
             catch (error: RuntimeException) { log.warn("Guardrail check failed for experiment {}: {}", experimentId, error.javaClass.simpleName) }
         }
     }

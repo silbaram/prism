@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<th:block th:fragment="slots">
+    <option th:each="slot : ${visualSlots}" th:value="${slot.id}" th:text="${slot.label}"
+            th:attr="data-limit=${slot.limit},data-sample=${slot.sample},data-choices=${#strings.listJoin(slot.choices, ',')}"></option>
+</th:block>
+
+<th:block th:fragment="panel">
+    <link rel="stylesheet" th:href="@{/css/visual-editor.css}">
+    <section id="visual-editor" class="ve" aria-labelledby="ve-title" hidden>
+        <template id="ve-catalog">
+            <select><th:block th:replace="~{experiment/visual-editor :: slots}"></th:block></select>
+        </template>
+        <template th:if="${visualFeature != null}" id="ve-saved" th:attr="data-parameters=${visualFeature.parametersJson}">
+            <span th:each="variant : ${experiment.variants}" th:attr="data-name=${variant.name},data-weight=${variant.weight},data-values=${variant.settingsJson}"></span>
+        </template>
+        <header class="ve-head">
+            <div>
+                <span class="ve-kicker">VISUAL EDITOR</span>
+                <h4 id="ve-title">변형별 화면 비교</h4>
+            </div>
+            <span id="ve-count" role="status"></span>
+        </header>
+        <p class="ve-hint" id="ve-guide"></p>
+        <p class="ve-hint">등록한 요소로 만든 예시 화면입니다. 배정이나 노출은 기록하지 않습니다.</p>
+        <div class="ve-pair">
+            <article th:each="side : ${ {'왼쪽','오른쪽'} }" class="ve-side">
+                <div class="ve-toolbar">
+                    <select class="form-select form-select-sm" th:aria-label="${side + ' 변형'}"></select>
+                    <span class="ve-weight"></span>
+                    <button type="button" class="ve-edit" hidden>편집</button>
+                </div>
+                <div class="ve-stage">
+                    <div class="ve-screen">
+                        <button type="button" data-part="banner"></button>
+                        <button type="button" data-part="heading"></button>
+                        <button type="button" data-part="description"></button>
+                        <div class="ve-order">
+                            <div><span>총 결제 금액</span><strong>USD 32.50</strong></div>
+                            <small>상품 금액 USD 30.00 · 배송비 USD 2.50</small>
+                        </div>
+                        <button type="button" data-part="button"></button>
+                    </div>
+                </div>
+            </article>
+        </div>
+        <div id="ve-inspector" hidden>
+            <div class="ve-head">
+                <strong id="ve-target"></strong>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="ve-reset">이 변형 되돌리기</button>
+            </div>
+            <div id="ve-tools" role="group" aria-label="편집할 화면 요소"></div>
+            <div class="ve-field">
+                <label for="ve-input" id="ve-label"></label>
+                <div id="ve-control"></div>
+                <span id="ve-length"></span>
+            </div>
+            <small class="ve-hint" id="ve-feedback" role="status"></small>
+        </div>
+        <details id="ve-changes" hidden>
+            <summary>화면 요소별 차이 보기</summary>
+            <div id="ve-diff"></div>
+        </details>
+    </section>
+    <script defer th:src="@{/js/visual-editor.js}"></script>
+</th:block>
+</html>

@@ -2,7 +2,32 @@ CREATE TABLE IF NOT EXISTS prism_installation (
     id INT PRIMARY KEY,
     stage VARCHAR(16) NOT NULL,
     installation_id VARCHAR(64) NOT NULL,
+    project_key VARCHAR(32) NOT NULL,
     CONSTRAINT ck_installation_singleton CHECK (id = 1)
+);
+
+CREATE TABLE IF NOT EXISTS project_teams (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(80) NOT NULL UNIQUE,
+    team_role VARCHAR(16) NOT NULL,
+    version BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_members (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(100) NOT NULL UNIQUE,
+    password_hash VARCHAR(60) NOT NULL,
+    team_id BIGINT NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    version BIGINT NOT NULL,
+    FOREIGN KEY (team_id) REFERENCES project_teams(id)
+);
+
+CREATE TABLE IF NOT EXISTS project_access_log (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    actor VARCHAR(100) NOT NULL,
+    description VARCHAR(512) NOT NULL,
+    changed_at TIMESTAMP(6) NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS experiment_layers (
@@ -77,6 +102,11 @@ CREATE TABLE IF NOT EXISTS population_policy (
 );
 INSERT IGNORE INTO population_policy (id, holdout_key, holdout_basis_points) VALUES (1, 'global-v1', NULL);
 
+CREATE TABLE IF NOT EXISTS experiment_identities (
+    account_hash VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    user_id VARCHAR(43) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE
+);
+
 CREATE TABLE IF NOT EXISTS sticky_assignments (
     id VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
     experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
@@ -110,6 +140,7 @@ CREATE TABLE IF NOT EXISTS log_impression (
     experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     user_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    received_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     timestamp TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
     UNIQUE INDEX uk_impression_event_id (event_id),
@@ -146,10 +177,12 @@ CREATE TABLE IF NOT EXISTS log_conversion (
     user_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     impression_id BIGINT NOT NULL,
     event_name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    received_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     timestamp TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
     amount_minor BIGINT NULL,
     currency VARCHAR(3) NULL,
+    item_count INT NULL,
     refunded_minor BIGINT NOT NULL DEFAULT 0,
     UNIQUE INDEX uk_conversion_event_id (event_id),
     INDEX idx_business_events (experiment_key, user_id, timestamp),
@@ -157,6 +190,7 @@ CREATE TABLE IF NOT EXISTS log_conversion (
     CONSTRAINT fk_conversion_impression FOREIGN KEY (impression_id) REFERENCES log_impression(id),
     INDEX idx_variant (variant),
     INDEX idx_user_id (user_id),
+    INDEX idx_conversion_received (experiment_key, received_at),
     INDEX idx_conversion_goal (experiment_key, event_name, variant),
     INDEX idx_conversion_event_name (event_name),
     INDEX idx_conversion_journey (experiment_key, user_id, variant(191), timestamp, id)
@@ -294,6 +328,7 @@ CREATE TABLE IF NOT EXISTS pipeline_inbox (
     attempts INT NOT NULL,
     retry_at TIMESTAMP(6) NOT NULL,
     created_at TIMESTAMP(6) NOT NULL,
+    INDEX idx_pipeline_pending_age (status, created_at),
     INDEX idx_pipeline_due (status, retry_at, id)
 );
 CREATE TABLE IF NOT EXISTS pipeline_outbox (
@@ -341,6 +376,10 @@ CREATE TABLE IF NOT EXISTS analysis_plans (
     primary_metric VARCHAR(32) NOT NULL DEFAULT 'CONVERSION_RATE',
     metric_direction VARCHAR(16) NOT NULL DEFAULT 'INCREASE',
     revenue_currency VARCHAR(3) NULL,
+    metric_name VARCHAR(60) NULL,
+    metric_numerator VARCHAR(24) NULL,
+    metric_denominator VARCHAR(24) NULL,
+    metric_version INT NULL,
     created_at TIMESTAMP(6) NOT NULL,
     CONSTRAINT fk_analysis_plan_experiment FOREIGN KEY (experiment_id) REFERENCES experiments(id)
 );
@@ -357,6 +396,7 @@ CREATE TABLE IF NOT EXISTS analysis_observations (
     baseline_value DOUBLE NULL,
     invalid_reason VARCHAR(64) NULL,
     outcome_value BIGINT NULL,
+    outcome_denominator BIGINT NULL,
     finalized_at TIMESTAMP(6) NULL,
     finalization_retry_at TIMESTAMP(6) NULL,
     finalization_attempts INT NOT NULL DEFAULT 0,
@@ -388,4 +428,66 @@ CREATE TABLE IF NOT EXISTS experiment_approval (
     version BIGINT NOT NULL,
     INDEX idx_approval_queue (state, id),
     INDEX idx_experiment_approval (experiment_id, state)
+);
+
+-- Only failed references. Successful retries are reconciled by receipt and payload hash.
+CREATE TABLE IF NOT EXISTS attribution_failures (
+    payload_hash VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PRIMARY KEY,
+    event_id VARCHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    experiment_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    variant VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    missing BOOLEAN NOT NULL,
+    detected_at TIMESTAMP(6) NOT NULL,
+    INDEX idx_attribution_window (experiment_key, detected_at),
+    INDEX idx_attribution_expiry (detected_at)
+);
+
+CREATE TABLE IF NOT EXISTS quality_alerts (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    experiment_id BIGINT NOT NULL,
+    recipient VARCHAR(120) NOT NULL,
+    summary TEXT NOT NULL,
+    opened_at TIMESTAMP(6) NOT NULL,
+    closed_at TIMESTAMP(6) NULL,
+    close_reason VARCHAR(40) NULL,
+    next_attempt_at TIMESTAMP(6) NOT NULL,
+    delivered_at TIMESTAMP(6) NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE,
+    INDEX idx_quality_open (experiment_id, closed_at),
+    INDEX idx_quality_delivery (delivered_at, next_attempt_at, id)
+);
+
+-- Normalized order ledger. Raw files, filenames and customer fields are never stored.
+CREATE TABLE IF NOT EXISTS ledger_batches (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    experiment_id BIGINT NOT NULL,
+    digest VARCHAR(64) NOT NULL,
+    submitted_at TIMESTAMP(6) NOT NULL,
+    submitted_by VARCHAR(100) NOT NULL,
+    requested_at TIMESTAMP(6) NULL,
+    requested_by VARCHAR(100) NULL,
+    UNIQUE (experiment_id, digest),
+    INDEX idx_ledger_history (experiment_id, id),
+    FOREIGN KEY (experiment_id) REFERENCES experiments(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS ledger_entries (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    batch_id BIGINT NOT NULL,
+    line_number INT NOT NULL,
+    event_id VARCHAR(36) NOT NULL,
+    exposure_id VARCHAR(36) NOT NULL,
+    purchase_id VARCHAR(36) NULL,
+    occurred_at TIMESTAMP(6) NOT NULL,
+    amount_minor BIGINT NOT NULL,
+    currency VARCHAR(3) NOT NULL,
+    item_count INT NULL,
+    state VARCHAR(16) NOT NULL,
+    attempts INT NOT NULL,
+    retry_at TIMESTAMP(6) NULL,
+    UNIQUE (batch_id, event_id),
+    INDEX idx_ledger_pending (batch_id, state),
+    INDEX idx_ledger_due (state, retry_at, id),
+    FOREIGN KEY (batch_id) REFERENCES ledger_batches(id) ON DELETE CASCADE
 );

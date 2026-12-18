@@ -3,6 +3,7 @@ package io.github.silbaram.prism.sdk
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.github.silbaram.prism.common.rest.dto.assign.AssignmentResponse
 import io.github.silbaram.prism.common.rest.ResponseCode
+import io.github.silbaram.prism.common.rest.dto.identity.ExperimentIdentity
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.jupiter.api.AfterEach
@@ -30,6 +31,20 @@ class PrismClientTest {
     fun teardown() {
         client.close()
         mockWebServer.shutdown()
+    }
+
+    @Test
+    fun `identity lookup never returns a substitute key on invalid response or server failure`() {
+        val guest = ExperimentIdentity.newAnonymousId()
+        for (body in listOf("""{"userId":"${ExperimentIdentity.newAnonymousId()}"}""", "{}", "invalid")) {
+            mockWebServer.enqueue(MockResponse().setBody(body))
+            assertEquals(IdentityResolution.Unavailable, client.resolveIdentity("customer_1", guest))
+        }
+        mockWebServer.enqueue(MockResponse().setResponseCode(503))
+        assertEquals(IdentityResolution.Unavailable, client.resolveIdentity("customer_1"))
+        mockWebServer.enqueue(MockResponse().setResponseCode(409))
+        assertEquals(IdentityResolution.Conflict, client.resolveIdentity("customer_1", guest))
+        assertEquals(5, mockWebServer.requestCount)
     }
 
     @Test

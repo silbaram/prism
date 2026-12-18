@@ -11,10 +11,17 @@ import io.github.silbaram.prism.admin.exception.requireValidInput as require
 
 data class ComparisonBasis(val control: String?, val planned: Boolean, val primaryMetric: PrimaryMetric)
 
+internal fun ExperimentEntity.comparisonBasis(plan: AnalysisPlanEntity?) = ComparisonBasis(
+    plan?.controlVariant ?: variants.firstOrNull { it.weight > 0 }?.name,
+    plan != null,
+    plan?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
+)
+
 data class AnalysisPlanInput(val controlVariant: String, val outcomeHours: Int = 24, val latenessHours: Int = 24,
     val segments: Map<String, List<String>> = emptyMap(), val cupedEnabled: Boolean = false, val baselineCutoff: LocalDateTime? = null, val baselineMetric: String? = null,
     val sampleDesign: SampleDesignInput? = null, val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
-    val revenueCurrency: String? = null, val direction: MetricDirection = MetricDirection.INCREASE)
+    val revenueCurrency: String? = null, val direction: MetricDirection = MetricDirection.INCREASE,
+    val customMetric: CustomMetric? = null)
 
 @Service @Transactional
 class AnalysisPlanService(private val population: PopulationService, private val experiments: ExperimentRepository,
@@ -25,16 +32,9 @@ class AnalysisPlanService(private val population: PopulationService, private val
     fun controlVariant(id: Long): String? = plans.findById(id).orElse(null)?.controlVariant
 
     @Transactional(readOnly = true)
-    fun primaryMetric(id: Long): PrimaryMetric = plans.findById(id).orElse(null)?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
-
-    @Transactional(readOnly = true)
     fun comparisonBasis(experiment: ExperimentEntity): ComparisonBasis {
         val plan = plans.findById(requireNotNull(experiment.id)).orElse(null)
-        return ComparisonBasis(
-            plan?.controlVariant ?: experiment.variants.firstOrNull { it.weight > 0 }?.name,
-            plan != null,
-            plan?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
-        )
+        return experiment.comparisonBasis(plan)
     }
 
     @Transactional(readOnly = true)
@@ -50,11 +50,14 @@ class AnalysisPlanService(private val population: PopulationService, private val
         val experiment = experiments.findForUpdate(id) ?: throw io.github.silbaram.prism.admin.exception.ExperimentNotFoundException(id)
         validateDraft(experiment, id)
         val metric = input.primaryMetric
+        require((metric == PrimaryMetric.CUSTOM) == (input.customMetric != null) && input.customMetric?.valid() != false) {
+            "사용자 정의 지표의 이름, 분자, 분모와 버전을 확인하세요."
+        }
         val hours = metric.fixedHours ?: input.outcomeHours
-        if (metric == PrimaryMetric.NET_REVENUE_PER_USER) {
+        if (metric == PrimaryMetric.NET_REVENUE_PER_USER || input.customMetric?.usesOrders == true) {
             val currency = input.revenueCurrency?.let { runCatching { java.util.Currency.getInstance(it) }.getOrNull() }
             require(currency != null && currency.defaultFractionDigits >= 0) { "주문에 기록할 통화 코드를 확인하세요." }
-        } else require(input.revenueCurrency == null) { "통화는 순매출 지표에만 사용합니다." }
+        } else require(input.revenueCurrency == null) { "통화는 주문 지표에만 사용합니다." }
         require(metric == PrimaryMetric.CONVERSION_RATE ||
             (input.sampleDesign == null && !input.cupedEnabled && input.segments.isEmpty())) {
             "전환율 전용 분석 옵션은 전환율 주 지표에서만 사용할 수 있습니다."
@@ -73,11 +76,11 @@ class AnalysisPlanService(private val population: PopulationService, private val
         val design = input.sampleDesign?.let { calculateSampleDesign(it, groups.map { group -> group.name to group.weight },
             input.controlVariant, input.outcomeHours, input.latenessHours) }
         val plan = plans.saveAndFlush(AnalysisPlanEntity(id, input.controlVariant, hours, input.latenessHours,
-            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString), metric, input.revenueCurrency, input.direction))
+            mapper.writeValueAsString(input.segments), input.cupedEnabled, input.baselineCutoff, now, input.baselineMetric, design?.let(mapper::writeValueAsString), metric, input.revenueCurrency, input.direction, input.customMetric))
         // Lock the statistical design immediately; start/pause and traffic expansion remain available.
         experiment.configurationLocked = true
         changes.save(ExperimentChangeEntity(experimentId = id, experimentKey = experiment.key, action = "ANALYSIS_PLAN",
-            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("primaryMetric" to input.primaryMetric, "direction" to input.direction, "controlVariant" to input.controlVariant, "outcomeHours" to hours, "revenueCurrency" to input.revenueCurrency,
+            beforeSnapshot = null, afterSnapshot = mapper.writeValueAsString(mapOf("primaryMetric" to input.primaryMetric, "customMetric" to input.customMetric, "direction" to input.direction, "controlVariant" to input.controlVariant, "outcomeHours" to hours, "revenueCurrency" to input.revenueCurrency,
                 "latenessHours" to input.latenessHours, "segments" to input.segments, "cupedEnabled" to input.cupedEnabled,
                 "baselineCutoff" to input.baselineCutoff?.toString(), "baselineMetric" to input.baselineMetric, "sampleDesign" to design)),
             actor = SecurityContextHolder.getContext().authentication?.name ?: "system"))

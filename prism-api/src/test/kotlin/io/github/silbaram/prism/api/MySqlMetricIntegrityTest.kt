@@ -13,6 +13,8 @@ import io.github.silbaram.prism.api.event.EventIngestionService
 import io.github.silbaram.prism.api.persistence.RemoteExposure
 import io.github.silbaram.prism.api.persistence.RemoteExposureStore
 import io.github.silbaram.prism.api.qa.QaPreviewService
+import io.github.silbaram.prism.api.identity.IdentityService
+import io.github.silbaram.prism.common.rest.dto.identity.ExperimentIdentity
 import io.github.silbaram.prism.api.traffic.AssignmentBusy
 import io.github.silbaram.prism.api.traffic.Rejection
 import io.github.silbaram.prism.api.traffic.application.port.out.LoadExperimentPort
@@ -127,6 +129,15 @@ class MySqlMetricIntegrityTest {
                     "--spring.jpa.hibernate.ddl-auto=validate", "--spring.sql.init.mode=never",
                     "--spring.jpa.properties.hibernate.show_sql=false", "--spring.main.banner-mode=off"
                 ).use { context ->
+                    val identities = context.getBean(IdentityService::class.java)
+                    val guest = ExperimentIdentity.newAnonymousId()
+                    assertEquals(guest, identities.resolve("account", guest))
+                    assertNull(identities.resolve("Account", guest))
+                    assertEquals(guest, identities.resolve("account", null))
+                    val member = requireNotNull(identities.resolve("Account", null))
+                    assertNotEquals(guest, member)
+                    assertNull(identities.resolve("Account", ExperimentIdentity.newAnonymousId()))
+                    assertEquals(member, identities.resolve("Account", null))
                     val experiments = context.getBean(ExperimentRepository::class.java)
                     val impressions = context.getBean(ImpressionLogRepository::class.java)
                     val conversions = context.getBean(ConversionLogRepository::class.java)
@@ -810,12 +821,17 @@ class MySqlMetricIntegrityTest {
             assertEquals(EventStatus.ACCEPTED, ingestion.ingest(listOf(event)).results.single().status)
             val sample = observations.findAll().single { it.userId == event.userId }
             sample.outcomeValue = count
+            sample.outcomeDenominator = 1
             sample.finalizedAt = sample.maturesAt
             observations.saveAndFlush(sample)
         }
+        val ratio = observations.ratioTotals(experiment.id!!).single { it.variant == "B" }
+        assertEquals(3L, ratio.contributors)
+        assertEquals(listOf(2L, 3L, 4L, 2L, 3L), listOf(ratio.x, ratio.y, ratio.xx, ratio.xy, ratio.yy).map { it.longValueExact() })
+        assertEquals(precisionRow.exposedAt, ratio.lastExposure)
         val countGroup = observations.metricOutcomes(experiment.id!!).single { it.variant == "B" }
         assertEquals(3L, countGroup.users)
-        assertEquals(2.0 / 3, countGroup.mean, 1e-10)
+        assertEquals(2.0 / 3, countGroup.mean!!, 1e-10)
         assertEquals(4.0 / 3, countGroup.variance!!, 1e-10)
 
         val dataSource = context.getBean(javax.sql.DataSource::class.java) as com.zaxxer.hikari.HikariDataSource
@@ -841,6 +857,36 @@ class MySqlMetricIntegrityTest {
             assertEquals("{\"device\":\"Mobile\"}", concurrent.segmentsJson)
             assertNull(concurrent.invalidReason)
         } finally { pool.shutdownNow(); dataSource.maximumPoolSize = previousMaximum }
+
+        val basketId = experiments.saveAndFlush(ExperimentEntity(key = "native-basket", description = "",
+            goalEventName = "purchase", status = ExperimentStatus.ACTIVE, configurationLocked = true).apply {
+            addVariant(VariantEntity(name = "A", weight = 50)); addVariant(VariantEntity(name = "B", weight = 50))
+        }).id!!
+        val formula = CustomMetric("주문당 상품 수", MetricNumerator.ITEMS, MetricDenominator.VALID_ORDERS)
+        plans.saveAndFlush(AnalysisPlanEntity(basketId, "A", 1, 1, createdAt = before,
+            primaryMetric = PrimaryMetric.CUSTOM, revenueCurrency = "USD", customMetric = formula))
+        assertEquals(formula, plans.findById(basketId).orElseThrow().customMetric)
+        val visit = precise.copy(eventId = UUID.randomUUID().toString(), experimentKey = "native-basket")
+        fun payment(money: Revenue) = visit.copy(eventId = UUID.randomUUID().toString(), type = "conversion",
+            eventName = "purchase", exposureEventId = visit.eventId, timestamp = "2026-09-13T00:01:00Z",
+            extensions = mapOf(Revenue.FIELD to money.metadata()))
+        val paid = payment(Revenue(2500, "USD", itemCount = 3))
+        val voided = payment(Revenue(200, "USD", itemCount = 2))
+        assertTrue(ingestion.ingest(listOf(visit, paid, voided, payment(Revenue(100, "USD", paid.eventId)),
+            payment(Revenue(50, "USD", paid.eventId)), payment(Revenue(200, "USD", voided.eventId))))
+            .results.all { it.status == EventStatus.ACCEPTED })
+        val basket = observations.findAll().single { it.experimentId == basketId }
+        val store = context.getBean(ObservationFinalizationStore::class.java)
+        TransactionTemplate(context.getBean(PlatformTransactionManager::class.java)).executeWithoutResult {
+            val totals = store.totals(store.lockDue(listOf(basket.id), basket.maturesAt)).single()
+            assertEquals(350L, totals.refunded.longValueExact())
+            assertEquals(2700L, totals.gross.longValueExact())
+            assertEquals(3L, totals.items.longValueExact())
+            assertEquals(1L, totals.validOrders)
+            store.complete(listOf(FinalizedOutcome(basket.id, totals.items.longValueExact(),
+                denominator = totals.validOrders)), basket.maturesAt)
+        }
+        assertEquals(1L, observations.findById(basket.id).orElseThrow().outcomeDenominator)
     }
 
     private fun verifyScale(context: org.springframework.context.ConfigurableApplicationContext) {
