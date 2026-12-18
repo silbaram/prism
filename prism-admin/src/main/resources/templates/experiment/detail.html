@@ -122,6 +122,9 @@
         </details>
     </nav>
 
+    <th:block th:if="${canManageExperiments and visualFeature != null}">
+        <th:block th:replace="~{experiment/visual-editor :: panel}"></th:block>
+    </th:block>
     <div class="prism-detail-grid">
         <div>
             <section th:if="${preparing}" class="prism-panel" id="launch-summary">

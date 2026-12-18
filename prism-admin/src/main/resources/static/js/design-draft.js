@@ -245,16 +245,6 @@
             applyError.textContent = '변형 그룹에서 제안과 같은 기능 키를 선택한 후 다시 반영하세요.';
             return;
         }
-        let originalSettings;
-        if (target) {
-            try {
-                originalSettings = JSON.parse(target.value || '{}');
-                if (!originalSettings || Array.isArray(originalSettings) || typeof originalSettings !== 'object') throw new Error();
-            } catch {
-                applyError.textContent = '먼저 변형의 기존 설정을 확인하세요.';
-                return;
-            }
-        }
         const selectedGuards = selectedGuardrails();
         const nextGoal = goal.value || experimentGoal.value;
         const guardrailNames = new Set(experimentGuards.value.split(/\r?\n/).filter(name => name.trim()));
@@ -268,6 +258,21 @@
             return;
         }
 
+        let originalSettings;
+        if (target) {
+            // Selecting the feature restores its draft or live baseline. Merge into that value.
+            if (!experimentFeature.value) {
+                experimentFeature.value = suggestion.featureKey;
+                experimentFeature.dispatchEvent(new Event('change', {bubbles: true}));
+            }
+            try {
+                originalSettings = JSON.parse(target.value || '{}');
+                if (!originalSettings || Array.isArray(originalSettings) || typeof originalSettings !== 'object') throw new Error();
+            } catch {
+                applyError.textContent = '먼저 변형의 기존 설정을 확인하세요.';
+                return;
+            }
+        }
         const appliedItems = [];
         if (useHypothesis.checked) {
             description.value = hypothesis.value.trim();
@@ -286,10 +291,6 @@
             guards.querySelectorAll('input:checked').forEach(input => { input.checked = false; });
         }
         if (suggestion && target) {
-            if (!experimentFeature.value) {
-                experimentFeature.value = suggestion.featureKey;
-                experimentFeature.dispatchEvent(new Event('change', {bubbles: true}));
-            }
             target.value = JSON.stringify({...originalSettings, ...suggestion.values});
             target.dispatchEvent(new Event('change', {bubbles: true}));
             appliedItems.push(`변형 설정 ${treatment.selectedOptions[0].text}`);

@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.admin.controller.experiment
 
 import io.github.silbaram.prism.core.model.FeatureSettings
+import io.github.silbaram.prism.core.model.VisualSlot
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormDto
 import io.github.silbaram.prism.admin.controller.dto.ExperimentFormView
 import io.github.silbaram.prism.admin.controller.dto.ExperimentListContext
@@ -115,7 +116,7 @@ class AdminExperimentController(
             "listContext" to listContext(request), "aiStatus" to aiStatus(),
             "deploymentStage" to deployment.environment, "production" to deployment.production,
             "canApprove" to deployment.approver,
-            "featureDefinitions" to features.list()), status)
+            "visualSlots" to VisualSlot.entries, "featureDefinitions" to features.list()), status)
     }
 
     private fun formView(entity: ExperimentEntity? = null, input: Map<String, String>? = null) = ExperimentFormView.from(
@@ -132,6 +133,9 @@ class AdminExperimentController(
     private fun parseTime(value: String): java.time.LocalDateTime? = try {
         value.takeIf { it.isNotBlank() }?.let(java.time.LocalDateTime::parse)
     } catch (_: java.time.format.DateTimeParseException) { throw IllegalArgumentException("시작·종료 시각은 UTC 날짜·시간 형식이어야 합니다.") }
+
+    @ModelAttribute("visualSlots")
+    fun visualSlots() = VisualSlot.entries
 
     // 1. 실험 목록 페이지 (페이지네이션 및 검색 기능 포함)
     @GetMapping
@@ -366,6 +370,16 @@ class AdminExperimentController(
         return "experiment/preflight"
     }
 
+    private fun hasVisualPreview(experiment: ExperimentEntity, parameters: String): Boolean = try {
+        val fields = FeatureSettings.fields(parameters)
+        fields.values.any { it.visual != null } && experiment.variants.all { variant ->
+            val json = variant.settingsJson ?: return@all false
+            FeatureSettings.readValues(json) == FeatureSettings.resolve(fields, json)
+        }
+    } catch (_: IllegalArgumentException) {
+        false // Never preview defaults for a malformed saved variant.
+    }
+
     // 7. 실험 상세 페이지
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long, model: Model): String {
@@ -376,6 +390,14 @@ class AdminExperimentController(
         val preparing = (experiment.status == ExperimentStatus.DRAFT || experiment.status == ExperimentStatus.SCHEDULED) &&
             !analyticsService.hasExposures(experiment.key)
         model.addAttribute("preparing", preparing)
+        val feature = try {
+            experiment.featureKey?.let(features::definition)
+        } catch (_: IllegalArgumentException) {
+            null // Keep the preflight diagnostics accessible if a definition is missing.
+        }
+        if (feature != null && hasVisualPreview(experiment, feature.parametersJson)) {
+            model.addAttribute("visualFeature", feature)
+        }
         if (preparing) {
             model.addAttribute("launch", launches.inspect(experiment))
             model.addAttribute("draftSettings", experiment.variants.associate { variant ->
@@ -408,7 +430,7 @@ class AdminExperimentController(
         }
         if (experiment.status == ExperimentStatus.ENDED) {
             experiment.featureKey?.let {
-                model.addAttribute("releaseFeature", features.definition(it))
+                model.addAttribute("releaseFeature", feature)
                 model.addAttribute("review", reviews.review(experiment, stats))
             }
         }

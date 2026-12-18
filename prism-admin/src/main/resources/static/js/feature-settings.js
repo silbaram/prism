@@ -12,7 +12,16 @@
     let pending;
     let nextInputId = 0;
     const rows = () => Array.from(variants.querySelectorAll('.variant-item'));
-    const schema = () => JSON.parse(feature.selectedOptions[0]?.dataset.parameters || '{}');
+    const definitions = new WeakMap();
+    // Drafts belong to the current form and row, even if variants are removed or renamed.
+    const drafts = new WeakMap();
+    let previousKey = feature.value;
+    function schema() {
+        const option = feature.selectedOptions[0];
+        if (!option) return {};
+        if (!definitions.has(option)) definitions.set(option, JSON.parse(option.dataset.parameters || '{}'));
+        return definitions.get(option);
+    }
 
     const baseline = document.getElementById('feature-baseline');
     const useLive = baseline.querySelector('[data-use-live]');
@@ -76,14 +85,13 @@
         return input;
     }
 
-    function renderRow(row, fields, reset = false) {
+    function renderRow(row, fields) {
         const panel = row.querySelector('[data-variant-settings]');
         const raw = panel.querySelector('[data-settings-value]');
         const rawLabel = panel.querySelector('[data-settings-raw-label]');
         const controls = panel.querySelector('[data-settings-fields]');
         panel.hidden = feature.value === '';
         controls.replaceChildren();
-        if (reset) raw.value = row === firstParticipant() ? live() || '' : '';
         if (panel.hidden) return;
 
         let overrides;
@@ -104,6 +112,18 @@
         controls.hidden = false;
         // The server-rendered textarea keeps the original overrides even after editing its value.
         const copied = row.dataset.copiedFeature === feature.value ? JSON.parse(raw.defaultValue || '{}') : null;
+        let group = controls;
+        if (window.PrismVisualEditor && !copied && Object.values(fields).every(field => field.visual)) {
+            const details = document.createElement('details');
+            details.className = 've-raw';
+            const summary = document.createElement('summary');
+            summary.textContent = '화면 설정값 보기' + (feature.disabled ? '' : ' · 직접 입력');
+            group = document.createElement('div');
+            group.className = 'prism-variant-fields mt-2';
+            details.append(summary, group);
+            details.addEventListener('invalid', () => { details.open = true; }, true);
+            controls.append(details);
+        }
         const inputs = Object.entries(fields).map(([key, field]) => {
             const container = document.createElement('div');
             const label = document.createElement('label');
@@ -118,6 +138,10 @@
                     : typeof field.default === 'number' ? input.valueAsNumber : input.value;
             input.id = `variant-setting-${++nextInputId}`;
             input.disabled = feature.disabled;
+            if (field.visual) {
+                input.dataset.visual = field.visual;
+                window.PrismVisualEditor?.validateInput(input);
+            }
             label.htmlFor = input.id;
             container.append(label, input);
             if (copied) {
@@ -132,7 +156,7 @@
                 compare();
                 container.append(previous);
             }
-            controls.append(container);
+            group.append(container);
             return {key, input, read};
         });
         function writeValues() {
@@ -152,8 +176,13 @@
         clearPreview();
     });
 
-    function clearPreview() {
+    function clearPreview(event) {
         updateBaseline();
+        if (event?.target.matches('[data-visual]')) {
+            window.PrismVisualEditor?.updateField(event.target);
+        } else if (!event?.target.closest('[data-settings-fields]')) {
+            window.PrismVisualEditor?.sync(feature.value, schema(), rows(), feature.disabled);
+        }
         pending?.abort();
         pending = undefined;
         previewButton.disabled = false;
@@ -184,7 +213,18 @@
     rows().forEach(row => renderRow(row, schema()));
     clearPreview();
     feature.addEventListener('change', () => {
-        rows().forEach(row => renderRow(row, schema(), true));
+        if (previousKey === feature.value) return;
+        const first = firstParticipant();
+        const fields = schema();
+        for (const row of rows()) {
+            const raw = row.querySelector('[data-settings-value]');
+            const byKey = drafts.get(row) ?? new Map();
+            if (previousKey) byKey.set(previousKey, raw.value);
+            raw.value = byKey.get(feature.value) ?? (row === first ? live() || '' : '');
+            drafts.set(row, byKey);
+            renderRow(row, fields);
+        }
+        previousKey = feature.value;
         clearPreview();
     });
     variants.addEventListener('input', clearPreview);
@@ -204,7 +244,7 @@
     }).observe(variants, {childList: true});
 
     previewButton.addEventListener('click', async () => {
-        const invalid = variants.querySelector('[data-settings-fields] input:invalid');
+        const invalid = variants.querySelector('[data-settings-fields] :invalid');
         if (invalid) {
             invalid.reportValidity();
             return;

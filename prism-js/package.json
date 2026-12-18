@@ -41,6 +41,7 @@
   "scripts": {
     "test": "tsc --noEmit --strict --module NodeNext --target ES2022 test/types.ts && node --test test/*.test.js",
     "example": "node example/server.js",
+    "example:visual": "node example/server.js --visual",
     "example:browser": "node example/browser-server.js"
   },
   "devDependencies": {

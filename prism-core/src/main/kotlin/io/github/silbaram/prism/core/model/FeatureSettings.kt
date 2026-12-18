@@ -6,7 +6,11 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 
-data class FeatureField(val defaultValue: Any, val options: List<String> = emptyList())
+data class FeatureField(
+    val defaultValue: Any,
+    val options: List<String> = emptyList(),
+    @get:com.fasterxml.jackson.annotation.JsonIgnore val visual: VisualSlot? = null
+)
 
 /** Small, flat configuration values supported by both service code and the Admin editor. */
 object FeatureSettings {
@@ -31,9 +35,10 @@ object FeatureSettings {
     fun fields(json: String): Map<String, FeatureField> {
         val root = readObject(json)
         require(root.size() in 1..20) { "기능 설정 항목은 1–20개로 등록하세요." }
+        val assigned = mutableSetOf<VisualSlot>()
         return root.properties().asSequence().associate { (name, field) ->
-            require(parameterKey.matches(name) && field.isObject && field.fieldNames().asSequence().all { it in setOf("default", "options") }) {
-                "설정 이름과 default, options 형식을 확인하세요."
+            require(parameterKey.matches(name) && field.isObject && field.fieldNames().asSequence().all { it in setOf("default", "options", "visual") }) {
+                "설정 이름과 default, options, visual 형식을 확인하세요."
             }
             val default = scalar(field.path("default"))
             val options = field.get("options")?.let { values ->
@@ -43,7 +48,16 @@ object FeatureSettings {
                     require(it.distinct().size == it.size && default in it) { "선택지는 서로 달라야 하며 기본값을 포함해야 합니다." }
                 }
             }.orEmpty()
-            name to FeatureField(default, options)
+            val visual = field.get("visual")?.let { node ->
+                val slot = VisualSlot.entries.find { it.id == node.textValue() }
+                    ?: throw IllegalArgumentException("지원하지 않는 화면 요소입니다.")
+                require(assigned.add(slot)) { "화면 요소 ‘${slot.label}’은 한 번만 연결하세요." }
+                require(slot.choices.isEmpty() || options.isNotEmpty()) { "화면 요소 ‘${slot.label}’의 선택지를 등록하세요." }
+                slot.validate(default)
+                options.forEach(slot::validate)
+                slot
+            }
+            name to FeatureField(default, options, visual)
         }
     }
 
@@ -57,6 +71,7 @@ object FeatureSettings {
             require(value.javaClass == field.defaultValue.javaClass && (field.options.isEmpty() || value in field.options)) {
                 "설정 ‘$name’의 자료형 또는 허용 값을 확인하세요."
             }
+            field.visual?.validate(value)
             value
         }
     }

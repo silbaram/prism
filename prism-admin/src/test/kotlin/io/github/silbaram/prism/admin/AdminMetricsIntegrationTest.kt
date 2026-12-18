@@ -2592,6 +2592,30 @@ class AdminMetricsIntegrationTest {
     }
 
     @Test
+    fun `locked visual preview renders persisted variants after a rejected edit`() {
+        val key = "checkout.locked"
+        features.register(key, "Title", """{"title":{"default":"default-title","visual":"heading"}}""")
+        val exp = service.createExperiment(ExperimentCreateDto("locked-visual", "", "purchase",
+            listOf(VariantDto("A", 50), VariantDto("B", 50, """{"title":"saved-title"}""")), featureKey = key))
+        service.startExperiment(exp.id!!)
+        val path = "/admin/experiments/${exp.id}"
+        val fields = mapOf("key" to exp.key, "status" to "ACTIVE", "goalEventName" to "purchase",
+            "featureKey" to key, "variants[0].name" to "A", "variants[0].weight" to "50",
+            "variants[1].name" to "B", "variants[1].weight" to "50",
+            "variants[1].settingsJson" to """{"title":"rejected-title"}""")
+        val rejected = post(path, fields)
+        assertEquals(400, rejected.statusCode())
+        assertTrue(rejected.body().contains("잠긴 실험"))
+        assertTrue(rejected.body().contains("saved-title"))
+        assertFalse(rejected.body().contains("rejected-title"))
+        val stale = post(path, fields + mapOf("editVersion" to "0", "featureKey" to ""))
+        assertEquals(409, stale.statusCode())
+        assertTrue(stale.body().contains("saved-title"))
+        assertTrue(stale.body().contains("name=\"featureKey\" value=\"$key\""))
+        assertFalse(stale.body().contains("rejected-title"))
+    }
+
+    @Test
     fun `feature settings validate before save and a stable key can be reused after pausing`() {
         val key = "checkout.summary"
         val schema = """{"layout":{"default":"standard","options":["standard","compact"]},"showSummary":{"default":true}}"""

@@ -32,13 +32,16 @@ data class ExperimentFormView(
             val allocation = entity?.trafficAllocation ?: 100
             val selectedStatus = input?.get("status")?.takeUnless { it == "ENDED" && status != ExperimentStatus.ENDED }
                 ?: status.name
+            // A stale draft can be rejected after another operator locks the experiment.
+            // Always show the persisted feature and variants together in the read-only comparison.
+            val featureKey = if (locked) entity?.featureKey.orEmpty() else value("featureKey", entity?.featureKey.orEmpty())
             return ExperimentFormView(entity?.id, value("editVersion", entity?.editVersion?.toString().orEmpty()), value("key", entity?.key.orEmpty()), value("description", entity?.description.orEmpty()),
                 value("goalEventName", entity?.goalEventName.orEmpty()), status, selectedStatus, locked,
                 if (input == null || entity?.automation != null) allocation.toString() else input["trafficAllocation"] ?: "100",
                 if (locked) allocation else 0,
                 value("startsAt", entity?.startsAt?.toString().orEmpty()), value("endsAt", entity?.endsAt?.toString().orEmpty()),
                 value("guardrailEvents", entity?.guardrailEventNames.orEmpty().sorted().joinToString("\n")),
-                if (input != null) indices("variants", 256).map { VariantInput(value("variants[$it].name", ""), value("variants[$it].weight", ""), value("variants[$it].settingsJson", "")) }
+                if (input != null && !locked) indices("variants", 256).map { VariantInput(value("variants[$it].name", ""), value("variants[$it].weight", ""), value("variants[$it].settingsJson", "")) }
                 else if (entity?.id == null) listOf(VariantInput("", "50"), VariantInput("", "50"))
                 else entity.variants.map { VariantInput(it.name, it.weight.toString(), it.settingsJson.orEmpty()) },
                 if (input != null) indices("targetingRules", 100).map { RuleInput(value("targetingRules[$it].expression", "")) }
@@ -46,7 +49,7 @@ data class ExperimentFormView(
                 value("layerKey", entity?.layerKey.orEmpty()), value("layerStart", entity?.layerStart?.toString().orEmpty()),
                 value("layerEnd", entity?.layerEnd?.toString().orEmpty()),
                 if (input == null) entity?.stickyBucketing == true else input["stickyBucketing"] == "true",
-                value("featureKey", entity?.featureKey.orEmpty()), entity?.automation != null)
+                featureKey, entity?.automation != null)
         }
     }
 }
