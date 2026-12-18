@@ -6,6 +6,46 @@ info:
 security:
   - sdkKey: []
 paths:
+  /v1/identities/resolve:
+    post:
+      operationId: resolveIdentity
+      summary: Bind a guest once or recover a stable experiment user ID on verified login
+      description: Call on the application server only. Omit anonymousId only when no guest assignment needs to be preserved. No exposure is recorded.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accountId]
+              properties:
+                accountId:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{1,128}$'
+                  description: Stable, pseudonymous, case-sensitive account key.
+                anonymousId:
+                  type: string
+                  pattern: '^anon:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+      responses:
+        '200':
+          description: Use this exact userId for subsequent evaluations in the session.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userId]
+                properties:
+                  userId:
+                    type: string
+                    pattern: '^(anon|member):[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: Account or guest already bound elsewhere. Do not reassign or replace existing decisions.
   /v1/features/evaluate:
     post:
       operationId: evaluateFeature
@@ -56,7 +96,7 @@ components:
   securitySchemes:
     sdkKey: { type: apiKey, in: header, name: X-Prism-Api-Key }
   responses:
-    BadRequest: { description: Invalid JSON request or invalid evaluation inputs }
+    BadRequest: { description: Invalid JSON request or invalid inputs }
     Unauthorized: { description: Missing or invalid SDK key }
     Event:
       description: Check status. QUEUED means Kafka acknowledged the event. RETRY requires replay of the entire original request.
@@ -132,7 +172,9 @@ components:
               type: object
               additionalProperties: false
               required: [amountMinor, currency]
+              not: { required: [itemCount, purchaseEventId] }
               properties:
                 amountMinor: { type: integer, minimum: 1, maximum: 999999999999999 }
                 currency: { type: string, pattern: '^[A-Z]{3}$', description: ISO 4217 currency with minor units }
+                itemCount: { type: integer, minimum: 1, maximum: 2147483647, description: Original quantity on a purchase only }
                 purchaseEventId: { type: string, format: uuid, description: Only for a refund against the original conversion }

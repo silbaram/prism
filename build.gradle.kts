@@ -116,7 +116,7 @@ val prismDistribution = tasks.register<Zip>("prismDistribution") {
     }
     from("examples/checkout.py") { into("examples") }
     from("deploy/prism@.service") { into("systemd") }
-    from("docs") { include("feature-http.md", "feature-http.openapi.yaml"); into("docs") }
+    from("docs") { include("feature-http.md", "feature-http.openapi.yaml", "framework-independent-sdk.md", "order-ledger.md"); into("docs") }
     from("docs/self-hosted.md") { rename { "README.md" } }
     from("docker/docker-compose.yml") {
         rename { "compose.yaml" }

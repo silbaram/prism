@@ -4,7 +4,7 @@
 
 `prism-core`, `prism-common`, 기본 `prism-sdk`는 Spring 실행 라이브러리와 Spring Boot BOM을 전이 의존하지 않는다. JDK 21 이상의 일반 Java/Kotlin 서비스에서 사용할 수 있다. SDK의 JSON·캐시·로깅 의존성은 유지한다.
 
-Spring 스타터는 자동 설정·전략 Bean 탐색·어노테이션·트랜잭션 연동을 제공한다. API·Admin·JPA 구현은 Spring 기반이다. 이번 분리는 도입 서비스에 필요한 SDK와 코어의 의존성을 정리한 것이며, 서버 프레임워크 변경·JDK 17 지원·JavaScript/Python SDK 추가를 포함하지 않는다.
+Spring 스타터는 자동 설정·전략 Bean 탐색·어노테이션·트랜잭션 연동을 제공한다. API·Admin·JPA 구현은 Spring 기반이다. Node.js 연동은 [JavaScript·TypeScript SDK](../prism-js/README.md)를 참고한다.
 
 ## 일반 JVM 서비스
 
@@ -23,6 +23,25 @@ client.close()
 ```
 
 전환이 업무 트랜잭션의 성공을 뜻한다면 호출자가 커밋 완료를 확인한 후 기록해야 한다. 기본 SDK는 외부 프레임워크의 트랜잭션 상태를 추정하지 않는다. Spring 스타터의 커밋 후 어노테이션 계약은 유지한다.
+
+## 로그인 시 실험 ID 연결
+
+[로그인 전후 배정 유지](feature-http.md#로그인-전후-배정-유지)는 선택 기능이다. 새 익명 세션에서 처음 실험을 평가할 때 `ExperimentIdentity.newAnonymousId()`로 만든 값을 서버에 보관하고 `userId`에 사용한다. 로그인하면 서비스가 검증한 계정 키와 그 익명 ID를 전달한다. 이전 익명 배정이 없는 로그인은 두 번째 인자를 생략할 수 있다.
+
+```kotlin
+import io.github.silbaram.prism.common.rest.dto.identity.ExperimentIdentity
+import io.github.silbaram.prism.sdk.IdentityResolution
+import io.github.silbaram.prism.sdk.PrismClient
+
+fun onLogin(client: PrismClient, accountKey: String, guestId: String?): String? =
+    when (val result = client.resolveIdentity(accountKey, guestId)) {
+        is IdentityResolution.Resolved -> result.userId
+        IdentityResolution.Conflict -> null
+        IdentityResolution.Unavailable -> null
+    }
+```
+
+LOCAL에서도 로그인 연결은 서버로 전송한다. 성공한 키를 인증 세션에 보관하고 이후 배정에 사용한다. 실패하면 신규 평가를 보류하고 기본값을 제공한다. 장애 시 같은 인자로 재시도하고, 충돌 시 기존 연결을 유지한다. 기존 주문의 전환은 원래 노출 참조에 기록한다. 로그아웃하거나 계정을 바꾸면 세션의 실험 ID도 폐기한다.
 
 ## Spring 없는 타기팅
 

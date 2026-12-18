@@ -16,6 +16,71 @@ Node.js, Python, Go, PHP 등 HTTP와 JSON을 지원하는 서버에서 같은 �
 
 Node.js 서버는 [JavaScript·TypeScript SDK](../prism-js/README.md)로 세 요청을 보낼 수 있습니다. React 연동은 `@silbaram/prism/react`의 `usePrismExposure`로 표시 시점을 감지하고 서비스 서버에 알립니다.
 
+## 로그인 전후 배정 유지
+
+실험 도중 로그인할 수 있는 서비스에서 선택해 사용합니다. 항상 같은 실험용 `userId`를 제공하는 서비스는 기존 호출을 유지하면 됩니다. 배정 방식은 실험 시작 전에 선택하세요. 진행 중인 실험의 기존 회원 번호를 새 키로 교체하면 변형과 분모가 바뀔 수 있습니다.
+
+1. **비로그인 방문**에서 서비스 서버가 `anon:` 뒤에 소문자 UUID v4를 붙여 한 번 발급합니다. 이 값 전체를 서버 세션에 보관하고 첫 평가부터 `userId`로 씁니다. 매 요청마다 새로 발급하지 마세요.
+2. **인증 성공 시** 서비스 백엔드가 SDK 키로 `POST /v1/identities/resolve`를 호출합니다. 서버가 검증한 계정과 이 방문에서 실제 사용한 익명 ID만 사용합니다. 로그인 시 세션을 교체한다면 기존 세션에서 익명 ID를 안전하게 인계하세요.
+3. **응답 성공 시** 반환된 `userId`를 세션에 저장합니다. 이후 배정, 홀드아웃, 페이지뷰와 전환에 같은 ID를 씁니다. 이전 주문과 환불은 저장된 원래 `decision`을 그대로 전송합니다. 연결 호출 자체로는 노출이 발생하지 않습니다.
+4. **다른 기기에서 바로 로그인**하거나 이전에 익명으로 실험에 참여하지 않았다면 `accountId`만 보냅니다. 처음이면 회원 전용 ID를 발급하고 이후에는 기존 ID를 반환합니다. 응답이 `anon:`으로 시작해도 로그인 이후에는 계정에 연결된 ID입니다.
+5. **로그아웃·계정 전환** 시 세션의 실험 ID도 폐기합니다. 다음 방문자는 새 익명 ID로 시작합니다. 계정 연결을 끊거나 한 기기의 여러 계정을 합치지 않습니다.
+
+예를 들어 로그인 직전까지 사용한 ID를 아래처럼 보냅니다.
+
+```http
+POST /v1/identities/resolve HTTP/1.1
+Content-Type: application/json
+X-Prism-Api-Key: <server-side-sdk-key>
+
+{"accountId":"store_4df71bd1","anonymousId":"anon:ef30585b-4151-4924-9136-40d02409ef86"}
+```
+
+첫 연결과 같은 요청의 재시도는 모두 HTTP 200으로 같은 결과를 반환합니다.
+
+```json
+{"userId":"anon:ef30585b-4151-4924-9136-40d02409ef86"}
+```
+
+| 상황 | 처리 방법 |
+| --- | --- |
+| 다른 계정이 이미 같은 익명 ID를 사용하거나 해당 계정에 다른 ID가 연결됨 | HTTP 409. 기존 연결을 유지하고 이 방문의 신규 실험 배정을 보류합니다. 익명 ID를 빼고 재시도하여 변형을 강제로 변경하지 마세요. 기존 노출과 주문 귀속은 유지합니다. |
+| 시간 초과 또는 서버 장애 | 로그인은 계속 처리하고 신규 실험은 기본값으로 표시합니다. 원래 인자를 보관해 동일한 요청으로 재시도합니다. 임의의 대체 ID로 평가하지 마세요. |
+| 잘못된 입력 또는 인증 | HTTP 400 또는 401. 필드 이름·ID 형식과 서버 키를 확인합니다. 빈 문자열이나 null로 익명 ID를 보내지 마세요. |
+
+**보안과 한계.** 이 API는 서비스의 로그인 인증을 대행하지 않습니다. 브라우저가 제출한 계정이나 임의의 배정 키를 신뢰하지 마세요. `accountId`는 대소문자를 구분하는 영문·숫자·밑줄·하이픈 1~128자입니다. 서비스별 비밀키로 만든 HMAC의 16진수 값 등 추측하기 어려운 가명 키를 권장합니다. 계정 원문 대신 SHA-256 해시와 실험용 ID를 `experiment_identities`에 저장합니다. 해시만으로 익명성이 보장되지는 않습니다. 이 표와 백업에 접근 제한과 보존 정책을 적용하세요.
+
+동일 ID를 유지해도 타기팅 속성이나 실험 상태가 바뀌면 참여 여부는 달라질 수 있습니다. 이미 다른 ID로 노출된 사용자의 과거 통계는 병합하지 않습니다. 클라이언트가 넘기는 모든 `userId`를 서버가 자동 변환하지 않으므로 모든 평가 경로에서 같은 세션 키를 사용하세요.
+
+## Visual Editor로 화면 설정하기
+
+**기능 설정 → 화면 편집 예시 채우기 → 기능 등록 → 이 기능으로 실험 만들기**를 선택하세요. 서비스는 [React 주문 예제](../prism-js/README.md#화면-편집-예제)처럼 `checkout.visual`의 기본값과 렌더링을 한 번 연결합니다. 기존 키의 항목 정의는 등록 후 고정됩니다. 새 키로 전환할 때 같은 주문에 두 키를 평가하거나 노출을 중복 전송하지 마세요.
+
+직접 정의하는 경우 항목마다 **화면 요소**를 선택하거나 JSON에 `visual`을 지정합니다. 아래 예시에서 서비스가 받는 항목 이름은 `title`과 `accent`입니다. 연결 정보는 Admin에서 사용합니다.
+
+```json
+{
+  "title": {"default": "주문 요약", "visual": "heading"},
+  "accent": {"default": "indigo", "visual": "tone", "options": ["indigo", "teal"]}
+}
+```
+
+| 화면 요소 | 허용값 |
+| --- | --- |
+| `heading`, `description`, `button`, `banner` | 각각 48, 120, 32, 64자 이내의 한 줄 문구. UTF-16 기준이며 빈 문구, 꺾쇠, 제어 문자는 허용하지 않습니다. |
+| `showBanner` | 참·거짓 |
+| `tone` | `indigo`, `teal`, `orange` |
+| `size` | `small`, `medium`, `large` |
+| `layout` | `standard`, `compact`, `wide` |
+
+한 화면 요소에 항목 하나만 연결합니다. 색상·크기·레이아웃은 서비스가 구현한 선택지만 `options`에 등록하고 기본값을 포함합니다. 문구에는 선택지를 설정할 수도 있습니다. 연결하지 않은 항목은 기존 변형별 입력으로 관리합니다.
+
+1. **변형 그룹**에서 기능 키를 선택합니다. 미리보기의 문구나 **편집**을 누른 후 도구에서 요소를 선택합니다. 배너가 꺼져 있어도 도구에서 문구를 바꿀 수 있습니다.
+2. **화면 요소별 차이 보기**에서 두 변형의 차이를 확인합니다. 세 개 이상이면 비교할 변형을 고릅니다. 두 변형에서 모두 숨긴 배너의 문구 차이는 목록에만 표시하고 화면 차이 개수에서 제외합니다. 비교 순서와 분석 계획의 대조군은 독립적입니다. **전달값 미리보기**로 일반 항목을 포함한 전체 값을 확인합니다.
+3. **이 변형 되돌리기**는 선택한 변형의 화면 요소만 현재 폼에서 해당 키를 편집하기 시작한 값으로 복구합니다. 같은 작성 화면에서 다른 기능 키를 선택했다가 돌아오면 변형별 입력과 원복 기준을 유지합니다. AI 초안은 선택한 변형에서 제안한 항목만 바꿉니다. 저장 전 입력은 새로고침하면 사라집니다. 저장된 설정은 실험 상세에서 비교할 수 있습니다. 설정이 잠겼다면 복제하여 다음 실험을 준비하세요. 이미 채택한 운영값은 기존 운영값 복구 절차를 사용하세요.
+
+미리보기는 고정된 주문 예시이며 실제 서비스의 DOM이나 스타일을 가져오지 않습니다. 배정·노출·구매를 보내지 않습니다. 서비스는 문구를 텍스트로 출력하고 허용된 스타일과 화면 구조만 적용하세요. 결제 금액·재시도·결제 동작은 서비스가 관리합니다. 최초 표시 전에 설정을 적용하고 실제로 표시된 경우에만 노출을 기록하세요. 고객 화면과 모바일 줄바꿈은 스테이징에서 변형별 QA로 확인하세요.
+
 ## AI 개발 도구로 화면 구현하기
 
 ### 요청서를 직접 전달하기
@@ -69,6 +134,43 @@ Admin 서버에 AI 제공자와 API 키가 설정되어 있으면 **변형별 UI
 3. 의견은 최대 5건입니다. **입력란으로 이동**을 눌러 필요한 내용을 직접 수정하세요. 대상 화면, 변경 의도, 변형별 설명을 변경하면 이전 의견은 사라집니다. 프레임워크를 바꾸거나 **확인 완료**만 누르면 기존 의견을 유지합니다. 검토 중 실험 설정이 바뀌면 최신 설정을 불러온 후 계속하세요.
 
 Prism은 의견을 초안이나 내보낼 프롬프트에 저장하지 않습니다. 검토 결과와 관계없이 기본 점검 조건을 충족하면 복사·저장할 수 있습니다. AI는 실제 서비스 화면이나 코드를 확인할 수 없습니다. 서비스 적용 현황과 QA 결과는 별도로 확인하세요.
+
+## 브라우저 수집 규약
+
+[브라우저 SDK 연동 예제](../prism-js/README.md#브라우저-sdk로-노출과-경로-자동-수집)는 자사 서비스의 같은 출처 수집 경로를 사용합니다. Node.js는 `prism.browserView`를 사용하면 됩니다. 다른 언어의 서비스에서는 아래 규약으로 구현할 수 있습니다. Prism API에는 기존 서버 키로만 접근합니다.
+
+1. 서버가 평가한 실험 배정을 인증 세션에 보관합니다. 배정마다 추측하기 어려운 별도 `viewId`를 발급합니다. 화면에는 필요한 설정값과 `{ "viewId": "...", "routes": ["/checkout", "/orders/:id"] }`만 전달합니다. 배정이 없으면 `view`는 `null`입니다.
+2. 자사 수집 경로에서 세션, Origin, CSRF, JSON 형식, 요청 크기·빈도, 서버에 기록된 동의 여부와 `viewId`를 확인합니다. 허용된 필드만 받습니다. 시각은 UTC 밀리초 ISO 8601이며 서버와 5분 이내입니다. 미동의·다른 계정의 화면·알 수 없는 이벤트는 거부합니다.
+3. 브라우저의 첫 노출 요청을 받으면 서버에 보관한 원본 `decision`과 첫 표시 시각으로 `POST /v1/features/exposures`를 호출합니다. 여러 탭과 재시도에서 같은 배정의 최초 요청을 원자적으로 재사용하세요.
+
+```json
+{ "viewId": "opaque-view", "type": "exposure", "timestamp": "2026-12-17T07:00:00.000Z" }
+```
+
+4. 노출 접수 후 아래 형식의 페이지뷰를 처리합니다. 두 ID는 소문자 UUID입니다. `path`, `entryPath` 모두 서버가 지정한 템플릿과 정확히 일치해야 합니다. 노출보다 이른 페이지뷰는 거부합니다.
+
+```json
+{
+  "viewId": "opaque-view", "type": "page_view", "timestamp": "2026-12-17T07:00:02.000Z",
+  "eventId": "b4b412c7-6bdb-4c7c-ab73-9f43b48df024",
+  "sessionId": "dc95d37f-2d92-4de6-bae2-243a94bd39fe",
+  "entryPath": "/checkout", "path": "/orders/:id"
+}
+```
+
+5. 아래와 같이 서버에서 이벤트를 구성해 `POST /v1/events`에 보냅니다. 각 ID는 서버 배정에 묶인 별도의 UUID로 매핑하고 재전송 시 그대로 유지하세요. Node.js 구현은 `exposureEventId:종류:브라우저UUID`의 SHA-256 앞 16바이트를 UUID 형식으로 씁니다. 종류는 `event` 또는 `session`입니다. 원문 경로나 로그인 세션 토큰은 저장하지 않습니다.
+
+```js
+const { userId, experimentKey, variant, configVersion, exposureEventId } = decision
+const event = {
+  userId, experimentKey, variant, configVersion, exposureEventId,
+  type: 'page_view', eventId: scopedEventId, timestamp: signal.timestamp,
+  pageView: { sessionId: scopedSessionId, path: signal.path, entryPath: signal.entryPath }
+}
+const requestBody = { events: [event] }
+```
+
+6. 노출 응답 또는 페이지뷰의 `results[0]`에서 발송한 ID와 상태를 대조합니다. 브라우저에는 HTTP 200과 `{ "status": "ACCEPTED" }`처럼 상태만 반환합니다. `ACCEPTED`, `DUPLICATE`, `QUEUED`는 접수, `RETRY`는 일시 오류, `REJECTED`는 거부입니다. 브라우저 신호는 위조될 수 있으므로 결제, 환불, 권한 부여의 근거로 사용하지 마세요.
 
 ## 브라우저에서 결제 예제 실행
 
@@ -168,12 +270,12 @@ HTTP 200 응답에서는 `status`를 확인합니다.
 
 ## 구매와 환불
 
-구매 한 건에 일반 전환 대신 금액을 포함한 전환 한 건을 전송합니다. 주문마다 고유한 UUID를 저장하고, 재시도에는 원래 본문과 UTC 시각을 사용합니다. USD 32.50은 3250, KRW 32000원은 32000으로 전송합니다. 통화는 ISO 4217 대문자 코드, 금액은 최소 화폐 단위의 양의 정수입니다.
+구매 한 건에 일반 전환 대신 금액을 포함한 전환 한 건을 전송합니다. 주문마다 고유한 UUID를 저장하고, 재시도에는 원래 본문과 UTC 시각을 사용합니다. 구매·환불은 동일한 시각의 소수점 끝에 붙은 0을 무시하므로 원장에 먼저 기록한 거래도 같은 내용으로 전송하면 `DUPLICATE`로 응답합니다. USD 32.50은 3250, KRW 32000원은 32000으로 전송합니다. 통화는 ISO 4217 대문자 코드, 금액은 최소 화폐 단위의 양의 정수입니다.
 
 ```js
 const order = {
   decision, eventName: "purchase", eventId: orderUuid, timestamp: paidAt,
-  revenue: {amountMinor: 3250, currency: "USD"}
+  revenue: {amountMinor: 3250, currency: "USD", itemCount: 3}
 };
 await prism("conversions", order);
 const refund = {
@@ -183,6 +285,8 @@ const refund = {
 await prism("conversions", refund);
 ```
 
+구매의 `itemCount`는 최초 결제 상품 수량의 합계입니다. 1–2,147,483,647의 정수만 받습니다. [사용자 정의 지표](../README.md#사용자-정의-지표-편집기)에서 상품 수를 집계할 경우 모든 유효 주문에 필요합니다. 환불 이벤트에는 수량을 보내지 마세요. 부분 환불은 상품 수량을 그대로 유지합니다.
+
 환불마다 새 UUID를 저장하고 원래 구매의 노출과 이벤트 이름을 사용합니다. 전액 취소는 남은 금액을 환불합니다. 구매보다 먼저 도착한 환불은 원 구매가 저장된 뒤 같은 ID로 재시도합니다. 환불은 원래 전환 횟수나 리텐션을 추가하지 않습니다. 일반 전환만 보내던 주문은 금액 집계에 포함되지 않습니다.
 
 JVM LOCAL SDK에서는 실제 노출의 할당 참조와 업무 이벤트 시각을 전달합니다. 반환값은 로컬 등록 성공 여부입니다.
@@ -190,7 +294,7 @@ JVM LOCAL SDK에서는 실제 노출의 할당 참조와 업무 이벤트 시각
 ```kotlin
 import io.github.silbaram.prism.common.rest.dto.event.Revenue
 
-client.trackRevenue(assignment, "purchase", orderUuid, Revenue(3250, "USD"), paidAt)
+client.trackRevenue(assignment, "purchase", orderUuid, Revenue(3250, "USD", itemCount = 3), paidAt)
 client.trackRevenue(assignment, "purchase", refundUuid, Revenue(500, "USD", orderUuid.toString()), refundedAt)
 ```
 
