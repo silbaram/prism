@@ -15,7 +15,8 @@ interface GuardrailRuleRepository : JpaRepository<GuardrailRuleEntity, Long> {
     fun findByExperimentIdAndEventName(id: Long, eventName: String): GuardrailRuleEntity?
 
     @Query("select distinct r.experiment.id from GuardrailRuleEntity r where (r.enabled = true and r.experiment.status = 'ACTIVE') " +
-        "or exists (select a.id from GuardrailAlertEntity a where a.rule = r and a.closedAt is null) order by r.experiment.id")
+        "or exists (select a.id from GuardrailAlertEntity a where a.rule = r and a.closedAt is null) " +
+        "or exists (select q.id from QualityAlertEntity q where q.experiment = r.experiment and q.closedAt is null) order by r.experiment.id")
     fun monitoredExperiments(): List<Long>
 }
 

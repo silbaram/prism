@@ -15,6 +15,7 @@ interface PipelineInboxRepository : JpaRepository<PipelineInboxEntity, String> {
         min(case when p.status = 'PENDING' then p.createdAt end) as oldest
         FROM PipelineInboxEntity p""")
     fun diagnostics(now: LocalDateTime): InboxCounts
+    fun existsByStatusAndCreatedAtLessThanEqual(status: String, cutoff: LocalDateTime): Boolean
 
     @Query("SELECT p.id FROM PipelineInboxEntity p WHERE p.status = 'PENDING' AND p.retryAt <= :now ORDER BY p.retryAt, p.id")
     fun due(now: LocalDateTime, pageable: Pageable): List<String>

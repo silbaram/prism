@@ -54,7 +54,9 @@ def admin_settings(stage, admin, approver):
     return fields
 
 
-def initialize(stage, directory, port, *, admin=None, approver=None):
+def initialize(stage, directory, port, *, admin=None, approver=None, project="default"):
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", project):
+        raise ValueError("프로젝트 키는 소문자로 시작하며 소문자, 숫자, 하이픈 조합으로 최대 32자입니다.")
     if not 1 <= port <= 65535:
         raise ValueError("Invalid MySQL port")
     if directory.exists():
@@ -63,7 +65,13 @@ def initialize(stage, directory, port, *, admin=None, approver=None):
     directory.mkdir(mode=0o700)
     installation = secrets.token_hex(12)
     password = secrets.token_hex(32)
-    key = secrets.token_hex(32)
+    binding = f"{project}.{stage}.{installation}"
+
+    def token(purpose):
+        prefix = f"prism.{binding}.{purpose}." if project != "default" else ""
+        return prefix + secrets.token_hex(32)
+
+    key = token("sdk")
 
     def write(name, **fields):
         with os.fdopen(os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
@@ -72,13 +80,22 @@ def initialize(stage, directory, port, *, admin=None, approver=None):
 
     write("compose.env", COMPOSE_PROJECT_NAME=f"prism-{stage}-{installation}", PRISM_MYSQL_PORT=port,
           PRISM_DB_ROOT_PASSWORD=secrets.token_hex(32), SPRING_DATASOURCE_PASSWORD=password)
-    write("database.env", PRISM_ENVIRONMENT=stage, PRISM_INSTALLATION_ID=installation,
+    write("database.env", PRISM_PROJECT=project, PRISM_ENVIRONMENT=stage, PRISM_INSTALLATION_ID=installation,
           SPRING_DATASOURCE_USERNAME="prism", SPRING_DATASOURCE_PASSWORD=password,
           SPRING_DATASOURCE_URL=f"jdbc:mysql://127.0.0.1:{port}/prism?connectionTimeZone=UTC"
                                 "&forceConnectionTimeZoneToSession=true&preserveInstants=true&connectionCollation=utf8mb4_0900_bin")
-    write("api.env", PRISM_API_KEYS=key)
+    api = dict(PRISM_API_KEYS=key)
+    if project != "default":
+        for purpose, setting in (("config", "PRISM_API_CONFIG_KEYS"), ("events", "PRISM_API_EVENT_KEYS"),
+                                 ("monitor", "PRISM_MONITORING_KEYS")):
+            api[setting] = token(purpose)
+            field = "PRISM_MONITORING_API_KEY" if purpose == "monitor" else "PRISM_CLIENT_API_KEY"
+            write(f"{purpose}.env", **{field: api[setting]})
+    write("api.env", **api)
     write("client.env", PRISM_CLIENT_API_KEY=key)
     if accounts:
+        if project != "default":
+            accounts.update(PRISM_ADMIN_BINDING=binding, SERVER_SERVLET_SESSION_COOKIE_NAME="PRISM_" + installation)
         write("admin.env", **accounts)
 
 
@@ -87,11 +104,12 @@ if __name__ == "__main__":
     parser.add_argument("stage", choices=["development", "staging", "production"])
     parser.add_argument("directory", type=Path, help="New directory outside the repository")
     parser.add_argument("--mysql-port", type=int, default=3306)
+    parser.add_argument("--project", default="default", help="격리할 프로젝트 키. 예시 checkout")
     parser.add_argument("--admin", help="관리자 계정명. 암호를 대화형으로 입력하여 admin.env 생성")
     parser.add_argument("--approver", help="운영 승인자 계정명")
     args = parser.parse_args()
     try:
-        initialize(args.stage, args.directory, args.mysql_port, admin=args.admin, approver=args.approver)
+        initialize(args.stage, args.directory, args.mysql_port, admin=args.admin, approver=args.approver, project=args.project)
     except (getpass.GetPassWarning, EOFError):
         parser.error("암호를 안전하게 입력할 수 있는 터미널에서 실행하세요.")
     except FileExistsError:

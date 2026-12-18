@@ -5,6 +5,10 @@
     <header class="prism-page-head"><div><h2>가드레일 감시</h2><p th:text="${experiment.key}"></p></div>
         <span th:replace="~{layout/status :: badge(${experiment.status})}"></span></header>
     <p th:if="${notice}" class="alert alert-success" role="status" th:text="${notice}"></p>
+    <p th:class="${qualityAlert == true ? 'alert alert-warning' : 'small'}">
+        <strong th:if="${qualityAlert == true}">데이터 품질 경보<span th:if="${experiment.automation?.next(experiment.trafficAllocation) != null}"> · 자동 확대 보류</span></strong>
+        <a th:href="@{/admin/experiments/{id}/quality(id=${experiment.id})}">변형별 데이터 품질 진단</a>
+    </p>
     <section class="prism-panel mb-3" aria-labelledby="guardrail-alerts">
         <header class="prism-panel-head"><h3 id="guardrail-alerts">악화 알림</h3></header>
         <p th:if="${alerts.empty}" class="prism-panel-body">기록된 악화 알림이 없습니다.</p>
@@ -95,14 +99,15 @@
                 <p>누적 또는 현재 단계에서 같은 이벤트와 변형의 악화가 관찰 시간 동안 계속되면 실험 전체를 일시중지합니다.
                     재개 시 자동화는 꺼져 있습니다.</p>
                 <p class="form-text">확대하려면 모든 가드레일을 감시해야 합니다. 각 단계에서 모든 참여 변형이 최소 표본을 채우고
-                    관찰 시간 동안 악화 경보가 없으면 한 단계만 확대합니다. 해제 시 현재 비율이 유지됩니다.</p>
+                    누적·현재 단계의 SRM 검사를 통과해야 합니다. 각 변형의 기대 표본은 5명 이상이어야 합니다.
+                    악화 또는 데이터 품질 경보가 해소된 뒤 관찰 시간을 다시 채우면 한 단계만 확대합니다. 해제 시 현재 비율이 유지됩니다.</p>
             </th:block>
             <div th:if="${experiment.automation != null}" th:with="policy=${experiment.automation}">
                 <p th:text="${'관찰 ' + policy.minutes + '분 · 단계 시작 ' + #temporals.format(policy.stageAt,'yyyy-MM-dd HH:mm:ss') + ' UTC'}"></p>
                 <p th:if="${nextStep == null}" class="alert alert-info">추가 확대 없이 자동 일시중지만 적용합니다.</p>
                 <div th:if="${nextStep != null}" class="alert alert-info">
                     <strong th:text="${'다음 참여 ' + nextStep + '% · 계획 ' + policy.steps + ' (%)'}"></strong>
-                    <p class="mb-2" th:text="${'가장 이른 확대 시각 ' + #temporals.format(earliest,'yyyy-MM-dd HH:mm:ss') + ' UTC · 악화 경보 중에는 확대 보류'}"></p>
+                    <p class="mb-2" th:text="${'가장 이른 확대 시각 ' + #temporals.format(earliest,'yyyy-MM-dd HH:mm:ss') + ' UTC · 악화·품질 경보 또는 SRM 표본 부족 시 확대 보류'}"></p>
                     <span th:each="row : ${stageSamples}" class="badge text-bg-light me-1"
                           th:text="${row.key + ' ' + row.value + ' / ' + requiredUsers + '명'}"></span>
                 </div>

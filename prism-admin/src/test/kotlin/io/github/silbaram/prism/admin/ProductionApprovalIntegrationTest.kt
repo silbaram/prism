@@ -17,6 +17,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
+    "prism.project=shop", "prism.admin.binding=shop.production.shop-prod",
     "prism.environment=production", "prism.installation-id=shop-prod", "prism.admin.username=writer", "prism.schedule.enabled=false",
     "prism.admin.password-hash=\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS",
     "prism.admin.approver-username=reviewer",
@@ -27,6 +28,7 @@ import java.time.ZoneOffset
 ])
 class ProductionApprovalIntegrationTest {
     @Autowired lateinit var service: ExperimentService
+    @Autowired lateinit var ledger: OrderLedgerService
     @Autowired lateinit var guardrails: GuardrailService
     @Autowired lateinit var features: FeatureDefinitionService
     @Autowired lateinit var experiments: ExperimentRepository
@@ -37,11 +39,13 @@ class ProductionApprovalIntegrationTest {
     @Autowired lateinit var jdbc: org.springframework.jdbc.core.JdbcTemplate
 
     @Test fun `wrong stage or installation cannot reuse production database`() {
-        fun bind(stage: String, id: String) =
-            io.github.silbaram.prism.infrastructure.persistence.jpa.config.DatabaseEnvironment(jdbc, stage, "", id)
+        fun bind(stage: String, id: String, project: String = "shop") =
+            io.github.silbaram.prism.infrastructure.persistence.jpa.config.DatabaseEnvironment(jdbc, stage, "", id,
+                io.github.silbaram.prism.infrastructure.persistence.jpa.config.ProjectScope(project, stage, id))
                 .afterSingletonsInstantiated()
         assertThrows(IllegalStateException::class.java) { bind("staging", "shop-prod") }
         assertThrows(IllegalStateException::class.java) { bind("production", "other") }
+        assertThrows(IllegalStateException::class.java) { bind("production", "shop-prod", "another") }
         bind("production", "shop-prod")
     }
 
@@ -61,6 +65,68 @@ class ProductionApprovalIntegrationTest {
         val response = client.send(HttpRequest.newBuilder(uri(path)).header("Content-Type", "application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(data)).build(), HttpResponse.BodyHandlers.ofString())
         assertEquals(status, response.statusCode(), "$path ${response.body().take(300)}")
+    }
+
+    @Test fun `team roles isolate review accounts and revoke existing sessions across changes`() {
+        val password = "test-user-password"
+        fun client() = HttpClient.newBuilder().cookieHandler(CookieManager()).build()
+        fun login(http: HttpClient, user: String, secret: String = password) =
+            submit(http, "/login", mapOf("username" to user, "password" to secret))
+        fun status(http: HttpClient, path: String) = http.send(HttpRequest.newBuilder(uri(path)).GET().build(),
+            HttpResponse.BodyHandlers.discarding()).statusCode()
+        val page = "/admin/team"
+        val teams = "$page/teams"
+        val members = "$page/members"
+        fun teamId(name: String) = jdbc.queryForObject("SELECT id FROM project_teams WHERE name=?", Long::class.java, name)!!
+        client().use { owner -> client().use { reviewer -> client().use { member ->
+            login(owner, "writer", "prism-test-password")
+            login(reviewer, "reviewer", "prism-test-password")
+            assertTrue(get(owner, page).contains("shop"))
+            val view = mapOf("name" to "Analytics", "role" to "VIEWER")
+            val approve = mapOf("name" to "Safety", "role" to "APPROVER")
+            submit(owner, teams, approve, 403)
+            submit(reviewer, teams, view, 403)
+            submit(owner, teams, view)
+            submit(reviewer, teams, approve)
+            val team = teamId("Analytics").toString()
+            val review = teamId("Safety").toString()
+            val add = mapOf("username" to "Analyst", "teamId" to team, "password" to password)
+            submit(owner, members, add + ("username" to "REVIEWER"), 400)
+            submit(owner, members, add + ("teamId" to review), 403)
+            submit(owner, members, add)
+            submit(owner, members, add, 400)
+            val roster = get(owner, page)
+            assertTrue("analyst" in roster && password !in roster && "2b$" !in roster)
+            val id = jdbc.queryForObject("SELECT id FROM project_members WHERE username='analyst'", Long::class.java)!!
+            login(member, "Analyst")
+            assertEquals(200, status(member, "/admin/experiments"))
+            for (path in listOf(page, "/admin/experiments/new", "/admin/approvals")) assertEquals(403, status(member, path))
+            submit(owner, "$teams/$team", mapOf("version" to "0", "role" to "ADMIN"))
+            assertEquals(403, status(member, "/admin/experiments"))
+            login(member, "analyst")
+            assertEquals(200, status(member, "/admin/experiments/new"))
+            assertEquals(403, status(member, page))
+            submit(member, teams, view, 403)
+            submit(member, "/admin/approvals/99/decision", mapOf("outcome" to "APPROVED"), 403)
+            val disable = mapOf("teamId" to team, "version" to "0", "enabled" to "false")
+            submit(reviewer, "$members/$id", disable + ("teamId" to review), 403)
+            submit(owner, "$members/$id", disable + ("teamId" to review), 403)
+            val waiting = requests.save(ExperimentApproval(experimentId = 999, experimentKey = "team-request", editVersion = 0,
+                action = ApprovalAction.START, summary = "pending", requestedBy = "analyst"))
+            submit(owner, "$members/$id", disable)
+            assertEquals(ApprovalState.CANCELLED, requests.findById(waiting.id!!).get().state)
+            requests.deleteById(waiting.id!!)
+            submit(owner, "$members/$id", disable + ("enabled" to "true"), 409)
+            assertEquals(403, status(member, "/admin/experiments/new"))
+            login(member, "analyst")
+            assertEquals(302, status(member, "/admin/experiments"))
+            assertTrue(get(owner, page).contains("접근 중지"))
+            submit(reviewer, members, add + mapOf("username" to "judge", "teamId" to review))
+            login(member, "judge")
+            assertEquals(200, status(member, "/admin/approvals"))
+            assertEquals(403, status(member, "/admin/experiments/new"))
+            assertEquals(403, status(member, page))
+        } } }
     }
 
     @Test fun `production separates authors reviewers and stale decisions across the experiment lifecycle`() {
@@ -155,6 +221,15 @@ class ProductionApprovalIntegrationTest {
                 assertTrue(summary.contains("주 지표 악화") && summary.contains("차이 -50.00%p"))
                 assertTrue(summary.contains("결제 단계 접근성 복구"))
                 assertNull(features.definition("checkout.price").liveExperimentId)
+                // A backfill confirmed after the author submitted must stop the reviewer too.
+                val csv = OrderLedgerCsv.HEADER + "\n" +
+                    "2c92b402-87ee-49e3-a571-1baa46bd5a1f,27fd5ecd-6324-42e4-aabe-81533ac0c04b,2025-01-01T00:00:00Z,500,USD,,"
+                val batch = ledger.preview(id, csv.toByteArray(), "writer")
+                ledger.request(id, batch, "writer")
+                submit(reviewer, decide(), approve, 400)
+                assertEquals(ApprovalAction.ADOPT, pending().action)
+                assertNull(features.definition("checkout.price").liveExperimentId)
+                jdbc.update("UPDATE ledger_entries SET state = 'EXPIRED', retry_at = NULL WHERE batch_id = ?", batch)
                 impressions.save(ImpressionLogEntity(experimentKey = exp.key, userId = "late", variant = "B", timestamp = now))
                 submit(reviewer, decide(), approve, 409)
                 assertNull(features.definition("checkout.price").liveExperimentId)
@@ -167,6 +242,8 @@ class ProductionApprovalIntegrationTest {
                     Regex("""<textarea[^>]* readonly[^>]*>([\s\S]*?)</textarea>""").find(page)!!.groupValues[1])
                 val transfer = mapOf("key" to "transferred", "blueprint" to json)
                 submit(reviewer, "/admin/environments/import", transfer, 403)
+                assertTrue(json.contains("\"shop\""))
+                submit(writer, "/admin/environments/import", transfer + ("blueprint" to json.replace("\"shop\"", "\"other\"")), 400)
                 submit(writer, "/admin/environments/import", transfer + ("blueprint" to json.replaceFirst("{", """{"status":"ACTIVE",""")), 400)
                 submit(writer, "/admin/environments/import", transfer)
                 val draft = experiments.findByKey("transferred")!!

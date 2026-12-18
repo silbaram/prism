@@ -14,12 +14,13 @@ enum class PrimaryMetric(val label: String, val retentionDay: Int? = null) {
     CONVERSION_RATE("전환율"),
     EVENTS_PER_USER("사용자당 횟수"),
     NET_REVENUE_PER_USER("7일 사용자당 순매출"),
+    CUSTOM("사용자 정의 지표"),
     RETENTION_D1("D1 리텐션", 1),
     RETENTION_D7("D7 리텐션", 7),
     RETENTION_D30("D30 리텐션", 30);
 
     val fixedHours: Int? get() = if (this == NET_REVENUE_PER_USER) 168 else retentionDay?.let { (it + 1) * 24 }
-    val continuous: Boolean get() = this == EVENTS_PER_USER || this == NET_REVENUE_PER_USER
+    val continuous: Boolean get() = this == CUSTOM || this == EVENTS_PER_USER || this == NET_REVENUE_PER_USER
     fun windowStart(first: LocalDateTime): LocalDateTime = retentionDay?.let { first.plusDays(it.toLong()) } ?: first
     fun unit(currency: String?): String = when (this) {
         EVENTS_PER_USER -> "회"
@@ -45,9 +46,13 @@ class AnalysisPlanEntity(
     val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
     @Column(name = "revenue_currency", length = 3) val revenueCurrency: String? = null,
     @Enumerated(EnumType.STRING) @Column(name = "metric_direction", nullable = false, length = 16)
-    val direction: MetricDirection = MetricDirection.INCREASE
+    val direction: MetricDirection = MetricDirection.INCREASE,
+    @Embedded val customMetric: CustomMetric? = null
 ) {
-    val displayUnit: String get() = if (primaryMetric.continuous) primaryMetric.unit(revenueCurrency) + "/명" else "%"
+    val metricLabel get() = customMetric?.name ?: primaryMetric.label
+    val metricDescription get() = customMetric?.let { "${it.name} · ${it.formula} ($displayUnit)" } ?: "$metricLabel ($displayUnit)"
+    val usesOrders get() = primaryMetric == PrimaryMetric.NET_REVENUE_PER_USER || customMetric?.usesOrders == true
+    val displayUnit: String get() = customMetric?.unit(revenueCurrency) ?: if (primaryMetric.continuous) primaryMetric.unit(revenueCurrency) + "/명" else "%"
     val differenceUnit: String get() = if (primaryMetric.continuous) displayUnit else "%p"
 }
 
@@ -67,5 +72,6 @@ class AnalysisObservationEntity(
     @Column(name = "outcome_value") var outcomeValue: Long? = null,
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "finalized_at") var finalizedAt: LocalDateTime? = null,
     @Convert(converter = UtcLogTimestampConverter::class) @Column(name = "finalization_retry_at") var finalizationRetryAt: LocalDateTime? = null,
-    @Column(name = "finalization_attempts", nullable = false) var finalizationAttempts: Int = 0
+    @Column(name = "finalization_attempts", nullable = false) var finalizationAttempts: Int = 0,
+    @Column(name = "outcome_denominator") var outcomeDenominator: Long? = null
 )

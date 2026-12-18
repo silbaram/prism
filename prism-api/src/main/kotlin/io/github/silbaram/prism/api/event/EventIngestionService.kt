@@ -129,14 +129,13 @@ class EventIngestionService(
                 } else {
                     val exposureId = requireNotNull(event.exposureEventId)
                     val exposure = impressions.findByEventId(exposureId) ?: run {
-                        require(!receipts.existsById(exposureId)) { "Referenced event is not an available exposure" }
-                        throw MissingExposure()
+                        if (receipts.existsById(exposureId)) throw AttributionProblem("Referenced event is not an available exposure")
+                        throw AttributionProblem("Referenced exposure or purchase has not arrived", missing = true)
                     }
-                    require(exposure.userId == event.userId && exposure.experimentKey == event.experimentKey &&
-                        exposure.variant == event.variant) { "Exposure identity or variant mismatch" }
-                    require(receipts.findById(requireNotNull(event.exposureEventId)).orElse(null)?.configVersion == event.configVersion) {
-                        "Exposure configuration mismatch"
-                    }
+                    if (exposure.userId != event.userId || exposure.experimentKey != event.experimentKey ||
+                        exposure.variant != event.variant) throw AttributionProblem("Exposure identity or variant mismatch")
+                    if (receipts.findById(exposureId).orElse(null)?.configVersion != event.configVersion)
+                        throw AttributionProblem("Exposure configuration mismatch")
                     val money = Revenue.parse(event)
                     if (money != null) require(time >= exposure.timestamp) { "Revenue precedes the referenced exposure" }
                     if (money?.purchaseEventId != null) {
@@ -151,7 +150,7 @@ class EventIngestionService(
                         val recorded = conversions.saveAndFlush(ConversionLogEntity(experimentKey = event.experimentKey,
                             variant = event.variant, userId = event.userId, eventName = requireNotNull(event.eventName),
                             impressionId = exposure.id!!, timestamp = time, eventId = event.eventId,
-                            amountMinor = money?.amountMinor, currency = money?.currency))
+                            amountMinor = money?.amountMinor, currency = money?.currency, itemCount = money?.itemCount))
                         analysis.conversion(recorded)
                     }
                 }
@@ -159,6 +158,18 @@ class EventIngestionService(
                     event.eventId, "WAREHOUSE", inboxPayload ?: EventPayload.encode(event).decodeToString()))
                 EventResult(event.eventId, EventStatus.ACCEPTED)
             })
+        } catch (problem: AttributionProblem) {
+            // The failed receipt was rolled back. Diagnostics never reserve the event ID or change retry semantics.
+            try {
+                transaction.executeWithoutResult {
+                    entityManager.merge(AttributionFailureEntity(payloadHash, event.eventId, event.experimentKey,
+                        event.variant, problem.missing, LocalDateTime.now(ZoneOffset.UTC)))
+                }
+            } catch (error: RuntimeException) {
+                if (!isStorageFailure(error)) throw error
+                logger.warn("Could not record attribution diagnostic: {}", error.javaClass.simpleName)
+            }
+            EventResult(event.eventId, if (problem.missing) EventStatus.RETRY else EventStatus.REJECTED, problem.message)
         } catch (_: MissingExposure) {
             EventResult(event.eventId, EventStatus.RETRY, "Referenced exposure or purchase has not arrived")
         } catch (e: IllegalArgumentException) {
@@ -245,6 +256,8 @@ class EventIngestionService(
         } else require(event.eventName == null && event.exposureEventId == null) { "Invalid exposure fields" }
     }
 
+    private val logger = org.slf4j.LoggerFactory.getLogger(javaClass)
+    private class AttributionProblem(message: String, val missing: Boolean = false) : IllegalArgumentException(message)
     private class MissingExposure : RuntimeException()
 
     private fun recordPopulation(event: ClientEvent, time: LocalDateTime) {

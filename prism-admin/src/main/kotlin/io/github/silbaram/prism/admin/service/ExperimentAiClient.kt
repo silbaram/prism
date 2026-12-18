@@ -7,6 +7,7 @@ import java.util.concurrent.Semaphore
 @Service
 class ExperimentAiClient(properties: ResultAiProperties) {
     private val configuration = ResultAiProvider.resolve(properties)
+    val minGroupUsers = properties.minGroupUsers
     val status get() = configuration.status
     private val client = lazy { configuration.createClient?.invoke() }
     private val capacity = Semaphore(3)

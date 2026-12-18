@@ -13,6 +13,16 @@ class AdminCredentialValidationTest {
         assertThrows(IllegalArgumentException::class.java) { security.users("admin", "plaintext-password", "", "", AdminDeployment()) }
     }
 
+    @Test fun `credentials must be issued for the selected project and installation`() {
+        val scope = io.github.silbaram.prism.infrastructure.persistence.jpa.config.ProjectScope("shop", "staging", "one")
+        val valid = "\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS"
+        for (binding in listOf("", "news.staging.one", "shop.production.one", "shop.staging.two")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                AdminSecurityConfiguration().bootstrap("operator", valid, "", "", binding, scope, AdminDeployment())
+            }
+        }
+    }
+
     @Test fun `production requires a separate reviewer with a valid hash`() {
         val security = AdminSecurityConfiguration()
         val valid = "\$2b\$04\$LRstVyy4zR4QXm44gykK2ONHlIxElNIiv5nBw.kpCCZzshC5cMXHS"

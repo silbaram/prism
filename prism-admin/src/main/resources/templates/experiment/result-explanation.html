@@ -6,7 +6,7 @@
         <span class="prism-assist-icon" aria-hidden="true">✧</span>
         <div class="prism-assist-intro">
             <h3 id="result-explanation-title">결과 해설</h3>
-            <p th:if="${explanation == null}">현재 집계에서 판단할 수 있는 범위와 다음 확인 항목을 살펴보세요.</p>
+            <p th:if="${explanation == null}">수집 오류와 표본 부족을 먼저 점검합니다. AI를 연결하면 익명 집계로 확인 순서를 제안합니다.</p>
             <div th:if="${explanation != null}" class="prism-explanation-meta" th:switch="${explanation.source.name()}">
                 <span th:case="'AI_ASSISTED'" class="prism-assist-tag prism-assist-tag-ai"
                       th:text="${explanation.provider + ' · AI 보조 해설'}">AI 보조 해설</span>
@@ -23,6 +23,9 @@
     </header>
     <p class="prism-explanation-loading" id="explanation-loading" role="status"></p>
     <div th:if="${explanation != null}" class="prism-explanation-body" data-explanation-ready>
+        <p th:if="${explanation.localSampleOnly}" class="prism-assist-notice">
+            표본이 부족해 외부 AI로 집계를 전송하지 않았습니다. Prism 기본 해설을 표시합니다.
+        </p>
         <p th:if="${explanation.source.name() == 'MODEL_UNAVAILABLE'}" class="prism-assist-notice" data-tone="caution">
             AI 해설을 불러오지 못해 Prism 기본 해설을 표시합니다.
         </p>
@@ -31,41 +34,64 @@
             서버의 AI 제공자와 API 주소를 확인하세요. 현재 결과는 Prism 기본 해설입니다.
         </p>
 
-        <div class="prism-explanation-decision">
-            <p>판단 상태</p>
+        <div class="prism-explanation-decision" th:classappend="${!explanation.ready ? 'is-held' : ''}">
+            <p th:text="${explanation.metricLabel + ' · 판단 상태'}"></p>
             <h4 th:text="${explanation.decision}"></h4>
             <p th:text="${explanation.reason}"></p>
+            <ul th:unless="${explanation.warnings.empty}">
+                <li th:each="warning : ${explanation.warnings}" th:text="${warning}"></li>
+            </ul>
         </div>
 
-        <div th:if="${!explanation.observations.empty}" class="prism-explanation-observations">
-            <h4>주요 변형 지표</h4>
-            <p th:if="${explanation.usesSamplePlan}" class="form-text">기본 노출 기준입니다. 고정 표본 검정에서 관측 완료 인원을 확인할 수 있습니다.</p>
+        <div class="prism-explanation-observations">
+            <h4>판단 근거</h4>
+            <p class="form-text" th:text="${explanation.planned ? '관측과 수집을 마친 유효 사용자 기준입니다. 배정 검사는 전체 노출을 사용합니다.' : '전체 기간에 노출된 고유 사용자 기준입니다.'}"></p>
+            <div class="prism-explanation-evidence">
+                <span th:text="${'최근 ' + explanation.qualityWindowMinutes + '분 수집 진단' + (explanation.monitoringConfigured ? '' : ' · API 모니터링 미설정')}"></span>
+                <span th:if="${explanation.srm.pValue != null}" th:text="${'배정 비율 검사 · p = ' + explanation.srm.pValue + ' · 경고 기준 p &lt; ' + explanation.srm.threshold}"></span>
+                <strong th:if="${explanation.pValue != null}"
+                        th:text="${'전환율 전체 검정 · p = ' + explanation.pValue + ' · 기준 0.05'}"></strong>
+            </div>
             <ul class="prism-explanation-metrics">
                 <li th:each="row : ${explanation.observations}">
-                    <strong class="prism-explanation-variant" th:text="${row.variant}"></strong>
+                    <strong class="prism-explanation-variant" th:text="${row.variant + (row.variant == explanation.control ? ' · 대조군' : '')}"></strong>
                     <dl>
-                        <div class="prism-explanation-rate" th:if="${row.cvr != null}">
-                            <dt>전환율</dt><dd th:text="${#numbers.formatDecimal(row.cvr, 1, 2) + '%'}"></dd>
+                        <div class="prism-explanation-rate">
+                            <dt th:text="${explanation.metricLabel}"></dt>
+                            <dd th:text="${row.value == null ? '미측정' : #numbers.formatDecimal(row.value, 1, explanation.conversion ? 2 : 3) + explanation.unit}"></dd>
                         </div>
-                        <div><dt>노출</dt><dd th:text="${#numbers.formatInteger(row.impressions, 0, 'COMMA') + '명'}"></dd></div>
-                        <div>
-                            <dt>전환</dt><dd th:text="${#numbers.formatInteger(row.conversions, 0, 'COMMA') + '명'}"></dd>
+                        <div><dt th:text="${explanation.planned ? '유효 관측' : '노출'}"></dt><dd th:text="${#numbers.formatInteger(row.users, 1, 'COMMA') + '명'}"></dd></div>
+                        <div th:if="${row.converted != null}">
+                            <dt>전환</dt><dd th:text="${#numbers.formatInteger(row.converted, 1, 'COMMA') + '명'}"></dd>
                         </div>
-                        <div class="prism-explanation-interval" th:if="${row.confidenceInterval != null}">
-                            <dt>95% 신뢰구간</dt><dd th:text="${#numbers.formatDecimal(row.confidenceInterval.lower, 1, 2) + '% – ' + #numbers.formatDecimal(row.confidenceInterval.upper, 1, 2) + '%'}"></dd>
+                        <div th:if="${row.difference != null}">
+                            <dt>대조군 대비 차이</dt><dd th:text="${#numbers.formatDecimal(row.difference, 1, 3) + explanation.differenceUnit}"></dd>
+                        </div>
+                        <div class="prism-explanation-interval" th:if="${row.numerator != null and row.denominator != null}">
+                            <dt>분자 합계 ÷ 분모 합계</dt><dd th:text="${row.numerator + ' ÷ ' + row.denominator}"></dd>
+                        </div>
+                        <div class="prism-explanation-interval" th:if="${row.interval != null}">
+                            <dt th:text="${explanation.conversion ? '전환율 95% 신뢰구간' : '차이의 95% 신뢰구간'}"></dt>
+                            <dd th:text="${#numbers.formatDecimal(row.interval.lower, 1, 3) + ' ~ ' + #numbers.formatDecimal(row.interval.upper, 1, 3) + (explanation.conversion ? '%' : explanation.differenceUnit)}"></dd>
+                            <small th:unless="${explanation.conversion}" th:text="${row.interval.lower le 0 and row.interval.upper ge 0 ? '0 포함' : '0 제외'}"></small>
                         </div>
                     </dl>
                 </li>
             </ul>
         </div>
-        <p th:if="${explanation.observations.empty}" class="form-text">표시할 노출 집계가 없습니다.</p>
-
         <div class="prism-explanation-next">
             <div>
                 <h4>다음 확인 항목</h4>
                 <ul><li th:each="check : ${explanation.checks}" th:text="${check}"></li></ul>
             </div>
-            <a href="#experiment-test">실험 검정 보기 <span aria-hidden="true">↓</span></a>
+            <nav aria-label="결과 해설 근거">
+                <a th:href="@{/admin/experiments/{id}/quality(id=${experiment.id})}">데이터 품질 진단</a>
+                <a th:if="${explanation.ledgerPending > 0}" th:href="@{/admin/experiments/{id}/ledger(id=${experiment.id})}">원장 대조</a>
+                <a th:if="${explanation.hasGuardrails}" th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 확인</a>
+                <a th:if="${explanation.planned}" th:href="@{/admin/experiments/{id}/analysis(id=${experiment.id})}">고급 분석</a>
+                <a th:if="${explanation.conversion}" href="#experiment-test">실험 검정 보기</a>
+                <a th:unless="${explanation.conversion}" href="#metric-results">주 지표 보기</a>
+            </nav>
         </div>
     </div>
 </th:block>

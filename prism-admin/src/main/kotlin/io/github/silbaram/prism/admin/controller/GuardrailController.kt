@@ -18,6 +18,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes
 @RequestMapping("/admin/experiments/{id}/guardrails")
 class GuardrailController(private val lifecycle: ExperimentService, private val guardrails: GuardrailService,
     private val rules: GuardrailRuleRepository, private val alerts: GuardrailAlertRepository,
+    private val qualityAlerts: io.github.silbaram.prism.infrastructure.persistence.jpa.repository.QualityAlertRepository,
     private val launches: LaunchReviewService, private val approvals: ExperimentApprovalService,
     private val deployment: AdminDeployment, private val webhook: GuardrailWebhook) {
 
@@ -37,11 +38,12 @@ class GuardrailController(private val lifecycle: ExperimentService, private val 
         val metrics = selected?.let { guardrails.metrics(experiment, it) }.orEmpty()
         model.addAttribute("experiment", experiment)
         if (experiment.status == ExperimentStatus.ACTIVE) {
+            model.addAttribute("qualityAlert", id in qualityAlerts.openExperimentIds(listOf(id)))
             model.addAttribute("review", launches.inspect(experiment))
             val policy = experiment.automation
             val next = policy?.next(experiment.trafficAllocation)
             if (policy != null && next != null) {
-                val recovery = alerts.lastRecovery(id) ?: policy.stageAt
+                val recovery = maxOf(alerts.lastRecovery(id) ?: policy.stageAt, qualityAlerts.lastRecovery(id) ?: policy.stageAt)
                 model.addAttribute("earliest", maxOf(policy.stageAt, recovery).plusMinutes(policy.minutes.toLong()))
                 model.addAttribute("nextStep", next)
                 model.addAttribute("stageSamples", metrics.filter { it.variant in variants }.associate { it.variant to it.stageExposed })

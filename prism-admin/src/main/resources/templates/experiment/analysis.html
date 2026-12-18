@@ -10,10 +10,16 @@
         <a th:if="${canManageExperiments and experiment.status.name() == 'DRAFT'}" class="btn btn-outline-primary"
            th:href="@{/admin/experiments/{id}/preflight(id=${experiment.id})}">연동과 QA 점검</a>
     </header>
+    <div th:if="${ledgerPending > 0}" class="alert alert-warning" role="status">
+        <strong th:text="${'주문·환불 원장 ' + ledgerPending + '건 반영 대기'}"></strong>
+        반영이 끝나면 분석 결과를 다시 확인하세요. 처리 중에는 운영값 채택을 보류합니다.
+        <a th:if="${canManageExperiments}" class="alert-link" th:href="@{/admin/experiments/{id}/ledger(id=${experiment.id})}">원장 확인</a>
+    </div>
     <section th:if="${report.plan == null}" class="prism-panel prism-editor-section prism-analysis-plan" aria-labelledby="analysis-plan-title">
         <h3 id="analysis-plan-title">분석 계획</h3>
         <p>첫 노출부터 동일한 기간 동안 전환을 관측합니다. 계획을 고정하면 실험 정의도 잠기므로 변형·목표·기간을 먼저 설정하세요.</p>
         <p th:if="${locked}">이미 시작·예약·노출된 실험에는 소급 적용할 수 없습니다. 새 실험에서 계획을 설정하세요.</p>
+        <p th:if="${metricError}" class="alert alert-danger" role="alert" th:text="${metricError}"></p>
         <form th:if="${canManageExperiments and !locked}" th:action="@{/admin/experiments/{id}/analysis/plan(id=${experiment.id})}" method="post" th:object="${analysisForm}">
             <div class="mb-3">
                 <label for="primaryMetric" class="form-label">주 지표</label>
@@ -21,6 +27,7 @@
                     <option value="CONVERSION_RATE">목표 이벤트 전환율 (%)</option>
                     <option value="EVENTS_PER_USER">노출 사용자당 목표 이벤트 횟수 (회/명)</option>
                     <option value="NET_REVENUE_PER_USER" data-hours="168">7일 사용자당 순매출</option>
+                    <option value="CUSTOM">사용자 정의 지표 · 합계와 비율</option>
                     <option value="RETENTION_D1" data-hours="48">D1 리텐션 · 24–48시간</option>
                     <option value="RETENTION_D7" data-hours="192">D7 리텐션 · 168–192시간</option>
                     <option value="RETENTION_D30" data-hours="744">D30 리텐션 · 720–744시간</option>
@@ -28,8 +35,42 @@
                 <div class="bg-body-tertiary rounded p-3 mt-2">
                     <strong>목표 이벤트 · <code th:text="${experiment.goalEventName}"></code></strong>
                     <p class="small mb-0" id="metric-help" aria-live="polite">첫 노출 후 목표 이벤트가 발생한 사용자 비율을 비교합니다.</p>
+                    <fieldset id="metric-builder" class="bg-body border rounded p-3 mt-3" hidden disabled>
+                        <legend class="fs-6 fw-semibold">지표 편집기</legend>
+                        <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                            <span class="small text-secondary">7일 예시로 시작</span>
+                            <button class="btn btn-sm btn-outline-primary" type="button" data-metric="NET_REVENUE">객단가</button>
+                            <button class="btn btn-sm btn-outline-primary" type="button" data-metric="ITEMS">주문당 상품 수</button>
+                        </div>
+                        <div class="row g-3">
+                            <div class="col-md-4">
+                                <label class="form-label" for="metricName">지표 이름</label>
+                                <input class="form-control" th:field="*{metricName}" required maxlength="60" placeholder="예) 객단가">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label" for="numerator">분자 · 합계</label>
+                                <select class="form-select" th:field="*{numerator}" required>
+                                    <option value="NET_REVENUE">순매출</option>
+                                    <option value="ITEMS">유효 주문 상품 수</option>
+                                    <option value="VALID_ORDERS">유효 주문 수</option>
+                                    <option value="EVENTS">목표 이벤트 수</option>
+                                </select>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label" for="denominator">분모 · 비교 기준</label>
+                                <select class="form-select" th:field="*{denominator}" required>
+                                    <option value="VALID_ORDERS">유효 주문 수</option>
+                                    <option value="USERS">노출 사용자 수</option>
+                                    <option value="ACTIVE_USERS">목표 달성 사용자 수</option>
+                                </select>
+                            </div>
+                        </div>
+                        <output id="metric-preview" for="metricName numerator denominator outcomeHours revenueCurrency"
+                                class="d-block text-break fw-semibold text-primary mt-3" aria-live="polite"></output>
+                        <p class="form-text mb-0">변형별 분자 합계를 분모 합계로 나눕니다. 분모가 0이면 미측정입니다. 계획을 저장하면 계산식과 버전이 고정됩니다.</p>
+                    </fieldset>
                     <div id="revenue-options" class="mt-2">
-                        <label for="revenueCurrency" class="form-label">주문 통화 (순매출 전용)</label>
+                        <label for="revenueCurrency" class="form-label">주문 통화 (ISO 4217)</label>
                         <input class="form-control w-auto" th:field="*{revenueCurrency}" maxlength="3"
                                pattern="[A-Za-z]{3}" placeholder="KRW" list="currency-examples">
                         <datalist id="currency-examples"><option value="KRW"></option><option value="USD"></option><option value="JPY"></option><option value="EUR"></option></datalist>

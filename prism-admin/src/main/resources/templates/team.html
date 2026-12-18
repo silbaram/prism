@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#project-teams})}">
+<section id="project-teams">
+    <header class="prism-page-head">
+        <div>
+            <h2>프로젝트와 팀</h2>
+            <p class="text-break"><strong th:text="${projectKey}"></strong> · <span th:text="${deploymentStage.label}"></span> 환경에만 적용됩니다.</p>
+        </div>
+        <span class="badge text-bg-light" th:text="${'팀 ' + access.teams.size() + '개 · 계정 ' + access.members.size() + '개'}"></span>
+    </header>
+    <div class="alert alert-info" th:if="${canApprove}">운영 승인팀을 관리합니다. 승인자는 변경 요청을 검토하고 승인·반려할 수 있습니다. 실험 작성 권한은 없습니다.</div>
+    <div class="alert alert-info" th:unless="${canApprove}">조회자는 결과를 확인하고, 실험 관리자는 설정을 변경하고 운영 승인을 요청할 수 있습니다. 팀 관리는 설치 계정만 할 수 있습니다.</div>
+    <div class="row g-3 mb-3">
+        <div class="col-lg-6">
+            <section class="prism-panel h-100">
+                <header class="prism-panel-head"><h3>팀과 권한</h3></header>
+                <div class="prism-panel-body">
+                    <form method="post" th:action="@{/admin/team/teams}">
+                        <label for="team-name" class="form-label">새 팀 이름</label>
+                        <input id="team-name" name="name" class="form-control mb-2" required maxlength="80" placeholder="예시 · 결제 서비스">
+                        <div class="d-flex gap-2">
+                            <select class="form-select" name="role" aria-label="새 팀 권한">
+                                <option th:each="role : ${access.roles}" th:value="${role}" th:text="${role.label}"></option>
+                            </select>
+                            <button class="btn btn-primary text-nowrap">팀 생성</button>
+                        </div>
+                    </form>
+                    <p class="form-text">팀 권한 변경 시 소속 팀원 전체가 다시 로그인해야 합니다. 실험 관리 권한을 회수하면 해당 팀원이 요청한 대기 중 승인도 취소됩니다.</p>
+                    <form th:each="team : ${access.teams}" method="post" class="border-top py-2"
+                          th:action="@{/admin/team/teams/{id}(id=${team.id})}">
+                        <input type="hidden" name="version" th:value="${team.version}">
+                        <strong class="text-break" th:text="${team.name}"></strong>
+                        <span th:if="${canApprove}" class="badge text-bg-light">운영 승인자</span>
+                        <div th:unless="${canApprove}" class="d-flex gap-2 mt-1">
+                            <select class="form-select" name="role" th:aria-label="${team.name + ' 팀 권한'}">
+                                <option th:each="role : ${access.roles}" th:selected="${role == team.role}" th:value="${role}" th:text="${role.label}"></option>
+                            </select>
+                            <button class="btn btn-outline-primary text-nowrap">권한 저장</button>
+                        </div>
+                    </form>
+                </div>
+            </section>
+        </div>
+        <div class="col-lg-6">
+            <section class="prism-panel h-100">
+                <header class="prism-panel-head"><h3>팀원 추가</h3></header>
+                <div class="prism-panel-body">
+                    <p th:if="${access.teams.empty}">팀을 먼저 생성하세요. 팀원은 소속 팀의 권한을 받습니다.</p>
+                    <form th:unless="${access.teams.empty}" method="post" th:action="@{/admin/team/members}">
+                        <label for="member-name" class="form-label">로그인 계정</label>
+                        <input id="member-name" name="username" class="form-control" required maxlength="100" autocomplete="off">
+                        <p class="form-text">영문과 숫자로 시작하며 점, 밑줄, @, 하이픈도 사용할 수 있습니다. 소문자로 저장됩니다.</p>
+                        <label for="member-pass" class="form-label">비밀번호</label>
+                        <input id="member-pass" name="password" type="password" autocomplete="new-password" class="form-control" required minlength="12" maxlength="72">
+                        <p class="form-text">12자 이상, UTF-8 기준 72바이트 이하로 입력하세요.</p>
+                        <label for="member-team" class="form-label">소속 팀</label>
+                        <select id="member-team" name="teamId" class="form-select mb-3">
+                            <option th:each="team : ${access.teams}" th:value="${team.id}" th:text="${team.name + ' · ' + team.role.label}"></option>
+                        </select>
+                        <button class="btn btn-primary">팀원 추가</button>
+                    </form>
+                </div>
+            </section>
+        </div>
+    </div>
+    <section class="prism-panel mb-3" th:unless="${access.members.empty}">
+        <header class="prism-panel-head"><h3>계정별 접근 관리</h3></header>
+        <div class="prism-panel-body">
+            <p class="form-text">변경한 계정은 다음 요청에서 로그아웃됩니다. 비밀번호를 유지하려면 빈칸으로 두세요.</p>
+            <form class="row g-2 align-items-end border-top py-3" th:each="member : ${access.members}" method="post"
+                  th:action="@{/admin/team/members/{id}(id=${member.id})}">
+                <input type="hidden" name="version" th:value="${member.version}">
+                <strong class="col-lg-2 text-break" th:text="${member.username}"></strong>
+                <label class="col-md-5 col-lg-3">소속 팀
+                    <select class="form-select" name="teamId">
+                        <option th:each="team : ${access.teams}" th:selected="${team.id == member.teamId}" th:value="${team.id}" th:text="${team.name + ' · ' + team.role.label}"></option>
+                    </select>
+                </label>
+                <label class="col-md-3 col-lg-2">접근 상태
+                    <select class="form-select" name="enabled">
+                        <option value="true" th:selected="${member.enabled}">활성</option>
+                        <option value="false" th:selected="${!member.enabled}">중지</option>
+                    </select>
+                </label>
+                <label class="col-md-4 col-lg-3">새 비밀번호
+                    <input class="form-control" name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="72">
+                </label>
+                <div class="col-lg-2"><button class="btn btn-outline-primary">변경 저장</button></div>
+            </form>
+        </div>
+    </section>
+    <section class="prism-panel">
+        <header class="prism-panel-head"><h3>최근 권한 변경</h3><span class="small text-secondary">최근 30건 · UTC</span></header>
+        <div class="prism-panel-body">
+            <p th:if="${access.history.empty}">아직 변경 이력이 없습니다.</p>
+            <article class="text-break py-2 border-bottom" th:each="entry : ${access.history}">
+                <span class="small text-secondary me-2" th:text="${#temporals.format(entry.changedAt,'yyyy-MM-dd HH:mm:ss','UTC')}"></span>
+                <strong th:text="${entry.actor}" class="me-2"></strong>
+                <span th:text="${entry.description}"></span>
+            </article>
+        </div>
+    </section>
+</section>
+</html>

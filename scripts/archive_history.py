@@ -18,16 +18,17 @@ TABLES = {
     "variants": ("id experiment_id name weight settings_json", "experiment_id=@id"),
     "analysis_plans": ("experiment_id control_variant outcome_hours lateness_hours segments_json cuped_enabled "
                        "baseline_cutoff baseline_metric sample_design_json primary_metric metric_direction "
+                       "metric_name metric_numerator metric_denominator metric_version "
                        "revenue_currency created_at", "experiment_id=@id"),
-    "log_impression": ("id experiment_key variant user_id timestamp event_id", "experiment_key=@key"),
-    "log_conversion": ("id experiment_key variant user_id impression_id event_name timestamp event_id amount_minor "
-                       "currency refunded_minor", "experiment_key=@key"),
+    "log_impression": ("id experiment_key variant user_id timestamp event_id received_at", "experiment_key=@key"),
+    "log_conversion": ("id experiment_key variant user_id impression_id event_name timestamp event_id received_at amount_minor "
+                       "currency item_count refunded_minor", "experiment_key=@key"),
     "revenue_refund": ("event_id purchase_id amount_minor occurred_at",
                        "purchase_id IN (SELECT id FROM log_conversion WHERE experiment_key=@key)"),
     "experiment_page_views": ("id impression_id experiment_key variant user_id session_id occurred_at path entry_path "
                               "referrer_host utm_source utm_medium utm_campaign", "experiment_key=@key"),
     "analysis_observations": ("id experiment_id user_id variant exposure_id exposed_at outcome_ends_at matures_at "
-                              "segments_json baseline_value invalid_reason outcome_value finalized_at", "experiment_id=@id"),
+                              "segments_json baseline_value invalid_reason outcome_value outcome_denominator finalized_at", "experiment_id=@id"),
 }
 # Check the same counts and minor currency units independently in MySQL and in the exported database.
 METRICS = {
@@ -35,10 +36,10 @@ METRICS = {
     "analysis_plans": ("experiment_id", "COUNT(*)"),
     "log_impression": ("variant", "COUNT(*), COUNT(DISTINCT user_id)"),
     "log_conversion": ("variant,event_name,currency", "COUNT(*), COUNT(DISTINCT user_id), "
-                       "COALESCE(SUM(amount_minor),0), SUM(refunded_minor)"),
+                       "COALESCE(SUM(amount_minor),0), COALESCE(SUM(item_count),0), SUM(refunded_minor)"),
     "revenue_refund": ("", "COUNT(*), COALESCE(SUM(amount_minor),0)"),
     "experiment_page_views": ("variant", "COUNT(*), COUNT(DISTINCT user_id)"),
-    "analysis_observations": ("variant", "COUNT(*), COUNT(outcome_value), COALESCE(SUM(outcome_value),0)"),
+    "analysis_observations": ("variant", "COUNT(*), COUNT(outcome_value), COALESCE(SUM(outcome_value),0), COALESCE(SUM(outcome_denominator),0)"),
 }
 ACTIVITY = {"log_impression": "timestamp", "log_conversion": "timestamp", "experiment_page_views": "occurred_at",
             "revenue_refund": "occurred_at", "analysis_observations": "finalized_at"}
@@ -81,7 +82,7 @@ def snapshot_sql(experiment, cutoff):
                for table, field in ACTIVITY.items()]
     queries += ["SET @eligible=(@key IS NOT NULL AND NOT (" + " OR ".join(blocked) + "))",
                 "SET @key=IF(@eligible,@key,NULL), @id=IF(@eligible,@id,NULL)",
-                f"SELECT JSON_ARRAY('snapshot',stage,installation_id,'{stamp}',UTC_TIMESTAMP(6)) "
+                f"SELECT JSON_ARRAY('snapshot',stage,installation_id,project_key,'{stamp}',UTC_TIMESTAMP(6)) "
                 "FROM prism_installation WHERE id=1 AND @eligible"]
     for table, (columns, where) in TABLES.items():
         queries.append(f"SELECT JSON_ARRAY('{table}',{','.join(columns.split())}) FROM {table} WHERE {where}")
@@ -130,8 +131,8 @@ def validate(db, expected):
 
 
 def write_snapshot(rows, db):
-    db.execute("CREATE TABLE snapshot(stage,installation_id,cutoff_utc,exported_utc)")
-    inserts = {"snapshot": "INSERT INTO snapshot VALUES(?,?,?,?)"}
+    db.execute("CREATE TABLE snapshot(stage,installation_id,project_key,cutoff_utc,exported_utc)")
+    inserts = {"snapshot": "INSERT INTO snapshot VALUES(?,?,?,?,?)"}
     for table, (names, _) in TABLES.items():
         fields = names.split()
         columns = [fields[0] + (" INTEGER PRIMARY KEY" if fields[0] == "id" and table != "analysis_observations"

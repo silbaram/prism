@@ -14,6 +14,12 @@ interface ExperimentChangeRepository : JpaRepository<ExperimentChangeEntity, Lon
     )
     fun firstEndAt(experimentId: Long): java.time.LocalDateTime?
     @org.springframework.data.jpa.repository.Query(
+        """SELECT MAX(c.changedAt) FROM ExperimentChangeEntity c WHERE c.experimentId = :experimentId
+             AND c.afterSnapshot LIKE '%"status":"ACTIVE"%'
+             AND (c.beforeSnapshot IS NULL OR c.beforeSnapshot NOT LIKE '%"status":"ACTIVE"%')"""
+    )
+    fun lastActivation(experimentId: Long): java.time.LocalDateTime?
+    @org.springframework.data.jpa.repository.Query(
         """SELECT COUNT(c) > 0 FROM ExperimentChangeEntity c
            WHERE c.experimentId = :experimentId AND c.action IN ('START', 'UPDATE', 'SCHEDULE')
              AND c.afterSnapshot LIKE '%"status":"ACTIVE"%'"""

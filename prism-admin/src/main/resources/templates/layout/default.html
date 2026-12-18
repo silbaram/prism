@@ -42,6 +42,9 @@
             </div>
             <div class="prism-nav-group">
                 <p>운영</p>
+                <a th:if="${canManageTeam == true}" th:href="@{/admin/team}"
+                   th:attr="aria-current=${section == 'team' ? 'location' : null}">
+                    <span class="prism-nav-icon" aria-hidden="true">♙</span> 프로젝트와 팀</a>
                 <a th:href="@{/admin/pipeline}" th:attr="aria-current=${section == 'pipeline' ? 'location' : null}">
                     <span class="prism-nav-icon" aria-hidden="true">⌁</span> 수집 상태</a>
                 <a th:href="@{/admin/population}" th:attr="aria-current=${section == 'population' ? 'location' : null}">
@@ -52,6 +55,8 @@
     <div class="prism-workspace">
         <header class="prism-topbar">
             <div class="prism-location" th:switch="${section}">
+                <span class="text-truncate d-inline-block align-bottom me-2" style="max-width:22vw" th:if="${projectKey != null and projectKey != 'default'}" th:text="${projectKey}" th:title="${projectKey}"></span>
+                <span th:case="'team'">프로젝트와 팀</span>
                 <span th:case="'environments'">환경과 실험 이관</span>
                 <span th:case="'approvals'">운영 승인</span>
                 <span th:case="'features'">기능 설정</span>

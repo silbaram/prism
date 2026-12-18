@@ -18,6 +18,7 @@ interface ImpressionLogRepository : JpaRepository<ImpressionLogEntity, Long> {
     @Query("SELECT COUNT(DISTINCT i.userId) FROM ImpressionLogEntity i WHERE i.experimentKey = :experimentKey")
     fun countExposedUsers(experimentKey: String): Long
     fun findByEventId(eventId: String): ImpressionLogEntity?
+    fun findAllByEventIdIn(ids: Collection<String>): List<ImpressionLogEntity>
     @Query("SELECT i.variant, COUNT(DISTINCT i.userId) FROM ImpressionLogEntity i WHERE i.experimentKey = :experimentKey GROUP BY i.variant")
     fun countImpressionsByVariant(experimentKey: String): List<Array<Any>>
 
@@ -43,6 +44,7 @@ interface ConversionLogRepository : JpaRepository<ConversionLogEntity, Long> {
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT c FROM ConversionLogEntity c WHERE c.eventId = :eventId")
     fun lockPurchase(eventId: String): ConversionLogEntity?
+    fun findAllByEventIdIn(ids: Collection<String>): List<ConversionLogEntity>
 
     @Query("SELECT DISTINCT c.eventName FROM ConversionLogEntity c WHERE " + ATTRIBUTED_CONVERSION +
         " AND c.eventName LIKE :pattern ESCAPE '!' ORDER BY c.eventName")

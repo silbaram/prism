@@ -2,7 +2,9 @@ package io.github.silbaram.prism.admin.service
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.SampleCohort
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.AnalysisObservationRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.AnalysisPlanRepository
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentChangeRepository
@@ -41,9 +43,15 @@ class SampleProgressService(
 
     fun get(id: Long, now: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC)): SampleProgress? {
         val serialized = plans.findById(id).orElse(null)?.sampleDesignJson ?: return null
-        val design = mapper.readValue<SampleDesign>(serialized)
         val experiment = experiments.findById(id).orElseThrow()
         val cohorts = observations.sampleCohorts(id).associateBy { it.variant }
+        return fromCohorts(experiment, serialized, cohorts, now)
+    }
+
+    internal fun fromCohorts(experiment: ExperimentEntity, serialized: String, cohorts: Map<String, SampleCohort>,
+                             now: LocalDateTime): SampleProgress {
+        val id = requireNotNull(experiment.id)
+        val design = mapper.readValue<SampleDesign>(serialized)
         val rows = design.targets.map { (variant, target) ->
             val cohort = cohorts[variant]
             SampleProgressRow(variant, cohort?.completed ?: 0, target, cohort?.pending ?: 0)

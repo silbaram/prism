@@ -3,6 +3,7 @@ package io.github.silbaram.prism.admin.service
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.github.silbaram.prism.admin.exception.requireValidInput as checkInput
 import io.github.silbaram.prism.admin.security.AdminDeployment
+import io.github.silbaram.prism.admin.security.ProjectDirectory
 import io.github.silbaram.prism.admin.service.dto.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
 import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.ExperimentApprovalRepository
@@ -18,6 +19,7 @@ import java.time.ZoneOffset
 @Service
 @Transactional
 class ExperimentApprovalService(
+    private val directory: ProjectDirectory,
     private val deployment: AdminDeployment, private val population: PopulationService,
     private val approvals: ExperimentApprovalRepository, private val experiments: ExperimentRepository,
     private val service: ExperimentService, private val reviews: ReleaseReviewService,
@@ -27,7 +29,7 @@ class ExperimentApprovalService(
 
     private fun actor(role: String): String {
         val auth = SecurityContextHolder.getContext().authentication
-        checkInput(deployment.production && auth?.authorities?.any { it.authority == role } == true) {
+        checkInput(deployment.production && directory.current(auth?.principal) && auth?.authorities?.any { it.authority == role } == true) {
             "운영 환경의 요청자와 승인자 권한을 확인하세요."
         }
         return requireNotNull(auth).name
@@ -39,11 +41,14 @@ class ExperimentApprovalService(
         return exp
     }
 
+    // A team member lookup can precede the experiment lock. Read newly confirmed
+    // ledger requests after acquiring that lock, including on MySQL.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun request(id: Long, editVersion: Long, action: ApprovalAction, allocation: Int? = null,
                 variantId: Long? = null, releaseVersion: Long? = null, reason: String? = null,
                 launchVersion: String? = null, automation: GuardrailPlan? = null) {
-        val requester = actor("ROLE_ADMIN")
         population.lock()
+        val requester = actor("ROLE_ADMIN")
         val exp = current(id, editVersion)
         checkInput(!approvals.existsByExperimentIdAndState(id, ApprovalState.PENDING)) {
             "검토 중인 요청이 있습니다. 운영 승인 화면에서 확인하세요."
@@ -94,8 +99,8 @@ class ExperimentApprovalService(
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun resolve(id: Long, outcome: ApprovalState, comment: String?) {
         val cancel = outcome == ApprovalState.CANCELLED
-        val user = actor(if (cancel) "ROLE_ADMIN" else "ROLE_APPROVER")
         population.lock()
+        val user = actor(if (cancel) "ROLE_ADMIN" else "ROLE_APPROVER")
         val request = approvals.findById(id).orElseThrow { IllegalArgumentException("Unknown request") }
         if (request.state != ApprovalState.PENDING) throw OptimisticLockingFailureException("Already resolved")
         checkInput((user == request.requestedBy) == cancel) { "본인 요청은 승인하거나 반려할 수 없습니다." }

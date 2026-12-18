@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @ExtendWith(OutputCaptureExtension::class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = [
-    "prism.pipeline.mode=KAFKA",
+    "prism.pipeline.mode=KAFKA", "prism.environment=staging", "prism.project=shop", "prism.installation-id=one",
     "spring.datasource.url=jdbc:h2:mem:kafka-shutdown;MODE=MySQL;DB_CLOSE_DELAY=-1",
     "spring.datasource.driver-class-name=org.h2.Driver", "spring.datasource.username=sa", "spring.datasource.password=",
     "spring.jpa.hibernate.ddl-auto=create-drop", "spring.sql.init.mode=never"
@@ -64,6 +64,9 @@ class KafkaPipelineShutdownIntegrationTest {
 
     @Test
     fun `shutdown finishes in-flight admission and restart safely replays uncommitted records`(output: CapturedOutput) {
+        for (channel in listOf(properties.topic, properties.warehouseTopic, properties.deadLetterTopic, properties.groupId)) {
+            assertTrue(channel.startsWith("prism.shop.staging.one."))
+        }
         experiments.save(ExperimentEntity(key = "checkout", description = "", status = ExperimentStatus.ACTIVE, goalEventName = "purchase").apply {
             addVariant(VariantEntity(name = "A", weight = 100))
         })

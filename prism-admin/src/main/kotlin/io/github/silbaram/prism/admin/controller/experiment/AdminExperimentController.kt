@@ -13,7 +13,6 @@ import io.github.silbaram.prism.admin.service.ExperimentApprovalService
 import io.github.silbaram.prism.admin.service.FollowUpService
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ApprovalAction
 import io.github.silbaram.prism.admin.service.ReleaseReviewService
-import io.github.silbaram.prism.admin.service.AnalysisPlanService
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import io.github.silbaram.prism.admin.service.AnalyticsService
 import io.github.silbaram.prism.admin.service.ExperimentAiClient
@@ -21,6 +20,7 @@ import io.github.silbaram.prism.admin.service.LaunchReviewService
 import io.github.silbaram.prism.admin.service.ExperimentPreflightService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.ExperimentService
+import io.github.silbaram.prism.admin.service.ResultEvidenceReader
 import io.github.silbaram.prism.admin.service.ResultExplanationService
 import io.github.silbaram.prism.admin.service.SampleProgressService
 import io.github.silbaram.prism.admin.service.dto.ExperimentCreateDto
@@ -48,9 +48,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException
 class AdminExperimentController(
     private val experimentService: ExperimentService,
     private val analyticsService: AnalyticsService,
-    private val plans: AnalysisPlanService,
     private val analysis: AdvancedAnalysisService,
     private val sampleProgress: SampleProgressService,
+    private val resultEvidence: ResultEvidenceReader,
     private val resultExplanation: ResultExplanationService,
     private val ai: ExperimentAiClient,
     private val features: FeatureDefinitionService,
@@ -338,12 +338,7 @@ class AdminExperimentController(
 
     @PostMapping("/{id}/explanation")
     fun explainResults(@PathVariable id: Long, request: HttpServletRequest, redirect: RedirectAttributes): String {
-        val experiment = experimentService.getExperimentById(id)
-        if (plans.primaryMetric(id) != PrimaryMetric.CONVERSION_RATE)
-            return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#metric-results"
-        val stats = analyticsService.getExperimentStats(experiment.key)
-        redirect.addFlashAttribute("explanation", resultExplanation.explain(stats, sampleProgress.get(id),
-            experiment.guardrailEventNames.isNotEmpty()))
+        redirect.addFlashAttribute("explanation", resultExplanation.explain(resultEvidence.read(id)))
         return "redirect:${listContext(request).keepList("/admin/experiments/$id")}#experiment-explanation"
     }
 
@@ -394,18 +389,23 @@ class AdminExperimentController(
             return "experiment/detail"
         }
 
-        val stats = analyticsService.getExperimentStats(experiment.key)
+        val results = resultEvidence.detail(experiment)
+        val stats = results.raw
         model.addAttribute("stats", stats)
         if (experiment.status != ExperimentStatus.ENDED) {
             model.addAttribute("hasExposure", stats.stats.any { it.impressions > 0 })
             model.addAttribute("hasConversion", stats.stats.any { it.conversions > 0 })
+            model.addAttribute("qualityAlert", experiment.guardrailEventNames.isNotEmpty() && overview.hasQualityAlert(id))
             model.addAttribute("openAlert", experiment.guardrailEventNames.isNotEmpty() && overview.hasOpenAlert(id))
         }
-        val basis = plans.comparisonBasis(experiment)
+        val basis = results.basis
         model.addAttribute("comparisonBasis", basis)
         if (basis.primaryMetric != PrimaryMetric.CONVERSION_RATE)
             model.addAttribute("metricReport", analysis.report(id))
-        else model.addAttribute("sampleProgress", sampleProgress.get(id))
+        else {
+            model.addAttribute("sampleProgress", results.progress)
+            model.addAttribute("conversionTest", results.primary.comparison)
+        }
         if (experiment.status == ExperimentStatus.ENDED) {
             experiment.featureKey?.let {
                 model.addAttribute("releaseFeature", features.definition(it))

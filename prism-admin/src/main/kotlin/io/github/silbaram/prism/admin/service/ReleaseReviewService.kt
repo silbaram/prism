@@ -1,6 +1,7 @@
 package io.github.silbaram.prism.admin.service
 
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.CustomMetric
 import io.github.silbaram.prism.admin.exception.requireValidInput
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentEntity
 import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.ExperimentStatus
@@ -26,10 +27,11 @@ data class ReleaseReview(
     val metric: PrimaryMetric, val control: String, val planned: Boolean, val rows: List<ReleaseArm>,
     val srm: SrmStatus, val pending: Long, val issues: List<String>, val guardrails: List<ReleaseGuardrail>,
     val comparison: GroupComparison?, val manualOnly: Boolean, val revenueCurrency: String? = null,
-    val direction: MetricDirection = MetricDirection.INCREASE
+    val direction: MetricDirection = MetricDirection.INCREASE, val customMetric: CustomMetric? = null
 ) {
     val displayDecimals get() = if (metric.continuous) 3 else 2
-    val valueUnit get() = metric.unit(revenueCurrency)
+    val metricLabel get() = customMetric?.name ?: metric.label
+    val valueUnit get() = customMetric?.unit(revenueCurrency) ?: metric.unit(revenueCurrency)
     val differenceUnit get() = if (metric.continuous) valueUnit else "%p"
     val eligible get() = if (issues.isEmpty()) rows.filter { it.blocked.isEmpty() }.map { it.variant } else emptyList()
 
@@ -42,7 +44,7 @@ data class ReleaseReview(
         val reference = rows.single { it.variant == control }
         fun format(value: Double?) = String.format(java.util.Locale.ROOT, "%.${displayDecimals}f", requireNotNull(value))
         val warning = if (variant in deteriorated) "주 지표 악화 · " else ""
-        return "$warning${metric.label} ${direction.label} 목표 · 대조군 $control ${format(reference.value)}$valueUnit " +
+        return "$warning$metricLabel ${direction.label} 목표 · 대조군 $control ${format(reference.value)}$valueUnit " +
             "(${reference.users}명) → $variant ${format(chosen.value)}$valueUnit (${chosen.users}명) · " +
             "차이 ${format(chosen.difference)}$differenceUnit"
     }
@@ -63,35 +65,46 @@ data class ReleaseReview(
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class ReleaseReviewService(
     private val analytics: AnalyticsService,
+    private val ledger: LedgerEntryRepository,
     private val plans: AnalysisPlanRepository,
     private val observations: AnalysisObservationRepository,
     private val progress: SampleProgressService,
     private val changes: ExperimentChangeRepository,
-    private val rules: GuardrailRuleRepository,
-    private val conversions: ConversionLogRepository
+    private val guardrails: GuardrailAssessmentService
 ) {
     /** The same checks run again under the release transaction's experiment lock, including closed alerts. */
-    fun review(experiment: ExperimentEntity): ReleaseReview =
-        review(experiment, analytics.getExperimentStats(experiment.key))
+    fun review(experiment: ExperimentEntity): ReleaseReview {
+        // Check first so a worker finishing during a READ_COMMITTED approval cannot clear
+        // the gate after the statistics have already been read.
+        val pending = ledger.countPending(requireNotNull(experiment.id))
+        return review(experiment, analytics.getExperimentStats(experiment.key), pending)
+    }
 
-    fun review(experiment: ExperimentEntity, stats: ExperimentStats): ReleaseReview {
+    fun review(experiment: ExperimentEntity, stats: ExperimentStats): ReleaseReview =
+        review(experiment, stats, ledger.countPending(requireNotNull(experiment.id)))
+
+    private fun review(experiment: ExperimentEntity, stats: ExperimentStats, ledgerPending: Long): ReleaseReview {
         val id = requireNotNull(experiment.id)
         val plan = plans.findById(id).orElse(null)
         val variants = experiment.variants.filter { it.weight > 0 }.map { it.name }
-        val control = plan?.controlVariant ?: variants.firstOrNull().orEmpty()
-        val metric = plan?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
+        val basis = experiment.comparisonBasis(plan)
+        val control = basis.control.orEmpty()
+        val metric = basis.primaryMetric
         val continuous = metric.continuous
         val cohorts = if (plan == null) emptyMap() else observations.sampleCohorts(id).associateBy { it.variant }
-        val means = if (continuous) observations.metricOutcomes(id).associate {
+        val means = if (continuous) observations.outcomes(requireNotNull(plan)).associate {
             it.variant to it.displayValues(requireNotNull(plan))
         } else emptyMap()
         val pending = cohorts.values.sumOf { it.pending }
         val end = changes.firstEndAt(id)?.let { minOf(it, experiment.endsAt ?: it) }
         val issues = mutableListOf<String>()
+        if (ledgerPending > 0) issues.add("주문·환불 원장 ${ledgerPending}건의 반영이 끝난 뒤 운영값을 채택하세요.")
         if (experiment.status != ExperimentStatus.ENDED || end == null) issues.add("실험 종료 시각을 확인하세요.")
         if (!changes.wasActive(id)) issues.add("한 번도 시작하지 않은 실험입니다.")
         if (stats.stats.none { it.impressions > 0 }) issues.add("기록된 노출이 없습니다.")
         if (stats.srm.status != SrmStatus.PASS) issues.add(stats.srm.message)
+        if (plan?.customMetric != null && variants.any { means[it]?.mean == null })
+            issues.add("분모가 0이거나 관측이 없는 변형이 있습니다.")
         if (plan != null) {
             if (pending > 0) issues.add("관측 및 수집 대기 중인 사용자가 있습니다.")
             if (cohorts.values.any { it.invalid > 0 || end != null && it.lastExposure >= end })
@@ -118,9 +131,8 @@ class ReleaseReviewService(
         if (comparison != null && comparison.status != ComparisonStatus.AVAILABLE && !manualOnly && issues.isEmpty())
             issues.add(comparison.message)
 
-        val monitored = rules.findByExperimentIdOrderByEventName(id).filter { it.enabled }
-        val events = monitored.map { it.eventName }
-        val guards = GuardrailCounts(if (events.isEmpty()) emptyList() else conversions.guardrailUsers(experiment.key, events))
+        val assessment = guardrails.assess(experiment)
+        val blockedByVariant = assessment.findings.groupBy({ it.variant }, { it.message })
         val baseline = if (continuous) means[control]?.mean else rates.find { it.variant == control }?.cvr
         if (baseline == null) issues.add("비교 기준의 측정값이 없습니다.")
         val rows = rates.map { rate ->
@@ -133,23 +145,13 @@ class ReleaseReviewService(
                     val reference = means[control]
                     val arm = means[name]
                     if (reference == null || arm == null || countDifferenceInterval(reference, arm, variants.size - 1) == null)
-                        add("${metric.label} 차이의 신뢰구간을 계산할 수 없습니다.")
+                        add("${plan?.metricLabel ?: metric.label} 차이의 신뢰구간을 계산할 수 없습니다.")
                 }
-                for (rule in monitored) {
-                    if (rule.controlVariant == name) continue
-                    if (guards.exposed(name) < rule.minimumUsers || guards.exposed(rule.controlVariant) < rule.minimumUsers)
-                        add("${rule.eventName} 최소 표본 미달")
-                    else if (rule.breached(guards, name)) add("${rule.eventName} 악화 기준 도달")
-                }
+                addAll(blockedByVariant[name].orEmpty())
             }
             ReleaseArm(name, rate.impressions, value, difference, lift, blocked)
         }
-        val guardrails = monitored.map { rule ->
-            ReleaseGuardrail(rule.eventName, rule.controlVariant, rule.minimumUsers, rule.thresholdPoints, variants.map { name ->
-                GuardrailObservation(name, guards.users(rule.eventName, name), guards.exposed(name))
-            })
-        }
-        return ReleaseReview(metric, control, plan != null, rows, stats.srm.status, pending, issues, guardrails, comparison, manualOnly,
-            plan?.revenueCurrency, plan?.direction ?: MetricDirection.INCREASE)
+        return ReleaseReview(metric, control, plan != null, rows, stats.srm.status, pending, issues, assessment.metrics, comparison, manualOnly,
+            plan?.revenueCurrency, plan?.direction ?: MetricDirection.INCREASE, plan?.customMetric)
     }
 }

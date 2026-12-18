@@ -97,16 +97,22 @@ class HistoryTests(unittest.TestCase):
 
     def test_archive_refuses_partial_files_wrong_user_wrong_refund_or_wrong_totals(self):
         rows = [
-            ["snapshot", "staging", "test", "cutoff", "now"],
+            ["snapshot", "staging", "test", "shop", "cutoff", "now"],
             ["experiments", 1, "test", "paid", "ENDED", "then", None],
-            ["log_impression", 9, "test", "A", "a\t😀", "then", "shown"],
-            ["log_conversion", 11, "test", "A", "a\t😀", 9, "paid", "then", "paid", 120, "USD", 20],
+            ["log_impression", 9, "test", "A", "a\t😀", "then", "shown", "now"],
+            ["log_conversion", 11, "test", "A", "a\t😀", 9, "paid", "then", "paid", "now", 120, "USD", 3, 20],
             ["revenue_refund", "refund", 11, 20, "then"],
             ["metric", "log_impression", "A", 1, 1],
-            ["metric", "log_conversion", "A", "paid", "USD", 1, 1, 120, 20],
+            ["metric", "log_conversion", "A", "paid", "USD", 1, 1, 120, 3, 20],
             ["metric", "revenue_refund", 1, 20],
             ["variants", 1, 1, "A", 100, None],
             ["metric", "variants", "A", 100, 1],
+            ["analysis_plans", 1, "A", 168, 24, "{}", 0, None, None, None, "CUSTOM", "INCREASE",
+             "주문당 상품 수", "ITEMS", "VALID_ORDERS", 1, "USD", "then"],
+            ["metric", "analysis_plans", 1, 1],
+            ["analysis_observations", "sample", 1, "a\t😀", "A", 9, "then", "then", "then", "{}",
+             None, None, 3, 1, "then"],
+            ["metric", "analysis_observations", "A", 1, 1, 3, 1],
             ["complete"]
         ]
         def write(items):
@@ -116,7 +122,8 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             write(rows[:-1])
         for index, col, value in ((3, 4, "other"), (4, 3, 10), (5, 3, 3), (1, 4, "ACTIVE"),
-                                  (3, 2, "other-experiment"), (8, 2, 99), (8, 4, 50), (4, 2, 999)):
+                                  (3, 2, "other-experiment"), (8, 2, 99), (8, 4, 50), (4, 2, 999),
+                                  (3, -2, 1), (12, -2, 0)):
             broken = [row.copy() for row in rows]
             broken[index][col] = value
             with self.assertRaises(ValueError):
@@ -151,15 +158,15 @@ class HistoryTests(unittest.TestCase):
         amount = 999_999_999_999_999
         orders = 10_000
         def records(total):
-            yield ["snapshot", "staging", "test", "cutoff", "now"]
+            yield ["snapshot", "staging", "test", "shop", "cutoff", "now"]
             yield ["experiments", 1, "test", "paid", "ENDED", "then", None]
             yield ["variants", 1, 1, "A", 100, None]
             yield ["metric", "variants", "A", 100, 1]
-            yield ["log_impression", 1, "test", "A", "user", "then", "shown"]
+            yield ["log_impression", 1, "test", "A", "user", "then", "shown", "now"]
             yield ["metric", "log_impression", "A", 1, 1]
             for i in range(orders):
-                yield ["log_conversion", i, "test", "A", "user", 1, "paid", "then", str(i), amount, "KRW", 0]
-            yield ["metric", "log_conversion", "A", "paid", "KRW", orders, 1, total, 0]
+                yield ["log_conversion", i, "test", "A", "user", 1, "paid", "then", str(i), "now", amount, "KRW", None, 0]
+            yield ["metric", "log_conversion", "A", "paid", "KRW", orders, 1, total, 0, 0]
             yield ["metric", "revenue_refund", 0, 0]
             yield ["complete"]
 

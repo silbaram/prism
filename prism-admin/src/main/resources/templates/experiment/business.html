@@ -7,7 +7,9 @@
         <span class="prism-result-count" th:text="${'대조군 ' + report.control}"></span>
     </header>
     <section class="prism-panel mb-4">
-        <header class="prism-panel-head"><h3>첫 7일 매출</h3></header>
+        <header class="prism-panel-head"><h3>첫 7일 매출</h3>
+            <a th:if="${canManageExperiments}" th:href="@{/admin/experiments/{id}/ledger(id=${experiment.id})}">주문·환불 원장 대조</a>
+        </header>
         <div class="prism-panel-body">
             <p th:if="${report.revenue.empty}" class="alert alert-info">금액을 포함한 구매가 없습니다. 구매 전환에 금액과 통화 코드를 함께 보내세요.</p>
             <p th:if="${report.caution != null}" class="alert alert-warning" th:text="${report.caution}"></p>

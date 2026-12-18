@@ -10,6 +10,7 @@ import java.util.Optional
 
 @Service
 class ResultExplanationModel(private val ai: ExperimentAiClient) {
+    val minGroupUsers get() = ai.minGroupUsers
     val status get() = ai.status
     private val mapper = jacksonObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -54,6 +55,9 @@ class ResultExplanationModel(private val ai: ExperimentAiClient) {
             Organize an A/B test explanation using only the supplied aggregate data.
             Return exactly the JSON keys groups and checks. groups must contain up to two distinct supplied group IDs in the order most helpful to inspect, or an empty array if there are no groups.
             checks must contain one or two distinct allowedChecks values, in order of usefulness for the supplied data quality and comparison status.
+            Prioritize requiredChecks, especially collection problems and unmet sample targets. Never declare a winner.
+            For planned metrics, users counts completed observations. Intervals describe conversion rates for CONVERSION_RATE and differences from control for other metrics.
+            Monetary values and their intervals are withheld. Do not infer them.
             Return only those identifiers. The application renders the observations, statistical status, and check descriptions.
         """.trimIndent()
     }

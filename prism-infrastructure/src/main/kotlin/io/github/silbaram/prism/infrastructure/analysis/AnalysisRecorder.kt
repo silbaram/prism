@@ -71,7 +71,7 @@ class AnalysisRecorder(private val plans: AnalysisPlanRepository, private val ob
             if (conversion.timestamp < metric.windowStart(observation.exposedAt) ||
                 conversion.timestamp >= observation.outcomeEndsAt) return
             if (refundTime != null) {
-                if (metric == PrimaryMetric.NET_REVENUE_PER_USER && refundTime < observation.maturesAt)
+                if (plan.usesOrders && refundTime < observation.maturesAt)
                     observation.invalidReason = "LATE_REFUND_AFTER_FINALIZATION"
             } else if (observation.outcomeValue == 0L || metric.continuous) {
                 observation.invalidReason = "LATE_CONVERSION_AFTER_FINALIZATION"

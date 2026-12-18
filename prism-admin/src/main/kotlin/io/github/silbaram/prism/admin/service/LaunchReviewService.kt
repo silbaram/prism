@@ -78,7 +78,8 @@ class LaunchReviewService(
         }
         val metric = plan?.primaryMetric ?: PrimaryMetric.CONVERSION_RATE
         val direction = plan?.direction ?: MetricDirection.INCREASE
-        return LaunchReview(id, experiment.editVersion, feature?.releaseVersion, "${metric.label} ${direction.label} 목표",
+        val label = if (plan?.customMetric != null) plan.metricDescription else metric.label
+        return LaunchReview(id, experiment.editVersion, feature?.releaseVersion, "$label ${direction.label} 목표",
             control ?: "미지정", plan?.let { "관측 ${it.outcomeHours}시간 · 수집 대기 ${it.latenessHours}시간" }
                 ?: "분석 계획 미설정 · 전체 기간", baseline, differences.orEmpty(), monitoring,
             events.isNotEmpty() && webhook.configured, scheduling)

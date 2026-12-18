@@ -92,6 +92,9 @@ class AdminMetricsIntegrationTest {
     @Autowired lateinit var guardrails: GuardrailService
     @Autowired lateinit var guardrailRules: GuardrailRuleRepository
     @Autowired lateinit var guardrailAlerts: GuardrailAlertRepository
+    @Autowired lateinit var qualityAlerts: QualityAlertRepository
+    @Autowired lateinit var quality: io.github.silbaram.prism.admin.service.DataQualityService
+    @Autowired lateinit var inbox: PipelineInboxRepository
     @Autowired lateinit var features: FeatureDefinitionService
     private val http = HttpClient.newBuilder().cookieHandler(java.net.CookieManager(null, java.net.CookiePolicy.ACCEPT_ALL)).build()
     private fun uri(path: String) = URI.create("http://localhost:${environment.getProperty("local.server.port")}$path")
@@ -276,6 +279,10 @@ class AdminMetricsIntegrationTest {
             val detail = read("/admin/experiments/$id").body()
             assertFalse(detail.contains("QA 배정"))
             assertFalse(detail.contains("qa-admin-only"))
+            assertFalse(detail.contains("주문·환불 원장 대조"))
+            assertEquals(403, read("/admin/experiments/$id/ledger").statusCode())
+            assertEquals(403, postRaw(viewer, "/admin/experiments/$id/ledger/1/apply",
+                mapOf("confirmed" to "true", "_csrf" to csrf(detail))).statusCode())
             assertEquals(403, read(target).statusCode())
             assertEquals(403, read("$target/${assignment.id}/edit").statusCode())
             assertEquals(403, postRaw(viewer, "$target/${assignment.id}/remove",
@@ -2022,20 +2029,29 @@ class AdminMetricsIntegrationTest {
         fun ageStage(minutes: Long) = org.springframework.jdbc.core.JdbcTemplate(dataSource).update(
             "update experiments set guardrail_stage_at=? where id=?", now.minusMinutes(minutes), id)
         ageStage(30)
-        show("A", 1, 20)
-        show("A", 1, 20)
-        val old = show("B", 1, 20)
-        show("B", 2, 20)
+        show("A", 1, 12)
+        show("A", 1, 12)
+        val old = show("B", 1, 12)
+        show("B", 2, 12)
+        // Simulate on-time arrivals from an earlier stage, not a delayed batch arriving now.
+        fun onTime() = org.springframework.jdbc.core.JdbcTemplate(dataSource).update(
+            "update log_impression set received_at=timestamp where experiment_key=?", key)
+        onTime()
         guardrails.check(id)
         assertEquals(10, service.getExperimentById(id).trafficAllocation)
-        show("A", 2, 20)
+        show("A", 2, 12)
+        onTime()
+        guardrails.check(id)
+        assertEquals(10, service.getExperimentById(id).trafficAllocation, "SRM still lacks five expected users per arm")
+        for (v in listOf("A", "B")) for (user in 3..5) show(v, user, 12)
+        onTime()
         concurrentChecks(id)
         assertEquals(25, service.getExperimentById(id).trafficAllocation)
         assertEquals(1, service.getChangeHistory(id).count { it.action == "AUTO_INCREASE" })
         ageStage(10)
         guardrails.check(id)
         assertEquals(25, service.getExperimentById(id).trafficAllocation)
-        for (v in listOf("A", "B")) for (user in 3..4) show(v, user, 2)
+        for (v in listOf("A", "B")) for (user in 6..10) show(v, user, 2)
         conversions.save(ConversionLogEntity(experimentKey = key, variant = old.variant, userId = old.userId,
             impressionId = old.id!!, eventName = "failed"))
         ageStage(3)
@@ -2048,6 +2064,114 @@ class AdminMetricsIntegrationTest {
         assertTrue(get(path).contains("추가 확대 없이"))
         service.endExperiment(id, service.getExperimentById(id).editVersion)
         assertNull(service.getExperimentById(id).automation)
+    }
+
+    @Test
+    fun `quality outage prevents expansion with adequate samples and requires fresh healthy interval`() {
+        val key = "collection-incident"
+        val id = automatedExperiment(key)
+        assertEquals(302, post("/admin/experiments/$id/guardrails/automation", automationForm(id)).statusCode())
+        val jdbc = org.springframework.jdbc.core.JdbcTemplate(dataSource)
+        val now = LocalDateTime.now(ZoneOffset.UTC)
+        jdbc.update("UPDATE experiments SET guardrail_stage_at=? WHERE id=?", now.minusMinutes(10), id)
+        for (v in listOf("A", "B")) repeat(5) { n ->
+            impressions.save(ImpressionLogEntity(experimentKey = key, variant = v, userId = "$v-$n"))
+        }
+        val stuck = PipelineInboxEntity("stuck", "pending", "{}", createdAt = now.minusMinutes(6))
+        inbox.saveAndFlush(stuck)
+        try {
+            concurrentChecks(id)
+            assertEquals(10, service.getExperimentById(id).trafficAllocation)
+            val alert = qualityAlerts.findByExperimentIdAndClosedAtIsNull(id).single()
+            assertTrue(alert.summary.contains("대기열"))
+            assertEquals("oncall", alert.recipient)
+            assertTrue(guardrailAlerts.findAll().isEmpty())
+            assertTrue(get("/admin/experiments/$id/quality").contains("대기열"))
+            assertTrue(get("/admin/experiments/$id").contains("데이터 품질 경보"))
+            val requests = mutableListOf<Pair<String, String>>()
+            val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/notify") { exchange ->
+                exchange.use {
+                    requests.add(it.requestHeaders.getFirst("Idempotency-Key") to it.requestBody.bufferedReader().readText())
+                    it.sendResponseHeaders(if (requests.size == 1) 503 else 204, -1)
+                }
+            }
+            server.start()
+            try {
+                val webhook = GuardrailWebhook("http://127.0.0.1:${server.address.port}/notify", "")
+                val sender = io.github.silbaram.prism.admin.service.QualityNotifications(qualityAlerts, webhook, transactions, jdbc, true)
+                repeat(2) { sender.deliverDue(now.plusSeconds(10)) }
+                repeat(2) { sender.deliverDue(now.plusMinutes(2)) }
+                assertEquals(2, requests.size)
+                assertEquals(requests.first(), requests.last())
+                assertEquals("prism-quality-default.development.default-${alert.id}", requests.first().first)
+                assertTrue("quality.blocked" in requests.first().second)
+            } finally { server.stop(0) }
+        } finally { inbox.deleteById(stuck.id) }
+        concurrentChecks(id)
+        assertTrue(qualityAlerts.findByExperimentIdAndClosedAtIsNull(id).isEmpty())
+        assertEquals(10, service.getExperimentById(id).trafficAllocation)
+        jdbc.update("UPDATE quality_alerts SET closed_at=? WHERE experiment_id=?", now.minusMinutes(6), id)
+        concurrentChecks(id)
+        assertEquals(25, service.getExperimentById(id).trafficAllocation)
+        assertEquals(1, service.getChangeHistory(id).count { it.action == "AUTO_INCREASE" })
+    }
+
+    @Test
+    fun `quality holds a skewed rollout stage despite a balanced cumulative split`() {
+        val key = "quality-skewed-stage"
+        val id = automatedExperiment(key)
+        assertEquals(302, post("/admin/experiments/$id/guardrails/automation", automationForm(id)).statusCode())
+        val now = LocalDateTime.now(ZoneOffset.UTC)
+        org.springframework.jdbc.core.JdbcTemplate(dataSource).update(
+            "UPDATE experiments SET guardrail_stage_at=? WHERE id=?", java.sql.Timestamp.from(
+                now.minusMinutes(2).toInstant(ZoneOffset.UTC)), id)
+        for (variant in listOf("A", "B")) repeat(40) {
+            val earlier = variant == "B" && it >= 5
+            impressions.save(ImpressionLogEntity(experimentKey = key, userId = "$variant-$it", variant = variant,
+                timestamp = if (earlier) now.minusMinutes(3) else now))
+        }
+        val result = quality.inspect(service.getExperimentWithVariants(id), now.plusSeconds(1), guardrails.pipelineObservation())
+        assertEquals(80L, result.users)
+        assertEquals(45L, result.stageUsers)
+        assertEquals("MISMATCH", result.stageSrm?.status?.name)
+        assertTrue(result.issues.single().startsWith("현재 단계"))
+        assertFalse(result.canExpand)
+    }
+
+    @Test
+    fun `quality distinguishes silent arms delayed records repeated views SRM and attribution conflicts`() {
+        val key = "quality-by-arm"
+        val id = automatedExperiment(key)
+        val now = LocalDateTime.now(ZoneOffset.UTC)
+        val jdbc = org.springframework.jdbc.core.JdbcTemplate(dataSource)
+        jdbc.update("UPDATE experiment_changes SET changed_at=? WHERE experiment_id=?", java.sql.Timestamp.from(
+            now.minusMinutes(30).toInstant(ZoneOffset.UTC)), id)
+        fun show(v: String, user: String, ago: Long = 0) = impressions.save(ImpressionLogEntity(
+            experimentKey = key, userId = user, variant = v, timestamp = now.minusMinutes(ago)))
+        repeat(40) { show("A", "u-$it") }
+        repeat(3) { show("A", "u-0") }
+        show("B", "other", 20)
+        fun report() = quality.inspect(service.getExperimentWithVariants(id), now.plusSeconds(10), guardrails.pipelineObservation())
+        val missing = report()
+        assertEquals(40L, missing.rows.first().users)
+        assertEquals("MISMATCH", missing.srm.status.name)
+        assertTrue(missing.rows.last().silent)
+        assertEquals(1L, missing.rows.last().lateExposures)
+        assertFalse(missing.canExpand)
+        val shared = show("B", "u-0")
+        conversions.save(ConversionLogEntity(experimentKey = key, variant = "A", userId = "mismatch",
+            impressionId = shared.id!!, eventName = "paid", timestamp = now.minusMinutes(7)))
+        val mixed = report()
+        assertTrue(mixed.rows.all { it.crossed == 1L })
+        assertEquals(1L, mixed.rows.first().lateConversions)
+        assertEquals(1L, mixed.rows.first().conflicts)
+        assertFalse(mixed.rows.last().silent)
+        assertEquals("INVALID_DATA", mixed.srm.status.name)
+        guardrails.check(id)
+        assertTrue(get("/admin/experiments/$id/quality").contains("복수 변형 노출"))
+        service.pauseExperiment(id)
+        assertTrue(qualityAlerts.findByExperimentIdAndClosedAtIsNull(id).isEmpty())
     }
 
     @Test
@@ -2298,7 +2422,7 @@ class AdminMetricsIntegrationTest {
             sender.deliverDue(failed.nextAttemptAt.plusMinutes(2))
             assertEquals(2, requests.size)
             assertEquals(requests[0], requests[1])
-            assertEquals("prism-guardrail-${alert.id}", requests[0].first)
+            assertEquals("prism-guardrail-default.development.default-${alert.id}", requests[0].first)
             val payload = ObjectMapper().readTree(requests[0].second)
             assertEquals("checkout-oncall", payload.path("recipient").asText())
             assertEquals("error", payload.path("eventName").asText())
@@ -2721,6 +2845,34 @@ class AdminMetricsIntegrationTest {
         assertEquals("1/1개 변형", completed.find(complete)?.groupValues?.get(1))
         assertTrue(complete.contains("data-qa-stage=\"COMPLETE\">노출·전환 확인"))
         assertTrue(complete.contains("운영 수집 이력 없음 · QA 전환 확인됨"))
+    }
+
+    @Test
+    fun `result explanation rechecks guardrail harm after termination and uses the first active control`() {
+        val exp = service.createExperiment(ExperimentCreateDto("guarded-insight", "", "purchase",
+            listOf(VariantDto("disabled", 0), VariantDto("A", 50), VariantDto("B", 50)),
+            guardrailEventNames = setOf("failed")))
+        val id = exp.id!!
+        guardrails.configure(id, GuardrailRuleInput("failed", "A", 5, 10.toBigDecimal(), "owner", true, -1))
+        service.startExperiment(id)
+        for (variant in listOf("A", "B")) repeat(10) { n ->
+            val user = "$variant-$n"
+            val exposure = impressions.save(ImpressionLogEntity(experimentKey = exp.key, variant = variant, userId = user))
+            fun event(name: String) = conversions.save(ConversionLogEntity(experimentKey = exp.key,
+                variant = variant, userId = user, eventName = name, impressionId = exposure.id!!))
+            if (n < 5) event("purchase")
+            if (variant == "B" && n < 3) event("failed")
+        }
+        guardrails.check(id)
+        assertEquals(1, guardrailAlerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).size)
+        service.endExperiment(id, experiments.findById(id).orElseThrow().editVersion)
+        assertTrue(guardrailAlerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).isEmpty())
+        val detail = "/admin/experiments/$id"
+        assertEquals(302, post("$detail/explanation", emptyMap()).statusCode())
+        val panel = get(detail).substringAfter("data-explanation-ready").substringBefore("</section>")
+        assertTrue("판단 보류" in panel && "B · failed 악화 기준 도달" in panel, panel)
+        assertFalse("전환율 전체 검정 · p" in panel)
+        assertTrue("A · 대조군" in panel && "disabled · 대조군" !in panel)
     }
 
     @Test

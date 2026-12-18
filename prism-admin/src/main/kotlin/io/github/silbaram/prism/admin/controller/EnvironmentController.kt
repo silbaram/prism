@@ -12,13 +12,14 @@ import io.github.silbaram.prism.admin.service.ExperimentService
 import io.github.silbaram.prism.admin.service.FeatureDefinitionService
 import io.github.silbaram.prism.admin.service.dto.*
 import io.github.silbaram.prism.core.model.FeatureSettings
+import io.github.silbaram.prism.infrastructure.persistence.jpa.config.ProjectScope
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.*
 
 /** Explicit allowlist. Runtime state, accounts and credentials never cross installations. */
 private data class Blueprint(
-    val source: DeploymentStage, val key: String, val description: String, val goal: String,
+    val project: String, val source: DeploymentStage, val key: String, val description: String, val goal: String,
     val variants: List<VariantDto>, val traffic: Int, val sticky: Boolean,
     val guardrails: Set<String>, val targeting: List<String>, val featureKey: String?
 )
@@ -26,7 +27,7 @@ private data class Blueprint(
 @Controller
 @RequestMapping("/admin/environments")
 class EnvironmentController(private val deployment: AdminDeployment, private val service: ExperimentService,
-                            private val features: FeatureDefinitionService) {
+                            private val features: FeatureDefinitionService, private val project: ProjectScope) {
     private val mapper = jacksonObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
 
@@ -35,7 +36,7 @@ class EnvironmentController(private val deployment: AdminDeployment, private val
         model.addAttribute("destinations", deployment.links)
         if (experimentId != null) {
             val exp = service.getExperimentById(experimentId)
-            val draft = Blueprint(deployment.environment, exp.key, exp.description, exp.goalEventName,
+            val draft = Blueprint(project.key, deployment.environment, exp.key, exp.description, exp.goalEventName,
                 exp.variants.map { VariantDto(it.name, it.weight, it.settingsJson.orEmpty()) },
                 exp.trafficAllocation, exp.stickyBucketing, exp.guardrailEventNames,
                 exp.targetingRules.map { it.expression }, exp.featureKey)
@@ -49,6 +50,7 @@ class EnvironmentController(private val deployment: AdminDeployment, private val
         requireValidInput(blueprint.length in 1..262144) { "설정은 262,144자 이하여야 합니다." }
         val draft = try { mapper.readValue<Blueprint>(blueprint) }
         catch (_: com.fasterxml.jackson.core.JsonProcessingException) { throw AdminValidationException("이관할 실험 설정 JSON을 확인하세요.") }
+        requireValidInput(draft.project == project.key) { "같은 프로젝트의 환경에서 내보낸 설정만 가져올 수 있습니다." }
         requireValidInput(draft.variants.size in 2..256 && draft.targeting.size <= 100 &&
             draft.variants.all { it.settingsJson.length <= FeatureSettings.MAX_JSON_LENGTH }) { "이관할 변형과 대상 범위를 확인하세요." }
         draft.featureKey?.let { key ->

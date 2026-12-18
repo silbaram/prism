@@ -21,7 +21,7 @@
     <section class="prism-panel">
         <header class="prism-panel-head"><h3>현재 환경으로 가져오기</h3></header>
         <form class="prism-panel-body" method="post" th:action="@{/admin/environments/import}">
-            <p>기능 키와 항목은 이 환경에 먼저 등록하세요. 새 초안으로만 저장합니다. 일정·레이어·분석 계획·감시 기준·QA 배정과 이전 결과는 가져오지 않습니다.</p>
+            <p>같은 프로젝트에서 내보낸 설정만 가져옵니다. 기능 키와 항목은 이 환경에 먼저 등록하세요. 새 초안으로만 저장합니다. 일정·레이어·분석 계획·감시 기준·QA 배정과 이전 결과는 가져오지 않습니다.</p>
             <label class="form-label w-100">새 실험 키<input class="form-control" name="key" required maxlength="255"></label>
             <label class="form-label w-100">복사한 실험 설정 JSON<textarea class="form-control font-monospace" name="blueprint" required rows="8" maxlength="262144"></textarea></label>
             <button class="btn btn-primary" type="submit">초안 저장 후 점검</button>

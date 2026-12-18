@@ -1,8 +1,8 @@
 package io.github.silbaram.prism.admin.controller
 
-import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.MetricDirection
+import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.*
+import io.github.silbaram.prism.infrastructure.persistence.jpa.repository.LedgerEntryRepository
 import io.github.silbaram.prism.admin.service.*
-import io.github.silbaram.prism.infrastructure.persistence.jpa.entities.PrimaryMetric
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -28,13 +28,25 @@ data class AnalysisPlanForm(
     val minimumDays: Int = 7,
     val primaryMetric: PrimaryMetric = PrimaryMetric.CONVERSION_RATE,
     val revenueCurrency: String = "",
-    val direction: MetricDirection = MetricDirection.INCREASE
+    val direction: MetricDirection = MetricDirection.INCREASE,
+    val metricName: String = "",
+    val numerator: MetricNumerator? = null,
+    val denominator: MetricDenominator? = null
 ) {
+    fun definition(): CustomMetric? {
+        if (primaryMetric != PrimaryMetric.CUSTOM) {
+            require(metricName.isEmpty() && numerator == null && denominator == null) { "주 지표 유형을 확인하세요." }
+            return null
+        }
+        return CustomMetric(metricName.trim(), numerator ?: throw AdminValidationException("분자를 선택하세요."),
+            denominator ?: throw AdminValidationException("분모를 선택하세요."))
+    }
+
     fun sampleInput() = SampleDesignInput(hypothesis, baselinePercent, effectPoints, powerPercent, dailyUsers, minimumDays)
 }
 
 @Controller @RequestMapping("/admin/experiments/{id}/analysis")
-class AnalysisController(private val service: AdvancedAnalysisService, private val plans: AnalysisPlanService,
+class AnalysisController(private val ledger: LedgerEntryRepository, private val service: AdvancedAnalysisService, private val plans: AnalysisPlanService,
                          private val experiments: ExperimentService, private val samples: SampleProgressService) {
     @GetMapping fun index(@PathVariable id: Long, model: Model): String = render(id, model)
 
@@ -47,6 +59,7 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
                 sampleDesignEnabled = draftHypothesis != null, hypothesis = draftHypothesis.orEmpty()))
         }
         model.addAttribute("experiment", experiment)
+        model.addAttribute("ledgerPending", ledger.countPending(id))
         model.addAttribute("supportsSampleDesign", positive.size == 2)
         model.addAttribute("sampleProgress", samples.get(id))
         model.addAttribute("report", service.report(id))
@@ -75,10 +88,17 @@ class AnalysisController(private val service: AdvancedAnalysisService, private v
         require(lines.size <= 5 && lines.all { it.count { char -> char == '=' } == 1 }) { "세그먼트는 key=value1,value2 형식으로 한 줄씩 입력하세요." }
         val entries = lines.map { it.substringBefore('=').trim() to it.substringAfter('=').split(',').map(String::trim) }
         require(entries.map { it.first }.distinct().size == entries.size) { "세그먼트 키는 중복할 수 없습니다." }
-        plans.create(id, AnalysisPlanInput(form.controlVariant, form.outcomeHours, form.latenessHours, entries.toMap(),
-            form.cupedEnabled, parseCutoff(form.baselineCutoff), form.baselineMetric.takeIf(String::isNotBlank),
-            form.sampleInput().takeIf { form.sampleDesignEnabled }, form.primaryMetric,
-            form.revenueCurrency.trim().uppercase().takeIf { it.isNotEmpty() }, form.direction))
+        try {
+            plans.create(id, AnalysisPlanInput(form.controlVariant, form.outcomeHours, form.latenessHours, entries.toMap(),
+                form.cupedEnabled, parseCutoff(form.baselineCutoff), form.baselineMetric.takeIf(String::isNotBlank),
+                form.sampleInput().takeIf { form.sampleDesignEnabled }, form.primaryMetric,
+                form.revenueCurrency.trim().uppercase().takeIf { it.isNotEmpty() }, form.direction, form.definition()))
+        } catch (error: AdminValidationException) {
+            if (form.primaryMetric != PrimaryMetric.CUSTOM) throw error
+            response.status = HttpServletResponse.SC_BAD_REQUEST
+            model.addAttribute("metricError", error.message)
+            return render(id, model)
+        }
         return "redirect:/admin/experiments/$id/analysis"
     }
 }

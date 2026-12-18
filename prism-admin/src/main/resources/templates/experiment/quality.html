@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" th:replace="~{layout/default :: layout(~{::#quality-page})}">
+<main id="quality-page">
+    <a class="prism-back" th:href="@{/admin/experiments/{id}(id=${experiment.id})}">← 실험 상세</a>
+    <header class="prism-page-head">
+        <div><h2>데이터 품질 진단</h2><p th:text="${experiment.key}"></p></div>
+        <div class="d-flex align-items-center flex-wrap gap-3">
+            <label th:if="${experiment.status.name() == 'ACTIVE'}"><input type="checkbox" id="quality-auto" checked> 60초마다 갱신</label>
+            <a class="btn btn-outline-primary" th:href="@{/admin/experiments/{id}/quality(id=${experiment.id})}">새로고침</a>
+        </div>
+    </header>
+    <p id="quality-error" class="alert alert-warning" role="alert" hidden>최신 상태를 가져오지 못했습니다. 마지막 진단 시각을 확인하세요.</p>
+    <div id="quality-report">
+        <div class="alert" role="status" th:classappend="${!report.issues.empty ? 'alert-warning' : (report.waiting ? 'alert-info' : 'alert-success')}">
+            <strong th:text="${!report.issues.empty ? '이상 감지' : (report.waiting ? 'SRM 표본 대기' : '진단 항목 통과')}"></strong>
+            <span th:if="${expanding and (!report.canExpand or cooldown != null)}"> · 자동 확대 보류</span>
+            <span class="small ms-2" th:text="${#temporals.format(report.checkedAt,'yyyy-MM-dd HH:mm:ss') + ' UTC'}"></span>
+            <p class="mb-0" th:if="${cooldown != null}" th:text="${'복구 후 재관찰 · ' + #temporals.format(cooldown,'yyyy-MM-dd HH:mm:ss') + ' UTC까지'}"></p>
+            <ul class="mb-0 mt-2 text-break" th:unless="${report.issues.empty}"><li th:each="issue : ${report.issues}" th:text="${issue}"></li></ul>
+            <a th:if="${report.ledgerDelayed and canManageExperiments}" class="alert-link d-block mt-2"
+               th:href="@{/admin/experiments/{id}/ledger(id=${experiment.id})}">주문·환불 원장 확인</a>
+        </div>
+        <section class="prism-panel mb-3" aria-labelledby="quality-arms">
+            <header class="prism-panel-head"><h3 id="quality-arms">변형별 수집 상태</h3>
+                <span class="badge text-bg-light" th:text="${'최근 ' + report.windowMinutes + '분'}"></span></header>
+            <div class="prism-panel-body">
+                <div class="table-responsive" tabindex="0" role="region" aria-label="변형별 수집 지표"><table class="table align-middle">
+                    <thead class="text-nowrap"><tr><th>변형</th><th>누적 노출 / 기대</th><th th:if="${report.stageSrm != null}">현재 단계 / 기대</th>
+                        <th>최근 노출</th><th>마지막 노출 (UTC)</th><th>참조 미수신</th><th>지연 노출 / 전환</th><th>귀속 충돌</th><th>복수 노출</th></tr></thead>
+                    <tbody><tr th:each="row : ${report.rows}">
+                        <th scope="row" class="text-break"><span th:text="${row.variant}"></span>
+                            <small class="d-block text-secondary" th:text="${row.weight + '%'}"></small></th>
+                        <td th:text="${row.users + ' / ' + #numbers.formatDecimal(report.users * row.weight / 100.0,1,1) + '명'}"></td>
+                        <td th:if="${report.stageSrm != null}" th:text="${row.stageUsers + ' / ' + #numbers.formatDecimal(report.stageUsers * row.weight / 100.0,1,1) + '명'}"></td>
+                        <td th:classappend="${row.silent ? 'text-danger fw-bold' : ''}" th:text="${row.recent + '명'}"></td>
+                        <td th:text="${row.lastExposure == null ? '—' : #temporals.format(row.lastExposure,'MM-dd HH:mm:ss')}"></td>
+                        <td th:text="${row.missing + '건'}"></td>
+                        <td th:text="${row.lateExposures + ' / ' + row.lateConversions + '건'}"></td>
+                        <td th:text="${row.conflicts + '건'}"></td><td th:text="${row.crossed + '명'}"></td>
+                    </tr></tbody>
+                </table></div>
+                <p class="small">노출은 고유 사용자 수입니다. 최근 노출이 없으면 유입량과 SDK 표시 조건을 확인하세요.
+                    참조 미수신은 전환이나 페이지뷰가 가리키는 노출을 찾지 못한 상태입니다. 원본 ID와 시각을 유지해 재전송하세요.</p>
+                <p class="small mb-0">최근 저장된 노출·전환 중 발생부터 저장까지 <strong th:text="${report.delaySeconds}"></strong>초 이상이면 지연입니다.
+                    귀속 충돌은 사용자·실험·변형·설정 버전을, 복수 노출은 동일 사용자의 배정 키를 점검하세요.</p>
+            </div>
+        </section>
+        <div class="row g-3 mb-3">
+            <section class="col-md-6"><div class="prism-panel h-100 p-3"><h3 class="h6">배정 비율 검사 (SRM)</h3>
+                <p th:text="${'누적 · ' + report.srm.message}"></p>
+                <p th:if="${report.stageSrm != null}" th:text="${'현재 단계 · ' + report.stageSrm.message}"></p>
+                <p class="form-text mb-0">변형별 기대 인원이 5명 이상일 때 전체 배정 비율을 검정합니다. 경고 기준은 p &lt; 0.0005입니다.</p>
+            </div></section>
+            <section class="col-md-6"><div class="prism-panel h-100 p-3"><h3 class="h6">백그라운드 감시</h3>
+                <p th:text="${scheduled ? (webhook ? '담당자 웹훅 설정됨' : 'Admin 경보만 기록 · 웹훅 미설정') : '자동 감시 꺼짐 · 스케줄러와 가드레일 설정을 확인하세요.'}"></p>
+                <p th:text="${report.pipeline.name() == 'NOT_CONFIGURED' ? '수집 API 모니터링 미설정 · DB 기록과 대기열만 검사합니다.' : (report.pipelineIssue ?: '수집 API 응답 확인')}"></p>
+                <a th:href="@{/admin/experiments/{id}/guardrails(id=${experiment.id})}">가드레일 감시와 확대 정책</a>
+            </div></section>
+        </div>
+        <section class="prism-panel p-3"><h3 class="h6">최근 품질 경보</h3>
+            <p th:if="${history.empty}" class="text-secondary mb-0">기록된 경보가 없습니다.</p>
+            <article class="border-top pt-2 text-break" th:each="alert : ${history}">
+                <strong th:text="${alert.closeReason ?: '감지'}"></strong>
+                <span th:text="${#temporals.format(alert.openedAt,'yyyy-MM-dd HH:mm:ss') + ' UTC · ' + alert.recipient}"></span>
+                <span th:text="${alert.deliveredAt != null ? ' · 전달 완료' : (alert.closedAt != null ? ' · 전송 종료' : (alert.attempts > 0 ? ' · 재시도 대기' : ' · 미전송'))}"></span>
+                <p class="small mb-1" th:if="${alert.closedAt != null}" th:text="${'종료 ' + #temporals.format(alert.closedAt,'yyyy-MM-dd HH:mm:ss') + ' UTC'}"></p>
+                <p class="text-break" th:text="${alert.summary}"></p>
+            </article>
+        </section>
+    </div>
+    <script th:src="@{/js/data-quality.js}" defer></script>
+</main>
+</html>

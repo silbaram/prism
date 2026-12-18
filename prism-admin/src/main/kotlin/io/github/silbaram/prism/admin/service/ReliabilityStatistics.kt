@@ -50,19 +50,9 @@ internal fun sampleRatioMismatch(weights: List<Pair<String, Int>>, observed: Map
 internal fun compareConversionRates(stats: List<VariantStats>, srm: SrmResult, ended: Boolean): GroupComparison {
     if (srm.status != SrmStatus.PASS) return GroupComparison(ComparisonStatus.BLOCKED, "SRM 검사를 통과한 데이터에서만 그룹 간 검정을 제공합니다.")
     if (!ended) return GroupComparison(ComparisonStatus.NOT_ENDED, "사전에 정한 수집 기간과 전환 관측 기간을 마치고 실험을 종료한 뒤 확인하세요.")
-    // The caller supplies every positive-weight group, including groups with no observations.
     val groups = stats
-    if (groups.size < 2 || groups.any { it.conversions !in 0..it.impressions }) {
-        return GroupComparison(ComparisonStatus.BLOCKED, "목표 이벤트와 유효한 노출·전환 데이터가 필요합니다.")
-    }
-    if (groups.any { it.impressions == 0L }) {
-        return GroupComparison(ComparisonStatus.INSUFFICIENT_DATA, "가중치가 있는 모든 변형에 노출·전환 표본이 필요합니다.")
-    }
-    val total = groups.sumOf { it.impressions.toDouble() }
-    val pooled = groups.sumOf { it.conversions.toDouble() } / total
-    if (groups.any { it.impressions * pooled < 5 || it.impressions * (1 - pooled) < 5 }) {
-        return GroupComparison(ComparisonStatus.INSUFFICIENT_DATA, "각 변형의 기대 전환·미전환 사용자 수가 각각 5 이상이어야 합니다.")
-    }
+    val pooled = pooledRate(groups)
+    conversionSampleIssue(groups, pooled)?.let { return it }
     val statistic = groups.sumOf {
         val expected = it.impressions * pooled
         val delta = it.conversions - expected
@@ -72,6 +62,26 @@ internal fun compareConversionRates(stats: List<VariantStats>, srm: SrmResult, e
     return GroupComparison(ComparisonStatus.AVAILABLE,
         "모든 변형의 목표 전환율이 같다는 가설에 대한 전체 검정입니다. 개별 승자를 뜻하지 않습니다.",
         statistic, chiSquareSurvival(statistic, df), df)
+}
+
+private fun pooledRate(groups: List<VariantStats>): Double {
+    val users = groups.sumOf { it.impressions.toDouble() }
+    return if (users > 0) groups.sumOf { it.conversions.toDouble() } / users else 0.0
+}
+
+// Check the expected cell counts during collection without performing an interim significance test.
+internal fun conversionSampleIssue(groups: List<VariantStats>, pooled: Double = pooledRate(groups)): GroupComparison? {
+    // The caller supplies every positive-weight group, including groups with no observations.
+    if (groups.size < 2 || groups.any { it.conversions !in 0..it.impressions }) {
+        return GroupComparison(ComparisonStatus.BLOCKED, "목표 이벤트와 유효한 노출·전환 데이터가 필요합니다.")
+    }
+    if (groups.any { it.impressions == 0L }) {
+        return GroupComparison(ComparisonStatus.INSUFFICIENT_DATA, "가중치가 있는 모든 변형에 노출·전환 표본이 필요합니다.")
+    }
+    if (groups.any { it.impressions * pooled < 5 || it.impressions * (1 - pooled) < 5 }) {
+        return GroupComparison(ComparisonStatus.INSUFFICIENT_DATA, "각 변형의 기대 전환·미전환 사용자 수가 각각 5 이상이어야 합니다.")
+    }
+    return null
 }
 
 private fun chiSquareSurvival(statistic: Double, df: Int): Double =

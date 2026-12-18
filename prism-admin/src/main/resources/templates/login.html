@@ -12,6 +12,7 @@
     <main class="prism-login-panel">
         <div class="prism-brand"><span class="prism-mark" aria-hidden="true"></span><span>Prism <small>Admin</small></span></div>
         <h1>로그인</h1>
+        <p class="text-break" th:if="${projectKey != null and projectKey != 'default'}" th:text="${projectKey + ' · ' + deploymentStage.label}"></p>
         <p class="alert alert-danger" role="alert" th:if="${param.error != null}">사용자 이름 또는 비밀번호를 확인하세요.</p>
         <p class="alert alert-success" role="status" th:if="${param.logout != null}">로그아웃되었습니다.</p>
         <form th:action="@{/login}" method="post">

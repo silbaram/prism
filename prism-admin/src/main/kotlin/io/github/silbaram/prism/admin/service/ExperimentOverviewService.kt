@@ -16,6 +16,7 @@ class ExperimentOverviewService(
     private val impressions: ImpressionLogRepository,
     private val plans: AnalysisPlanRepository,
     private val observations: AnalysisObservationRepository,
+    private val qualityAlerts: QualityAlertRepository,
     private val alerts: GuardrailAlertRepository
 ) {
     private val mapper = jacksonObjectMapper()
@@ -23,12 +24,16 @@ class ExperimentOverviewService(
     @Transactional(readOnly = true)
     fun hasOpenAlert(id: Long) = id in alerts.openExperimentIds(listOf(id))
 
+    @Transactional(readOnly = true)
+    fun hasQualityAlert(id: Long) = id in qualityAlerts.openExperimentIds(listOf(id))
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun forPage(experiments: List<ExperimentEntity>): Map<Long, ExperimentOverview> {
         if (experiments.isEmpty()) return emptyMap()
         val ids = experiments.map { requireNotNull(it.id) }
         val users = impressions.exposureTotals(experiments.map { it.key }).associate { it[0] as String to it[1] as Long }
         val open = alerts.openExperimentIds(ids)
+        val quality = qualityAlerts.openExperimentIds(ids)
         val designs = plans.findAllById(ids).associate { it.experimentId to it.sampleDesignJson?.let { json -> mapper.readValue<SampleDesign>(json) } }
         val counts = if (designs.isEmpty()) emptyMap() else observations.progressFor(designs.keys).groupBy { it[0] as Long }
         return experiments.associate { experiment ->
@@ -42,6 +47,7 @@ class ExperimentOverviewService(
             }
             val (next, destination) = when {
                 id in open -> "가드레일 경보 확인" to "/guardrails"
+                id in quality -> "데이터 품질 경보 확인" to "/quality"
                 experiment.status == ExperimentStatus.DRAFT -> "시작 전 점검" to "/preflight"
                 experiment.status == ExperimentStatus.SCHEDULED -> "예약 확인" to "/preflight"
                 groups.any { (it[4] as Long) > 0 } -> "무효 관측 확인" to "/analysis"
@@ -52,7 +58,7 @@ class ExperimentOverviewService(
                 progress == 100 -> "운영 기간 확인" to "/analysis"
                 else -> "수집 현황 보기" to "/events"
             }
-            id to ExperimentOverview(exposed, progress, id in open, next, destination)
+            id to ExperimentOverview(exposed, progress, id in open || id in quality, next, destination)
         }
     }
 }

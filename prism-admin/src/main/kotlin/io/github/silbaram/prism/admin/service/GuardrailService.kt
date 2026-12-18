@@ -25,6 +25,8 @@ data class GuardrailMetric(val variant: String, val exposedUsers: Long, val user
 @Service
 class GuardrailService(private val experiments: ExperimentRepository, private val rules: GuardrailRuleRepository,
     private val alerts: GuardrailAlertRepository,
+    private val quality: DataQualityService, private val qualityAlerts: QualityAlertRepository,
+    private val monitor: PipelineMonitor,
     private val conversions: ConversionLogRepository, private val lifecycle: ExperimentService,
     private val population: PopulationService, private val webhook: GuardrailWebhook, manager: PlatformTransactionManager) {
 
@@ -69,14 +71,20 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
         rule.enabled = input.enabled
     }
 
-    fun check(id: Long) {
+    fun pipelineObservation() = monitor.observe()
+
+    fun check(id: Long, pipeline: PipelineObservation = pipelineObservation()) {
         // Routine monitoring must not serialize unrelated edits behind the global population lock.
         val actionDue = inspection.execute {
-            experiments.findForUpdate(id)?.let { evaluate(it, utcNow(), apply = false) }
+            experiments.findForUpdate(id)?.let { evaluate(it, utcNow(), pipeline, apply = false) }
         } ?: false
-        if (actionDue) inspection.executeWithoutResult {
-            population.lock()
-            experiments.findForUpdate(id)?.let { evaluate(it, utcNow(), apply = true) }
+        if (actionDue) {
+            // Never hold a database lock while waiting for the monitoring endpoint.
+            val fresh = pipelineObservation()
+            inspection.executeWithoutResult {
+                population.lock()
+                experiments.findForUpdate(id)?.let { evaluate(it, utcNow(), fresh, apply = true) }
+            }
         }
     }
 
@@ -112,11 +120,12 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
 
     private fun locked(id: Long) = experiments.findForUpdate(id) ?: throw ExperimentNotFoundException(id)
 
-    private fun evaluate(experiment: ExperimentEntity, now: LocalDateTime, apply: Boolean): Boolean {
+    private fun evaluate(experiment: ExperimentEntity, now: LocalDateTime, pipeline: PipelineObservation, apply: Boolean): Boolean {
         val id = experiment.id!!
         val open = alerts.findByRuleExperimentIdAndClosedAtIsNullOrderByIdDesc(id).associateBy { it.rule.id to it.variant }.toMutableMap()
         if (experiment.status != ExperimentStatus.ACTIVE) {
             open.values.forEach { it.close("감시 종료", now) }
+            qualityAlerts.closeOpen(id, now, "감시 종료")
             return false
         }
         val variants = experiment.variants.filter { it.weight > 0 }.map { it.name }
@@ -125,6 +134,7 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
         }
         if (monitored.isEmpty()) {
             open.values.forEach { it.close("감시 종료", now) }
+            qualityAlerts.closeOpen(id, now, "감시 종료")
             return false
         }
         val policy = experiment.automation
@@ -145,14 +155,20 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
             }
         }
         open.values.forEach { it.close("악화 조건 해제", now) }
-        if (policy == null || stage == null || experiment.endsAt?.isAfter(now) == false) return false
-        val cutoff = now.minusMinutes(policy.minutes.toLong())
-        if (policy.stageAt > cutoff) return false
-        if (breaches.isNotEmpty()) {
-            val sustained = breaches.firstOrNull { it.openedAt <= cutoff } ?: return false
-            if (apply) lifecycle.applyGuardrail(experiment, utcNow(), requireNotNull(sustained.id))
-            return true
+        val cutoff = policy?.let { now.minusMinutes(it.minutes.toLong()) }
+        val ready = policy != null && cutoff != null && policy.stageAt <= cutoff && experiment.endsAt?.isAfter(now) != false
+        // A quality problem must never veto an emergency pause.
+        if (ready) {
+            val sustained = breaches.firstOrNull { it.openedAt <= requireNotNull(cutoff) }
+            if (sustained != null) {
+                if (apply) lifecycle.applyGuardrail(experiment, utcNow(), requireNotNull(sustained.id))
+                return true
+            }
         }
+        val report = quality.inspect(experiment, now, pipeline)
+        val recovered = reconcileQuality(experiment, monitored, report)
+        if (!ready || stage == null || breaches.isNotEmpty() ||
+            !report.canExpand || recovered || qualityAlerts.lastRecovery(id)?.isAfter(cutoff) == true) return false
 
         // A recovered alarm starts a new healthy interval. Never skip a stage on a late scheduler tick.
         if (policy.next(experiment.trafficAllocation) == null || open.isNotEmpty() ||
@@ -160,6 +176,24 @@ class GuardrailService(private val experiments: ExperimentRepository, private va
             variants.any { stage.exposed(it) < monitored.maxOf { rule -> rule.minimumUsers } }) return false
         if (apply) lifecycle.applyGuardrail(experiment, utcNow(), null)
         return true
+    }
+
+    // The caller holds the experiment row lock, including when two Admin instances check concurrently.
+    private fun reconcileQuality(experiment: ExperimentEntity, rules: List<GuardrailRuleEntity>, report: QualityReport): Boolean {
+        val recipients = if (report.issues.isEmpty()) mutableSetOf() else rules.mapTo(mutableSetOf()) { it.recipient }
+        var recovered = false
+        for (alert in qualityAlerts.findByExperimentIdAndClosedAtIsNull(experiment.id!!)) {
+            if (!recipients.remove(alert.recipient)) {
+                alert.closedAt = report.checkedAt
+                alert.closeReason = if (report.issues.isEmpty()) "진단 이상 해소" else "담당자 변경"
+                recovered = true
+            }
+        }
+        for (recipient in recipients) {
+            qualityAlerts.save(QualityAlertEntity(experiment = experiment, recipient = recipient,
+                summary = report.issues.joinToString(" · ").take(2000), openedAt = report.checkedAt))
+        }
+        return recovered
     }
 
     private fun utcNow() = LocalDateTime.now(ZoneOffset.UTC)

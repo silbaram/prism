@@ -25,7 +25,12 @@ class ImpressionLogEntity(
     val timestamp: LocalDateTime = LocalDateTime.now(ZoneOffset.UTC),
 
     @Column(name = "event_id", length = 36, unique = true)
-    val eventId: String? = null
+    val eventId: String? = null,
+
+    @org.hibernate.annotations.ColumnDefault("CURRENT_TIMESTAMP(6)")
+    @Column(name = "received_at", nullable = false, insertable = false, updatable = false)
+    @Convert(converter = UtcLogTimestampConverter::class)
+    val receivedAt: LocalDateTime? = null
 )
 
 @Entity
@@ -59,7 +64,13 @@ class ConversionLogEntity(
 
     val amountMinor: Long? = null,
     @Column(length = 3) val currency: String? = null,
-    @Column(nullable = false) var refundedMinor: Long = 0
+    @Column(nullable = false) var refundedMinor: Long = 0,
+    @Column(name = "item_count") val itemCount: Int? = null,
+
+    @org.hibernate.annotations.ColumnDefault("CURRENT_TIMESTAMP(6)")
+    @Column(name = "received_at", nullable = false, insertable = false, updatable = false)
+    @Convert(converter = UtcLogTimestampConverter::class)
+    val receivedAt: LocalDateTime? = null
 )
 
 @Entity
